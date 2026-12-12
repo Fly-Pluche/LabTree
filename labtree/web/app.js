@@ -1226,7 +1226,7 @@
 
       if (n.status === "running") {
         const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
-        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(0)}%` : "";
+        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(total >= 100 ? 1 : 0)}%` : "";
         return `
           <div class="mx-cell state-running" data-open-node="${esc(n.id)}">
             <div class="mx-cell-top">
@@ -1242,7 +1242,7 @@
       }
 
       if (n.status === "done" || n.status === "completed") {
-        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(0)}%` : "";
+        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(total >= 100 ? 1 : 0)}%` : "";
         let foot = secSummary || badge.text;
         if (isAnchor) {
           foot = `对照锚点${secSummary ? ` · ${secSummary}` : ""}`;
@@ -1265,7 +1265,7 @@
       const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.queued;
       if (completed > 0 && total > 0) {
         const pct = Math.min(100, Math.round((completed / total) * 100));
-        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(0)}%` : "";
+        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(total >= 100 ? 1 : 0)}%` : "";
         return `
           <div class="mx-cell state-${esc(n.status)}" data-open-node="${esc(n.id)}">
             <div class="mx-cell-top">
@@ -1498,6 +1498,11 @@
     gridHtml += `<text x="${pad.l + pw / 2}" y="${H - 6}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(secDef.axis_label || secDef.label)}</text>`;
 
     let baseHtml = "";
+    const placedBoxes = [];
+    const boxFromLabel = (lx, ly, anchor, w, h) => {
+      const left = anchor === "start" ? lx : (anchor === "end" ? lx - w : lx - w / 2);
+      return { left, right: left + w, top: ly - h + 2, bottom: ly + 3 };
+    };
     if (base) {
       const by = primaryScore(base);
       const bx = base.metrics ? base.metrics[xKey] : null;
@@ -1511,6 +1516,7 @@
         const ty = Math.max(pad.t + 11, yy - 6);
         baseHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--emerald)" stroke-opacity="0.45" stroke-dasharray="4 4" stroke-width="1.2" />`;
         baseHtml += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="var(--emerald)" font-size="10" font-weight="600" class="mono">${esc(bText)}</text>`;
+        placedBoxes.push(boxFromLabel(tx, ty, anchor, Math.max(40, bText.length * 7.2), 13));
       }
       if (isNum(bx)) {
         const xx = sx(bx);
@@ -1566,12 +1572,7 @@
       }
     }
 
-    const placedBoxes = [];
-    const boxFromLabel = (lx, ly, anchor, w, h) => {
-      const left = anchor === "start" ? lx : (anchor === "end" ? lx - w : lx - w / 2);
-      return { left, right: left + w, top: ly - h + 2, bottom: ly + 3 };
-    };
-    const boxesOverlap = (a, b, margin = 3) => !(
+    const boxesOverlap = (a, b, margin = 4) => !(
       a.right + margin < b.left || b.right + margin < a.left ||
       a.bottom + margin < b.top || b.bottom + margin < a.top
     );
@@ -1585,22 +1586,30 @@
       const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
       const color = p.grave ? "#fb7185" : (p.node.is_baseline ? "#34d399" : sm.color);
       const lbl = p.node.id;
-      const estW = Math.max(18, lbl.length * 6.8 + 4);
-      const estH = 12;
+      const estW = Math.max(20, lbl.length * 7.2 + 6);
+      const estH = 13;
 
       const candidates = [
         { lx: cx + 10, ly: cy + 3.5, anchor: "start",  pen: 0 },
         { lx: cx,      ly: cy - 11,  anchor: "middle", pen: 1 },
         { lx: cx,      ly: cy + 17,  anchor: "middle", pen: 1.5 },
         { lx: cx - 10, ly: cy + 3.5, anchor: "end",    pen: 2 },
-        { lx: cx + 9,  ly: cy - 9,   anchor: "start",  pen: 2.5 },
-        { lx: cx + 9,  ly: cy + 16,  anchor: "start",  pen: 3 },
-        { lx: cx - 9,  ly: cy - 9,   anchor: "end",    pen: 3.5 },
-        { lx: cx - 9,  ly: cy + 16,  anchor: "end",    pen: 4 },
-        { lx: cx + 16, ly: cy - 16,  anchor: "start",  pen: 6 },
-        { lx: cx - 16, ly: cy - 16,  anchor: "end",    pen: 6.5 },
-        { lx: cx + 16, ly: cy + 23,  anchor: "start",  pen: 7 },
-        { lx: cx - 16, ly: cy + 23,  anchor: "end",    pen: 7.5 },
+        { lx: cx + 10, ly: cy - 10,  anchor: "start",  pen: 2.5 },
+        { lx: cx + 10, ly: cy + 17,  anchor: "start",  pen: 3 },
+        { lx: cx - 10, ly: cy - 10,  anchor: "end",    pen: 3.5 },
+        { lx: cx - 10, ly: cy + 17,  anchor: "end",    pen: 4 },
+        { lx: cx + 18, ly: cy - 18,  anchor: "start",  pen: 6 },
+        { lx: cx - 18, ly: cy - 18,  anchor: "end",    pen: 6.5 },
+        { lx: cx + 18, ly: cy + 25,  anchor: "start",  pen: 7 },
+        { lx: cx - 18, ly: cy + 25,  anchor: "end",    pen: 7.5 },
+        { lx: cx + 32, ly: cy - 26,  anchor: "start",  pen: 9.5 },
+        { lx: cx + 32, ly: cy + 32,  anchor: "start",  pen: 10 },
+        { lx: cx + 42, ly: cy - 8,   anchor: "start",  pen: 10.5 },
+        { lx: cx + 42, ly: cy + 16,  anchor: "start",  pen: 11 },
+        { lx: cx - 30, ly: cy - 26,  anchor: "end",    pen: 11.5 },
+        { lx: cx - 30, ly: cy + 32,  anchor: "end",    pen: 12 },
+        { lx: cx + 56, ly: cy - 22,  anchor: "start",  pen: 14 },
+        { lx: cx + 56, ly: cy + 28,  anchor: "start",  pen: 14.5 },
       ];
 
       let best = candidates[0], bestScore = Infinity;
@@ -1608,15 +1617,15 @@
         const box = boxFromLabel(cand.lx, cand.ly, cand.anchor, estW, estH);
         let score = cand.pen;
         if (box.left < pad.l + 1 || box.right > W - pad.r - 1 || box.top < pad.t + 1 || box.bottom > H - pad.b - 1) score += 500;
-        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 3)) score += 120;
-        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 6 : 9)) score += 80;
+        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 4)) score += 160;
+        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 6 : 9)) score += 85;
         if (score < bestScore) { bestScore = score; best = cand; }
       }
       placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
 
       const dist = Math.hypot(best.lx - cx, best.ly - cy);
       const leader = dist > 18
-        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${best.lx.toFixed(1)}" y2="${(best.ly - 3).toFixed(1)}" stroke="rgba(148,163,184,0.28)" stroke-width="0.9" />` : "";
+        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${best.lx.toFixed(1)}" y2="${(best.ly - 3).toFixed(1)}" stroke="rgba(148,163,184,0.34)" stroke-width="0.95" />` : "";
 
       let marker = "";
       if (p.grave) {
