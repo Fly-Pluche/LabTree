@@ -1,0 +1,3493 @@
+(() => {
+  "use strict";
+
+  const DEFAULT_META = {
+    project: "project",
+    title: "Experiment Cockpit",
+    remote_label: "远端同步",
+    refresh_button_label: "刷新远端",
+    tab_labels: {
+      tree: "🌳 实验分支树",
+      compare: "📊 指标对比",
+      ops: "🖥️ 远端队列 & 墓地",
+    },
+    primary_metric: {
+      kind: "ratio",
+      numerator_key: "passed",
+      denominator_key: "total",
+      completed_key: "completed",
+      format: "percent",
+      label: "Pass Rate",
+      unit: "",
+      higher_is_better: true,
+    },
+    secondary_metrics: [],
+    small_sample_threshold: 0,
+    small_sample_label: "小样本",
+    baseline_label: "基线",
+    matrix_default_corner: "行\\列",
+  };
+
+  const NODE_STATUS_META = {
+    running:     { label: "运行中", pill: "pill-running",     dot: "dot-running",     color: "#38bdf8" },
+    queued:      { label: "排队中", pill: "pill-queued",      dot: "dot-queued",      color: "#f59e0b" },
+    completed:   { label: "已完成", pill: "pill-done",        dot: "dot-done",        color: "#34d399" },
+    done:        { label: "已完成", pill: "pill-done",        dot: "dot-done",        color: "#34d399" },
+    paused:      { label: "已暂停", pill: "pill-paused",      dot: "dot-paused",      color: "#94a3b8" },
+    planned:     { label: "计划中", pill: "pill-planned",     dot: "dot-planned",     color: "#818cf8" },
+    blocked:     { label: "已阻断", pill: "pill-blocked",     dot: "dot-blocked",     color: "#fb7185" },
+    failed:      { label: "失败",   pill: "pill-failed",      dot: "dot-failed",      color: "#fb7185" },
+    stopped:     { label: "已收官", pill: "pill-paused",      dot: "dot-stopped",     color: "#94a3b8" },
+    invalidated: { label: "已作废", pill: "pill-invalidated", dot: "dot-invalidated", color: "#fb7185" },
+  };
+
+  const BRANCH_STATUS_META = {
+    running:   { label: "🔥 进行中", pill: "pill-running",   dot: "dot-running" },
+    completed: { label: "✅ 已完赛", pill: "pill-done",      dot: "dot-done" },
+    done:      { label: "✅ 已完赛", pill: "pill-done",      dot: "dot-done" },
+    paused:    { label: "⏸️ 已暂停", pill: "pill-paused",    dot: "dot-paused" },
+    planned:   { label: "📋 未进行", pill: "pill-planned",   dot: "dot-planned" },
+    failed:    { label: "❌ 已失败", pill: "pill-failed",    dot: "dot-failed" },
+    abandoned: { label: "🚫 已放弃", pill: "pill-abandoned", dot: "dot-abandoned" },
+  };
+
+  const ui = {
+    payload: null,
+    staticMode: false,
+    theme: "dark", // "dark" | "light"
+    activeTab: "tree", // "tree" | "compare" | "ops"
+    branchFilter: "all", // "all" | "running" | "pending" | "completed" | "negative"
+    searchQuery: "",
+    zoom: 1,
+    collapsedBranches: new Set(),
+    expandedDetails: new Set(),
+    scatterX: null,
+    scatterShowGrave: false,
+    scFilter: "valid", // "valid" | "small" | "all"
+    scSort: "primary",
+    selectedNodeId: null,
+    selectedBranchId: null,
+    drawerMode: null, // "node" | "branch" | "ghost" | "branch_form" | "branch_delete" | "sessions"
+    dismissedError: null,
+    refreshing: false,
+  };
+
+  function initTheme() {
+    let saved = null;
+    try { saved = localStorage.getItem("labtree_theme"); } catch {}
+    applyTheme(saved === "light" ? "light" : "dark", false);
+  }
+
+  function applyTheme(theme, persist = true) {
+    ui.theme = theme === "light" ? "light" : "dark";
+    document.documentElement.setAttribute("data-theme", ui.theme);
+    const btn = $("btn-theme");
+    if (btn) {
+      btn.textContent = ui.theme === "light" ? "🌙" : "☀️";
+      btn.title = ui.theme === "light" ? "切换为深色研究主题 (t)" : "切换为浅色论文主题 (t)";
+    }
+    if (persist) {
+      try { localStorage.setItem("labtree_theme", ui.theme); } catch {}
+    }
+    if (ui.payload && ui.activeTab === "compare") renderScatter();
+  }
+
+  function openShortcutsModal(open) {
+    const el = $("kbd-modal-backdrop");
+    if (!el) return;
+    el.classList.toggle("open", Boolean(open));
+    el.setAttribute("aria-hidden", open ? "false" : "true");
+  }
+
+  function activeCaveats(node) {
+    const raw = Array.isArray(node && node.caveats) ? node.caveats : [];
+    const st = node && node.status;
+    return raw.filter((c) => {
+      if (typeof c !== "string" || !c.trim()) return false;
+      if (st !== "running" && /当前仍在运行中|仍在运行/.test(c)) return false;
+      return true;
+    });
+  }
+
+  function stripLeadingLabel(text, prefix) {
+    if (!text) return "";
+    return String(text).replace(new RegExp(`^${prefix}[：:]\\s*`), "");
+  }
+
+  const $ = (id) => document.getElementById(id);
+
+  function esc(val) {
+    if (val === null || val === undefined) return "";
+    return String(val)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function isNum(v) {
+    return typeof v === "number" && Number.isFinite(v);
+  }
+
+  function fmtRelative(isoStr) {
+    if (!isoStr) return "未记录";
+    const t = Date.parse(isoStr);
+    if (Number.isNaN(t)) return String(isoStr);
+    const diffSec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    if (diffSec < 45) return "刚刚";
+    if (diffSec < 3600) return `${Math.floor(diffSec / 60)}m 前`;
+    if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}h 前`;
+    return `${Math.floor(diffSec / 86400)}d 前`;
+  }
+
+  function fmtClock(isoStr) {
+    if (!isoStr) return "—";
+    const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return String(isoStr);
+    const hh = String(d.getHours()).padStart(2, "0");
+    const mm = String(d.getMinutes()).padStart(2, "0");
+    const ss = String(d.getSeconds()).padStart(2, "0");
+    return `${hh}:${mm}:${ss}`;
+  }
+
+  function showToast(msg) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.classList.add("show");
+    clearTimeout(el._timer);
+    el._timer = setTimeout(() => el.classList.remove("show"), 2600);
+  }
+
+  /* ---------- Adapter Metadata & Generic Metric Helpers ---------- */
+  function getMeta() {
+    const raw = (ui.payload && ui.payload.adapter_meta) || {};
+    return {
+      ...DEFAULT_META,
+      ...raw,
+      tab_labels: { ...DEFAULT_META.tab_labels, ...(raw.tab_labels || {}) },
+      primary_metric: { ...DEFAULT_META.primary_metric, ...(raw.primary_metric || {}) },
+      secondary_metrics: Array.isArray(raw.secondary_metrics) ? raw.secondary_metrics : DEFAULT_META.secondary_metrics,
+    };
+  }
+
+  function getRev() {
+    return (ui.payload && typeof ui.payload.rev === "number") ? ui.payload.rev : 1;
+  }
+
+  function getNodes() {
+    return (ui.payload && Array.isArray(ui.payload.nodes)) ? ui.payload.nodes : [];
+  }
+
+  function getDiscoveredNodes() {
+    return (ui.payload && Array.isArray(ui.payload.discovered_nodes)) ? ui.payload.discovered_nodes : [];
+  }
+
+  function getLedgerHints() {
+    return (ui.payload && Array.isArray(ui.payload.ledger_hints)) ? ui.payload.ledger_hints : [];
+  }
+
+  function getStages() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.stages))
+      ? ui.payload.state.stages : [];
+  }
+
+  function getStory() {
+    return (ui.payload && ui.payload.state && ui.payload.state.story) || {};
+  }
+
+  function getNorthStar() {
+    return (ui.payload && ui.payload.state && ui.payload.state.north_star) || {};
+  }
+
+  function getBranches() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.branches))
+      ? ui.payload.state.branches : [];
+  }
+
+  function getSessions() {
+    return (ui.payload && Array.isArray(ui.payload.sessions)) ? ui.payload.sessions : [];
+  }
+
+  function getEvents() {
+    return (ui.payload && Array.isArray(ui.payload.recent_events)) ? ui.payload.recent_events : [];
+  }
+
+  function getNodeMap() {
+    const m = new Map();
+    for (const n of getNodes()) m.set(n.id, n);
+    return m;
+  }
+
+  function getDiscoveredMap() {
+    const m = new Map();
+    for (const d of getDiscoveredNodes()) m.set(d.id, d);
+    return m;
+  }
+
+  function getBranchMap() {
+    const m = new Map();
+    for (const b of getBranches()) m.set(b.id, b);
+    return m;
+  }
+
+  function getSessionMap() {
+    const m = new Map();
+    for (const s of getSessions()) {
+      if (s && s.session_id) m.set(s.session_id, s);
+    }
+    return m;
+  }
+
+  function plainName(n) {
+    if (!n) return "";
+    return n.plain_name || n.short_label || n.title || n.id;
+  }
+
+  function normBranchStatus(status) {
+    if (!status) return "planned";
+    return status === "done" ? "completed" : status;
+  }
+
+  function isGraveNode(n) {
+    return Boolean(n && (n.is_graveyard || n.status === "invalidated"));
+  }
+
+  function isPartialNode(n) {
+    const pm = getMeta().primary_metric;
+    const m = (n && n.metrics) || {};
+    const comp = m[pm.completed_key || "completed"];
+    const total = m[pm.denominator_key || "total"];
+    if (isNum(comp) && isNum(total) && comp > 0 && comp < total) return true;
+    return Boolean(n && (n.confidence === "partial" || n.status === "running"));
+  }
+
+  function isSmallSampleNode(n) {
+    const meta = getMeta();
+    const threshold = Number(meta.small_sample_threshold || 0);
+    const denomKey = meta.primary_metric.denominator_key || "total";
+    const total = (n && n.metrics) ? n.metrics[denomKey] : null;
+    if (n && n.confidence === "smoke") return true;
+    return threshold > 0 && isNum(total) && total > 0 && total < threshold;
+  }
+
+  function getBaselineNode() {
+    const nodes = getNodes();
+    const ns = getNorthStar();
+    if (ns.baseline_id) {
+      const hit = nodes.find((n) => n.id === ns.baseline_id);
+      if (hit) return hit;
+    }
+    return nodes.find((n) => n.is_baseline) || null;
+  }
+
+  function effectiveDenom(node) {
+    const pm = getMeta().primary_metric;
+    if (pm.kind !== "ratio") return null;
+    const m = (node && node.metrics) || {};
+    const comp = m[pm.completed_key || "completed"];
+    const total = m[pm.denominator_key || "total"];
+    if (isNum(comp) && comp > 0 && isNum(total) && comp < total) return comp;
+    return isNum(total) && total > 0 ? total : null;
+  }
+
+  function primaryScore(node) {
+    const pm = getMeta().primary_metric;
+    const m = (node && node.metrics) || {};
+    const num = m[pm.numerator_key];
+    if (!isNum(num)) return null;
+    if (pm.kind === "scalar") return num;
+    const denom = effectiveDenom(node);
+    if (!denom) return null;
+    return pm.format === "percent" ? (num / denom) * 100 : (num / denom);
+  }
+
+  function fmtPrimaryShort(node) {
+    const pm = getMeta().primary_metric;
+    const m = (node && node.metrics) || {};
+    const num = m[pm.numerator_key];
+    if (!isNum(num)) return "—";
+    if (pm.kind === "scalar") {
+      return `${Number.isInteger(num) ? num : num.toFixed(2)}${pm.unit || ""}`;
+    }
+    const denom = effectiveDenom(node);
+    return denom !== null ? `${num}/${denom}` : String(num);
+  }
+
+  function fmtPrimaryLabel(node) {
+    const pm = getMeta().primary_metric;
+    const m = (node && node.metrics) || {};
+    const num = m[pm.numerator_key];
+    if (!isNum(num)) return "—";
+    if (pm.kind === "scalar") {
+      return `${Number.isInteger(num) ? num : num.toFixed(2)}${pm.unit || ""}`;
+    }
+    const denom = effectiveDenom(node);
+    const val = primaryScore(node);
+    if (denom === null || val === null) return String(num);
+    const total = m[pm.denominator_key || "total"];
+    const rateStr = pm.format === "percent" ? `${val.toFixed(1)}%` : `${val.toFixed(2)}${pm.unit || ""}`;
+    const partial = isPartialNode(node) && isNum(total) && denom < total;
+    if (partial) {
+      return `${num}/${denom} (${rateStr} · 已跑 ${denom}/${total})`;
+    }
+    return `${num}/${denom} (${rateStr})`;
+  }
+
+  function fmtSecondaryVal(node, sec) {
+    const m = (node && node.metrics) || {};
+    const v = m[sec.key];
+    if (!isNum(v)) return "—";
+    const dec = typeof sec.decimals === "number" ? sec.decimals : 1;
+    const numStr = v === 0 && sec.prefix === "$" ? "0" : v.toFixed(dec);
+    return `${sec.prefix || ""}${numStr}${sec.suffix || ""}`;
+  }
+
+  function fmtSecondarySummary(node, limit = 2) {
+    const secs = getMeta().secondary_metrics.slice(0, limit);
+    return secs
+      .map((sec) => {
+        const v = node && node.metrics ? node.metrics[sec.key] : null;
+        return isNum(v) ? fmtSecondaryVal(node, sec) : null;
+      })
+      .filter(Boolean);
+  }
+
+  function getOutcomeBadge(node) {
+    if (node && node.outcome_badge && node.outcome_badge.text) {
+      const tone = node.outcome_badge.tone || "muted";
+      return { text: node.outcome_badge.text, cls: `pill-${tone}` };
+    }
+    const sm = NODE_STATUS_META[node && node.status] || NODE_STATUS_META.paused;
+    return { text: sm.label, cls: sm.pill };
+  }
+
+  function formatBranchRationale(b) {
+    return b.rationale || b.trigger || "";
+  }
+
+  function formatBranchChanges(b) {
+    return b.changes || b.key_change || "";
+  }
+
+  function getBranchFindings(b) {
+    const raw = Array.isArray(b.findings) ? b.findings : (Array.isArray(b.key_details) ? b.key_details : []);
+    return raw.filter((x) => typeof x === "string" && x.trim());
+  }
+
+  function collectNodeChain(rootId) {
+    const parentsOf = new Map();
+    for (const n of getNodes()) parentsOf.set(n.id, Array.isArray(n.parents) ? n.parents.slice() : []);
+    const up = new Set([rootId]);
+    const q = [rootId];
+    while (q.length) {
+      const cur = q.shift();
+      for (const p of parentsOf.get(cur) || []) {
+        if (!up.has(p)) { up.add(p); q.push(p); }
+      }
+    }
+    return up;
+  }
+
+  function collectBranchDescendants(branchId) {
+    const childrenMap = new Map();
+    for (const b of getBranches()) {
+      if (b.parent_id) {
+        if (!childrenMap.has(b.parent_id)) childrenMap.set(b.parent_id, []);
+        childrenMap.get(b.parent_id).push(b.id);
+      }
+    }
+    const desc = new Set();
+    const stack = [...(childrenMap.get(branchId) || [])];
+    while (stack.length) {
+      const cur = stack.pop();
+      if (desc.has(cur)) continue;
+      desc.add(cur);
+      for (const ch of childrenMap.get(cur) || []) stack.push(ch);
+    }
+    return desc;
+  }
+
+  function switchTab(tabName) {
+    ui.activeTab = tabName;
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      const active = btn.dataset.tab === tabName;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".tab-view").forEach((sec) => {
+      sec.classList.toggle("active", sec.id === `view-${tabName}`);
+    });
+    if (tabName === "compare") {
+      renderCompareControls();
+      renderScatter();
+      renderScorecard();
+    } else if (tabName === "ops") {
+      renderOpsTab();
+    }
+  }
+
+  /* ---------- Header & Global Error ---------- */
+  function renderHeader() {
+    const meta = getMeta();
+    const st = (ui.payload && ui.payload.state) || {};
+    const live = ui.payload && ui.payload.live;
+    const ghosts = (ui.payload && ui.payload.ghost_queues) || [];
+    const discovered = getDiscoveredNodes();
+    const queues = (ui.payload && ui.payload.queues) || [];
+    const graveCount = getNodes().filter(isGraveNode).length;
+    const sessions = getSessions();
+    const activeSessions = sessions.filter((s) => s.status === "active");
+    const hasStaleSession = activeSessions.some((s) => s.is_stale);
+
+    const displayTitle = meta.title || st.title || meta.project || st.project || "Experiment Cockpit";
+    $("app-title").textContent = displayTitle;
+    document.title = displayTitle;
+
+    $("tab-btn-tree").textContent = meta.tab_labels.tree || DEFAULT_META.tab_labels.tree;
+    $("tab-btn-compare").textContent = meta.tab_labels.compare || DEFAULT_META.tab_labels.compare;
+    $("tab-label-ops").textContent = meta.tab_labels.ops || DEFAULT_META.tab_labels.ops;
+
+    if (!ui.refreshing) {
+      $("refresh-label").textContent = meta.refresh_button_label || DEFAULT_META.refresh_button_label;
+    }
+
+    $("sessions-pill-text").textContent = `${activeSessions.length} 活跃会话`;
+    $("sessions-stale-dot").style.display = hasStaleSession ? "inline-block" : "none";
+
+    const staticPill = $("static-pill");
+    if (ui.staticMode) {
+      staticPill.style.display = "inline-flex";
+      const expAt = ui.payload && ui.payload.exported_at ? fmtClock(ui.payload.exported_at) : "";
+      staticPill.textContent = expAt ? `静态快照 · ${expAt}` : "静态快照";
+      $("btn-refresh").disabled = true;
+      $("btn-export").style.display = "none";
+    } else {
+      staticPill.style.display = "none";
+      $("btn-refresh").disabled = ui.refreshing;
+      $("btn-export").style.display = "inline-flex";
+    }
+
+    const ghostDot = $("ops-ghost-dot");
+    const opsBadge = $("ops-count-badge");
+    const unregisteredCount = ghosts.length + discovered.length;
+    if (unregisteredCount > 0) {
+      ghostDot.style.display = "inline-block";
+      opsBadge.textContent = `${unregisteredCount} 待纳管`;
+    } else {
+      ghostDot.style.display = "none";
+      opsBadge.textContent = `${queues.length + graveCount}`;
+    }
+
+    const fresh = $("freshness-chip");
+    fresh.className = "freshness mono";
+    if (live && live.fetched_at) {
+      const ageMin = (Date.now() - Date.parse(live.fetched_at)) / 60000;
+      fresh.textContent = fmtRelative(live.fetched_at);
+      const rLabel = live.host || meta.remote_label || "remote";
+      fresh.title = `${rLabel} · 核实于 ${fmtClock(live.fetched_at)}${isNum(live.duration_ms) ? ` (${(live.duration_ms / 1000).toFixed(1)}s)` : ""}`;
+      if (ageMin > 30) fresh.classList.add("stale");
+      else if (live.ok) fresh.classList.add("fresh");
+    } else {
+      fresh.textContent = "未拉取";
+    }
+
+    const errSlot = $("global-error-slot");
+    const err = ui.payload && ui.payload.refresh_error;
+    if (err && ui.dismissedError !== err) {
+      errSlot.innerHTML = `
+        <div class="alert-bar">
+          <span>⚠️ ${esc(meta.remote_label)} 刷新提示：${esc(err)}（已保留上次缓存快照）</span>
+          <button type="button" class="btn btn-sm" id="btn-dismiss-err">知道了</button>
+        </div>`;
+      $("btn-dismiss-err").onclick = () => {
+        ui.dismissedError = err;
+        renderHeader();
+      };
+    } else {
+      errSlot.innerHTML = "";
+    }
+  }
+
+  /* ---------- TAB 1: 实验分支树 ---------- */
+  function branchMatchesFilter(b, filterKey) {
+    const st = normBranchStatus(b.status);
+    if (filterKey === "all") return true;
+    if (filterKey === "running") return st === "running";
+    if (filterKey === "pending") return st === "planned" || st === "paused";
+    if (filterKey === "completed") return st === "completed";
+    if (filterKey === "negative") return st === "failed" || st === "abandoned";
+    return true;
+  }
+
+  function resolveSpotlight() {
+    const queues = (ui.payload && Array.isArray(ui.payload.queues)) ? ui.payload.queues : [];
+    const nodes = getNodes();
+    const discovered = getDiscoveredNodes();
+    const nodeMap = getNodeMap();
+    const discMap = getDiscoveredMap();
+    const ns = getNorthStar();
+    const story = getStory();
+
+    const runningQueue = queues.find((q) => q.status === "running") || null;
+    if (runningQueue) {
+      const rawTask = String(runningQueue.current_task || "").trim();
+      const token = rawTask ? rawTask.split(/[\s(（]/)[0] : "";
+      const linkedFirst = Array.isArray(runningQueue.linked_node_ids) ? runningQueue.linked_node_ids[0] : null;
+      const matchedNode = (token && (nodeMap.get(token) || discMap.get(token)))
+        || (linkedFirst && (nodeMap.get(linkedFirst) || discMap.get(linkedFirst)))
+        || null;
+      return { kind: "queue", queue: runningQueue, node: matchedNode, rawTask, isDiscovered: Boolean(matchedNode && !nodeMap.has(matchedNode.id)) };
+    }
+
+    const runningNode = nodes.find((n) => n.status === "running") || null;
+    if (runningNode) {
+      return { kind: "node", node: runningNode, isDiscovered: false };
+    }
+
+    const fallbackId = ns.active_node_id || story.active_node_id || "";
+    const fallbackNode = fallbackId ? (nodeMap.get(fallbackId) || discMap.get(fallbackId) || null) : null;
+    if (fallbackNode) {
+      return { kind: "node", node: fallbackNode, isDiscovered: !nodeMap.has(fallbackNode.id) };
+    }
+
+    return null;
+  }
+
+  function renderSpotlightCard(spot) {
+    if (!spot) return "";
+    const meta = getMeta();
+    const ns = getNorthStar();
+    const story = getStory();
+    const pm = meta.primary_metric;
+    const compKey = pm.completed_key || "completed";
+    const totalKey = pm.denominator_key || "total";
+
+    // Build muted secondary context for paused partial runs & queued hints
+    const pausedPartial = getNodes()
+      .filter((n) => n.status === "paused" && isNum(n.metrics?.[compKey]) && n.metrics[compKey] > 0)
+      .slice(0, 2)
+      .map((n) => {
+        const c = n.metrics[compKey];
+        const t = n.metrics[totalKey];
+        return `${plainName(n)} 已暂停 ${c}${isNum(t) ? `/${t}` : ""}`;
+      });
+    const queuedHint = ns.queued_hint || story.queued_hint || "";
+    const subParts = [...pausedPartial, queuedHint].filter(Boolean);
+    const subHint = subParts.join(" · ");
+
+    if (spot.kind === "queue") {
+      const q = spot.queue;
+      const n = spot.node;
+      const m = (n && n.metrics) || {};
+      const qDone = isNum(m[compKey]) ? m[compKey] : (isNum(q.progress_done) ? q.progress_done : null);
+      const qTotal = isNum(m[totalKey]) ? m[totalKey] : (isNum(q.progress_total) ? q.progress_total : null);
+      const qPct = (qDone !== null && qTotal && qTotal > 0) ? Math.min(100, Math.round((qDone / qTotal) * 100)) : 0;
+      const scoreTxt = n && primaryScore(n) !== null
+        ? fmtPrimaryLabel(n)
+        : (qDone !== null && qTotal ? `${qDone}/${qTotal}` : "运行中");
+      const titleTxt = n ? plainName(n) : (spot.rawTask || q.label || q.queue_id);
+      const clickAttr = (n && !spot.isDiscovered)
+        ? `data-open-node="${esc(n.id)}" title="点击查看实时详情"`
+        : `data-jump-tab="ops" title="点击查看 ${esc(meta.remote_label)} 实时队列"`;
+
+      return `
+        <div class="hero-live" ${clickAttr}>
+          <div class="hero-live-top">
+            <div class="hero-live-name">
+              <span class="dot dot-running"></span>
+              <span style="color:var(--pill-run-text);font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;">队列正在跑</span>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(titleTxt)}</span>
+            </div>
+            <span class="hero-live-score mono">${esc(scoreTxt)}</span>
+          </div>
+          <div class="hero-live-prog">
+            <div class="slim-track"><div class="slim-fill" style="width:${qPct}%;background:var(--sky);"></div></div>
+            <span class="mono" style="font-size:11px;color:var(--text-2);white-space:nowrap;">${qTotal ? `${qDone ?? 0}/${qTotal} (${qPct}%)` : "运行中"}</span>
+          </div>
+          ${subHint ? `<div class="hero-live-hint">${esc(subHint)}</div>` : ""}
+        </div>`;
+    }
+
+    const n = spot.node;
+    const am = n.metrics || {};
+    const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.running;
+    const completed = isNum(am[compKey]) ? am[compKey] : null;
+    const total = isNum(am[totalKey]) ? am[totalKey] : null;
+    const progPct = (completed !== null && total && total > 0) ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+    const scoreTxt = primaryScore(n) !== null ? fmtPrimaryLabel(n) : sm.label;
+    const progLabel = (completed !== null && total) ? `已跑 ${completed}/${total}` : sm.label;
+    const clickAttr = !spot.isDiscovered
+      ? `data-open-node="${esc(n.id)}" title="点击查看实时详情"`
+      : `data-jump-tab="ops"`;
+
+    return `
+      <div class="hero-live" ${clickAttr}>
+        <div class="hero-live-top">
+          <div class="hero-live-name">
+            <span class="dot ${sm.dot}"></span>
+            <span style="color:var(--pill-run-text);font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;">${esc(sm.label)}</span>
+            <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(plainName(n))}</span>
+          </div>
+          <span class="hero-live-score mono">${esc(scoreTxt)}</span>
+        </div>
+        <div class="hero-live-prog">
+          <div class="slim-track"><div class="slim-fill" style="width:${progPct}%;background:${sm.color};"></div></div>
+          <span class="mono" style="font-size:11px;color:var(--text-2);white-space:nowrap;">${esc(progLabel)}</span>
+        </div>
+        ${subHint ? `<div class="hero-live-hint">${esc(subHint)}</div>` : ""}
+      </div>`;
+  }
+
+  function branchMatchesSearch(b, q, nodeMap) {
+    if (!q) return true;
+    const low = q.toLowerCase();
+    const parts = [
+      b.id,
+      b.title,
+      b.subtitle,
+      formatBranchRationale(b),
+      formatBranchChanges(b),
+      b.decision_gate,
+      ...getBranchFindings(b),
+    ];
+    for (const nid of (b.node_ids || [])) {
+      const n = nodeMap.get(nid);
+      if (n) parts.push(n.id, plainName(n), n.title, n.hypothesis);
+    }
+    return parts.some((p) => p && String(p).toLowerCase().includes(low));
+  }
+
+  function applyTreeZoom() {
+    const forest = document.querySelector("#view-tree .tree-forest");
+    const sizer = document.querySelector("#view-tree .tree-zoom-sizer");
+    const readout = $("zoom-readout");
+    if (readout) readout.textContent = `${Math.round(ui.zoom * 100)}%`;
+    if (!forest) return;
+    if (Math.abs(ui.zoom - 1) < 0.005) {
+      forest.style.transform = "";
+      forest.style.transformOrigin = "";
+      if (sizer) { sizer.style.width = ""; sizer.style.height = ""; }
+      return;
+    }
+    forest.style.transformOrigin = "top left";
+    forest.style.transform = `scale(${ui.zoom})`;
+    if (sizer) {
+      sizer.style.width = `${Math.ceil(forest.scrollWidth * ui.zoom)}px`;
+      sizer.style.height = `${Math.ceil(forest.scrollHeight * ui.zoom)}px`;
+    }
+  }
+
+  function setTreeZoom(next) {
+    ui.zoom = Math.max(0.55, Math.min(1.35, Math.round(next * 20) / 20));
+    applyTreeZoom();
+  }
+
+  function fitTreeToViewport() {
+    const vp = document.querySelector("#view-tree .tree-viewport");
+    const forest = document.querySelector("#view-tree .tree-forest");
+    if (!vp || !forest) return;
+    const prev = ui.zoom;
+    ui.zoom = 1;
+    applyTreeZoom();
+    const natW = forest.scrollWidth;
+    const availW = Math.max(320, vp.clientWidth - 8);
+    if (natW > availW) {
+      setTreeZoom(Math.max(0.55, Math.min(1, availW / natW)));
+    } else if (prev !== 1) {
+      setTreeZoom(1);
+    }
+  }
+
+  function renderTreeTab() {
+    const container = $("view-tree");
+    const meta = getMeta();
+    const story = getStory();
+    const ns = getNorthStar();
+    const branches = getBranches();
+    const branchMap = getBranchMap();
+    const nodeMap = getNodeMap();
+    const sessionMap = getSessionMap();
+    const discovered = getDiscoveredNodes();
+    const hints = getLedgerHints();
+
+    const heroQuestion = story.hero_question || ns.p0_question || meta.title || "实验分支总览";
+    const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? ns.p0_question : "");
+    const liveSpotlightHtml = renderSpotlightCard(resolveSpotlight());
+
+    const heroHtml = `
+      <div class="hero-strip">
+        <div class="hero-left">
+          <div class="hero-eyebrow">🔥 当前核心问题</div>
+          <h1 class="hero-question">${esc(heroQuestion)}</h1>
+          ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
+        </div>
+        ${liveSpotlightHtml}
+      </div>
+    `;
+
+    // Branch Filter, Search, Zoom & Action Toolbar
+    const filterDefs = [
+      { key: "all",       label: "全部分支",        cnt: branches.length },
+      { key: "running",   label: "🔥 进行中",       cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
+      { key: "pending",   label: "📋 未进行 / 暂停", cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
+      { key: "completed", label: "✅ 已完赛",        cnt: branches.filter((b) => branchMatchesFilter(b, "completed")).length },
+      { key: "negative",  label: "🚫 失败 / 放弃",  cnt: branches.filter((b) => branchMatchesFilter(b, "negative")).length },
+    ];
+
+    const qTrim = (ui.searchQuery || "").trim();
+
+    const toolbarHtml = `
+      <div class="branch-toolbar">
+        <div class="filter-pills">
+          ${filterDefs.map((f) => `
+            <button type="button" class="filter-pill ${ui.branchFilter === f.key ? "active" : ""}" data-bfilter="${f.key}">
+              <span>${f.label}</span>
+              <span class="cnt mono">${f.cnt}</span>
+            </button>
+          `).join("")}
+        </div>
+        <div class="toolbar-right-controls">
+          <div class="search-box">
+            <span style="font-size:11.5px;color:var(--text-3);">🔍</span>
+            <input type="text" class="search-input" id="branch-search-input" value="${esc(ui.searchQuery)}" placeholder="搜索分支 / 依据 / 节点" aria-label="搜索分支" />
+            ${qTrim ? `<button type="button" class="search-clear" id="btn-search-clear" title="清空搜索">×</button>` : `<span class="search-kbd">/</span>`}
+          </div>
+          <div class="zoom-group" title="画布缩放（- / + / 0）">
+            <button type="button" class="zoom-btn" id="btn-zoom-out" title="缩小 (-)">−</button>
+            <button type="button" class="zoom-btn zoom-readout" id="zoom-readout" title="重置为 100% (0)">${Math.round(ui.zoom * 100)}%</button>
+            <button type="button" class="zoom-btn" id="btn-zoom-in" title="放大 (+)">+</button>
+            <button type="button" class="zoom-btn" id="btn-zoom-fit" title="自动适应视口宽度">适应</button>
+          </div>
+          ${!ui.staticMode ? `
+            <button type="button" class="btn btn-primary" id="btn-create-branch">+ 新建分支</button>
+          ` : ""}
+        </div>
+      </div>
+    `;
+
+    // Ultra-slim single-row Sync Strip: only surface high-priority live discovered runs inline;
+    // keep external ledger hints neatly accessible in Tab 3 so the tree stays above the fold!
+    let syncBannerHtml = "";
+    if (discovered.length > 0 || hints.length > 0) {
+      const discItems = discovered.map((d) => {
+        const targetBr = d.suggested_branch_id && branchMap.get(d.suggested_branch_id);
+        const prog = fmtPrimaryShort(d);
+        return `
+          <div class="sync-chip">
+            <span class="dot dot-${esc(d.status || "running")}"></span>
+            <span class="sync-chip-text" title="${esc(d.title || d.plain_name || d.id)}">
+              <b>${esc(plainName(d))}</b>${prog !== "—" ? ` · ${esc(prog)}` : ""}${targetBr ? ` → ${esc(targetBr.title)}` : ""}
+            </span>
+            ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-amber" data-adopt-discovered="${esc(d.id)}">纳入分支</button>` : ""}
+          </div>`;
+      }).join("");
+
+      const hintsPill = hints.length > 0
+        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="在远端队列与墓地页查看并转换外部记录线索">📜 ${hints.length} 条外部记录线索 →</button>`
+        : "";
+
+      syncBannerHtml = `
+        <div class="sync-strip" id="sync-banner">
+          <div class="sync-strip-left">
+            <span class="sync-strip-label">${discovered.length > 0 ? `⚡ 发现 ${discovered.length} 项未纳管远端实验` : `📜 外部记录同步`}</span>
+            ${discItems}
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${hintsPill}
+            <button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops">去管理 →</button>
+          </div>
+        </div>
+      `;
+    }
+
+    // Divergent Recursive Branch Tree (Filter + Search + Subtree Collapse)
+    const matched = branches.filter(
+      (b) => branchMatchesFilter(b, ui.branchFilter) && branchMatchesSearch(b, qTrim, nodeMap)
+    );
+    const matchedIds = new Set(matched.map((b) => b.id));
+    const childrenMap = new Map();
+    const roots = [];
+
+    for (const b of matched) {
+      if (b.parent_id && matchedIds.has(b.parent_id)) {
+        if (!childrenMap.has(b.parent_id)) childrenMap.set(b.parent_id, []);
+        childrenMap.get(b.parent_id).push(b);
+      } else {
+        roots.push(b);
+      }
+    }
+
+    const visitedInTree = new Set();
+    const isFiltered = ui.branchFilter !== "all" || Boolean(qTrim);
+
+    function renderTreeNode(branch, depth) {
+      if (visitedInTree.has(branch.id)) return "";
+      visitedInTree.add(branch.id);
+      const kids = childrenMap.get(branch.id) || [];
+      const isCollapsed = !qTrim && ui.collapsedBranches.has(branch.id);
+      const showKids = kids.length > 0 && !isCollapsed;
+      const missingParent = isFiltered && branch.parent_id && !matchedIds.has(branch.parent_id)
+        ? branchMap.get(branch.parent_id) : null;
+
+      return `
+        <div class="tree-node ${showKids ? "has-children" : ""}">
+          <div class="branch-card-wrap">
+            ${renderBranchCard(branch, depth, nodeMap, sessionMap, missingParent, isFiltered, kids.length, isCollapsed, Boolean(qTrim))}
+          </div>
+          ${showKids ? `
+            <div class="tree-children">
+              ${kids.map((child) => `
+                <div class="tree-child child-${esc(normBranchStatus(child.status))}">
+                  ${renderTreeNode(child, depth + 1)}
+                </div>
+              `).join("")}
+            </div>` : ""}
+        </div>
+      `;
+    }
+
+    let treeBodyHtml = "";
+    if (!matched.length) {
+      treeBodyHtml = `
+        <div class="panel" style="padding:36px 20px;text-align:center;color:var(--text-3);">
+          ${qTrim ? `未找到匹配「${esc(qTrim)}」的实验分支` : `当前筛选条件下暂无实验分支${!ui.staticMode ? " — 点击右上角「+ 新建分支」随时记下新的实验想法" : ""}`}
+        </div>`;
+    } else {
+      treeBodyHtml = `
+        <div class="tree-viewport">
+          <div class="tree-zoom-sizer">
+            <div class="tree-forest">
+              ${roots.map((r) => renderTreeNode(r, 0)).join("")}
+            </div>
+          </div>
+        </div>`;
+    }
+
+    const ghosts = (ui.payload && ui.payload.ghost_queues) || [];
+    const graveCount = getNodes().filter(isGraveNode).length;
+    const footHtml = `
+      <div class="story-foot">
+        <span>点击分支标题查看详情与发现 · 点击实验行可下钻参数与运行日志 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键</span>
+        <span>·</span>
+        <button type="button" class="foot-link" data-jump-tab="compare">${esc(meta.tab_labels.compare)} →</button>
+        <span>·</span>
+        <button type="button" class="foot-link" data-jump-tab="ops">
+          ${esc(meta.tab_labels.ops)}${ghosts.length + discovered.length ? `（⚠️ ${ghosts.length + discovered.length} 待纳管）` : ""} · 墓地 ${graveCount} →
+        </button>
+      </div>
+    `;
+
+    container.innerHTML = `${heroHtml}${toolbarHtml}${syncBannerHtml}${treeBodyHtml}${footHtml}`;
+    applyTreeZoom();
+
+    // Wire events
+    container.querySelectorAll("[data-bfilter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.branchFilter = btn.dataset.bfilter;
+        renderTreeTab();
+      });
+    });
+    const searchInput = $("branch-search-input");
+    if (searchInput) {
+      searchInput.addEventListener("input", (e) => {
+        ui.searchQuery = e.target.value;
+        const pos = e.target.selectionStart;
+        renderTreeTab();
+        const freshInput = $("branch-search-input");
+        if (freshInput) {
+          freshInput.focus();
+          if (typeof pos === "number") freshInput.setSelectionRange(pos, pos);
+        }
+      });
+    }
+    const clearBtn = $("btn-search-clear");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", () => {
+        ui.searchQuery = "";
+        renderTreeTab();
+      });
+    }
+    const zOut = $("btn-zoom-out");
+    const zIn = $("btn-zoom-in");
+    const zReset = $("zoom-readout");
+    const zFit = $("btn-zoom-fit");
+    if (zOut) zOut.addEventListener("click", () => setTreeZoom(ui.zoom - 0.1));
+    if (zIn) zIn.addEventListener("click", () => setTreeZoom(ui.zoom + 0.1));
+    if (zReset) zReset.addEventListener("click", () => setTreeZoom(1));
+    if (zFit) zFit.addEventListener("click", fitTreeToViewport);
+
+    container.querySelectorAll("[data-toggle-subtree]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const bid = btn.dataset.toggleSubtree;
+        if (ui.collapsedBranches.has(bid)) ui.collapsedBranches.delete(bid);
+        else ui.collapsedBranches.add(bid);
+        renderTreeTab();
+      });
+    });
+
+    const createBtn = $("btn-create-branch");
+    if (createBtn) {
+      createBtn.addEventListener("click", () => {
+        const defaultRoot = branches.length ? branches[0].id : null;
+        openBranchFormDrawer({ mode: "create", defaultParentId: defaultRoot });
+      });
+    }
+    container.querySelectorAll("[data-open-node]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openNodeDrawer(el.dataset.openNode);
+      });
+    });
+    container.querySelectorAll("[data-inspect-branch]").forEach((el) => {
+      el.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openBranchDrawer(el.dataset.inspectBranch);
+      });
+    });
+    container.querySelectorAll("[data-fork-branch]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openBranchFormDrawer({ mode: "create", defaultParentId: btn.dataset.forkBranch });
+      });
+    });
+    container.querySelectorAll("[data-edit-branch]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openBranchFormDrawer({ mode: "edit", branchId: btn.dataset.editBranch });
+      });
+    });
+    container.querySelectorAll("[data-delete-branch]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openBranchDeleteDrawer(btn.dataset.deleteBranch);
+      });
+    });
+    container.querySelectorAll("[data-toggle-details]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const bid = btn.dataset.toggleDetails;
+        if (ui.expandedDetails.has(bid)) ui.expandedDetails.delete(bid);
+        else ui.expandedDetails.add(bid);
+        renderTreeTab();
+      });
+    });
+    container.querySelectorAll("[data-adopt-discovered]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const did = btn.dataset.adoptDiscovered;
+        const item = getDiscoveredMap().get(did);
+        if (!item) return;
+        await postJson(
+          "/api/node/update",
+          {
+            action: "adopt_discovered",
+            id: item.id,
+            branch_id: item.suggested_branch_id || null,
+            expected_rev: getRev(),
+          },
+          { okMsg: `已将 ${plainName(item)} 纳入分支` }
+        );
+      });
+    });
+    container.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
+    });
+  }
+
+  function renderBranchCard(b, depth, nodeMap, sessionMap, missingParent, isFiltered, childCount = 0, isCollapsed = false, isSearchHit = false) {
+    const st = normBranchStatus(b.status);
+    const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
+    const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
+    const findings = getBranchFindings(b);
+    const viewKind = b.view_kind || "summary";
+
+    const badges = [];
+    if (st === "running") {
+      badges.push(`<span class="pill pill-running"><span class="dot dot-running" style="width:6px;height:6px;"></span>进行中</span>`);
+    } else {
+      badges.push(`<span class="pill ${bm.pill}">${bm.label}</span>`);
+    }
+    if (b.priority === "P0" && st !== "abandoned" && st !== "failed") {
+      badges.push(`<span class="pill pill-p0">P0 主线</span>`);
+    } else if (b.priority === "P1" && st !== "abandoned" && st !== "failed") {
+      badges.push(`<span class="pill pill-muted">P1</span>`);
+    }
+
+    if (b.owner_session_id) {
+      const sess = sessionMap.get(b.owner_session_id);
+      const ownerName = (sess && sess.label) ? sess.label : b.owner_session_id;
+      const staleCls = (sess && sess.is_stale) ? " stale" : "";
+      badges.push(`<span class="owner-chip${staleCls}" title="当前认领会话：${esc(b.owner_session_id)}">👤 ${esc(ownerName)}</span>`);
+    }
+
+    const actionsHtml = `
+      <div class="bc-actions">
+        <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="查看分支详情、指标对比与关键发现">详情</button>
+        ${!ui.staticMode ? `
+          <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="从此分支向下分叉新实验">+ 分叉</button>
+          <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="编辑分支内容与状态">编辑</button>
+          <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="从看板删除此分支">删除</button>
+        ` : ""}
+      </div>`;
+
+    const rationale = formatBranchRationale(b);
+    const changes = formatBranchChanges(b);
+    const whyRows = [];
+    if (rationale) {
+      whyRows.push(`<div class="bc-why-row"><span class="why-k trig">依据</span><span class="why-v">${esc(rationale)}</span></div>`);
+    }
+    if (changes) {
+      whyRows.push(`<div class="bc-why-row"><span class="why-k chg">改动</span><span class="why-v">${esc(changes)}</span></div>`);
+    }
+    const whyHtml = whyRows.length ? `<div class="bc-why-block">${whyRows.join("")}</div>` : "";
+
+    let dataBlockHtml = "";
+    let collapsibleDetailsHtml = "";
+
+    if (viewKind === "baseline_bars") {
+      dataBlockHtml = renderBranchBaselineBars(b, nodeMap);
+    } else if (viewKind === "smoke_list") {
+      dataBlockHtml = renderBranchSmokeList(b, nodeMap);
+    } else if (viewKind === "matrix_2x2") {
+      dataBlockHtml = renderBranchMatrix2x2(b, nodeMap);
+    } else if (viewKind === "metric_table") {
+      dataBlockHtml = renderBranchMetricTable(b, nodeMap);
+    } else {
+      dataBlockHtml = renderBranchSummary(b, nodeMap, findings);
+    }
+
+    if (viewKind !== "summary" && findings.length > 0) {
+      const open = ui.expandedDetails.has(b.id);
+      collapsibleDetailsHtml = `
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <button type="button" class="details-toggle-btn" data-toggle-details="${esc(b.id)}">
+            ${open ? "▾" : "▸"} 关键发现 (${findings.length})
+          </button>
+          ${open ? `<ul class="detail-list">${findings.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
+        </div>`;
+    }
+
+    const subtreeBtnHtml = childCount > 0
+      ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? "展开子分支" : "收起子分支"}">${isCollapsed ? `▸ 展开 ${childCount} 个子分支` : `▾ 收起子分支 (${childCount})`}</button>`
+      : "";
+
+    return `
+      <article class="branch-card status-${esc(st)} ${depthCls} ${isSearchHit ? "search-match" : ""}" data-branch-id="${esc(b.id)}">
+        ${missingParent ? `<div class="parent-ref-chip">↖ 承自：${esc(missingParent.title)}</div>` : ""}
+        <div class="bc-head">
+          <div class="bc-top-row">
+            <div class="bc-badges">${badges.join("")}</div>
+            ${actionsHtml}
+          </div>
+          <div class="bc-head-main" data-inspect-branch="${esc(b.id)}" title="点击打开分支详情抽屉">
+            <h2 class="bc-title">${esc(b.title || b.id)}</h2>
+            ${b.subtitle ? `<div class="bc-sub">${esc(b.subtitle)}</div>` : ""}
+          </div>
+        </div>
+        ${whyHtml}
+        ${dataBlockHtml}
+        ${collapsibleDetailsHtml}
+        ${b.decision_gate ? `<div class="gate-foot">${esc(b.decision_gate)}</div>` : ""}
+        ${subtreeBtnHtml}
+      </article>
+    `;
+  }
+
+  function renderBranchBaselineBars(b, nodeMap) {
+    const meta = getMeta();
+    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
+    const scores = ids.map((id) => primaryScore(nodeMap.get(id))).filter(isNum);
+    const maxScore = meta.primary_metric.format === "percent" ? 100 : Math.max(1, ...scores);
+
+    const rows = ids.map((id) => {
+      const n = nodeMap.get(id);
+      if (!n) return "";
+      const score = primaryScore(n);
+      const pct = score !== null ? Math.min(100, Math.max(0, (score / maxScore) * 100)) : 0;
+      const isHi = b.highlight_node_id === id;
+      const barColor = isHi ? "var(--rose)" : (n.is_baseline ? "var(--emerald)" : "var(--sky)");
+      const scoreTxt = fmtPrimaryShort(n);
+      const secTags = fmtSecondarySummary(n, 2);
+
+      return `
+        <div class="bar-row ${isHi ? "is-highlight" : ""}" data-open-node="${esc(n.id)}">
+          <div class="bar-row-top">
+            <div class="bar-row-name">
+              <span class="plain-title">${esc(plainName(n))}</span>
+              ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">👑</span>` : ""}
+              ${isHi && b.highlight_note ? `<span class="pill pill-invalidated" style="font-size:9.5px;padding:1px 5px;">${esc(b.highlight_note)}</span>` : ""}
+            </div>
+            <div class="bar-row-nums mono">
+              <span class="bar-score" style="${isHi ? "color:var(--pill-fail-text);" : ""}">${esc(scoreTxt)}</span>
+              ${secTags.map((t) => `<span class="bar-meta">${esc(t)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="bar-track">
+            <div class="bar-fill" style="width:${pct.toFixed(1)}%;background:${barColor};"></div>
+          </div>
+        </div>
+      `;
+    }).join("");
+    return `<div class="bar-list">${rows}</div>`;
+  }
+
+  function renderBranchSmokeList(b, nodeMap) {
+    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
+    const rows = ids.map((id) => {
+      const n = nodeMap.get(id);
+      if (!n) return "";
+      const scoreTxt = fmtPrimaryShort(n);
+      const secTags = fmtSecondarySummary(n, 2);
+      const badge = getOutcomeBadge(n);
+
+      return `
+        <div class="smoke-row" data-open-node="${esc(n.id)}">
+          <div class="smoke-left">
+            <span class="plain-title">${esc(plainName(n))}</span>
+          </div>
+          <div class="smoke-right">
+            <span class="mono" style="font-size:12.5px;font-weight:700;color:var(--text);">${esc(scoreTxt)}</span>
+            ${secTags.map((t) => `<span class="mono bar-meta">${esc(t)}</span>`).join("")}
+            <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+    return `<div class="smoke-list">${rows}</div>`;
+  }
+
+  function renderBranchMetricTable(b, nodeMap) {
+    const meta = getMeta();
+    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
+    const secs = meta.secondary_metrics.slice(0, 2);
+    const rowsHtml = ids.map((id) => {
+      const n = nodeMap.get(id);
+      if (!n) return "";
+      const badge = getOutcomeBadge(n);
+      return `
+        <tr data-open-node="${esc(n.id)}">
+          <td><span class="plain-title">${esc(plainName(n))}</span></td>
+          <td class="mono" style="font-weight:700;color:var(--text-strong);">${esc(fmtPrimaryShort(n))}</td>
+          ${secs.map((s) => `<td class="mono" style="color:var(--text-2);">${esc(fmtSecondaryVal(n, s))}</td>`).join("")}
+          <td><span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span></td>
+        </tr>
+      `;
+    }).join("");
+    if (!rowsHtml) return "";
+    return `
+      <div class="card-metric-table-wrap">
+        <table class="card-metric-table">
+          <thead>
+            <tr>
+              <th>方案</th>
+              <th>${esc(meta.primary_metric.label)}</th>
+              ${secs.map((s) => `<th>${esc(s.label)}</th>`).join("")}
+              <th>状态</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>`;
+  }
+
+  function renderBranchMatrix2x2(b, nodeMap) {
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+    const compKey = pm.completed_key || "completed";
+    const totalKey = pm.denominator_key || "total";
+
+    const mx = b.matrix || {};
+    const rows = Array.isArray(mx.rows) ? mx.rows : ["行 1", "行 2"];
+    const cols = Array.isArray(mx.cols) ? mx.cols : ["列 1", "列 2"];
+    const cells = Array.isArray(mx.cells) ? mx.cells : [];
+    const cellHints = (mx.cell_hints && typeof mx.cell_hints === "object") ? mx.cell_hints : {};
+    const cornerLabel = mx.corner_label || meta.matrix_default_corner || "行\\列";
+
+    const anchorId = cells[0] && cells[0][0];
+    const anchorNode = anchorId ? nodeMap.get(anchorId) : null;
+    const anchorScore = primaryScore(anchorNode);
+
+    const renderCell = (nodeId, rIdx, cIdx) => {
+      const n = nodeMap.get(nodeId);
+      if (!n) {
+        return `<div class="mx-cell state-queued"><span style="color:var(--text-3)">${esc(nodeId || "—")}</span></div>`;
+      }
+      const m = n.metrics || {};
+      const score = primaryScore(n);
+      const scoreShort = fmtPrimaryShort(n);
+      const isAnchor = rIdx === 0 && cIdx === 0;
+      const completed = isNum(m[compKey]) ? m[compKey] : 0;
+      const total = isNum(m[totalKey]) ? m[totalKey] : 0;
+      const secSummary = fmtSecondarySummary(n, 2).join(" · ");
+      const badge = getOutcomeBadge(n);
+      const cellTitle = plainName(n);
+
+      if (n.status === "running") {
+        const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(0)}%` : "";
+        return `
+          <div class="mx-cell state-running" data-open-node="${esc(n.id)}">
+            <div class="mx-cell-top">
+              <span class="mx-cell-status" style="color:var(--pill-run-text);"><span class="dot dot-running"></span>${esc(badge.text)}</span>
+              <span class="mx-cell-name">${esc(cellTitle)}</span>
+            </div>
+            <div>
+              <div class="mx-big mono">${esc(scoreShort !== "—" ? scoreShort : `${completed}/${total}`)}${pctTxt ? `<span class="mx-big-sub">${esc(pctTxt)}</span>` : ""}</div>
+              <div class="slim-track" style="margin-top:5px;"><div class="slim-fill" style="width:${pct}%;"></div></div>
+            </div>
+            <div class="mx-cell-foot mono" style="color:var(--pill-run-text);">${total > 0 ? `已跑 ${completed}/${total}` : "运行中"}${secSummary ? ` · ${esc(secSummary)}` : ""}</div>
+          </div>`;
+      }
+
+      if (n.status === "done" || n.status === "completed") {
+        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(0)}%` : "";
+        let foot = secSummary || badge.text;
+        if (isAnchor) {
+          foot = `对照锚点${secSummary ? ` · ${secSummary}` : ""}`;
+        } else if (score !== null && anchorScore !== null) {
+          const diff = score - anchorScore;
+          const unit = pm.format === "percent" ? "%" : (pm.unit || "");
+          foot = `较锚点 ${diff >= 0 ? "+" : ""}${diff.toFixed(1)}${unit}${secSummary ? ` · ${secSummary}` : ""}`;
+        }
+        return `
+          <div class="mx-cell state-completed ${!isAnchor ? "is-new-result" : ""}" data-open-node="${esc(n.id)}">
+            <div class="mx-cell-top">
+              <span class="mx-cell-status" style="color:${isAnchor ? "var(--text-2)" : "var(--emerald)"};">${isAnchor ? "对照锚点" : esc(badge.text)}</span>
+              <span class="mx-cell-name">${esc(cellTitle)}</span>
+            </div>
+            <div class="mx-big mono">${esc(scoreShort)}${pctTxt ? `<span class="mx-big-sub">${esc(pctTxt)}</span>` : ""}</div>
+            <div class="mx-cell-foot mono">${esc(foot)}</div>
+          </div>`;
+      }
+
+      const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.queued;
+      if (completed > 0 && total > 0) {
+        const pct = Math.min(100, Math.round((completed / total) * 100));
+        const pctTxt = score !== null && pm.format === "percent" ? `${score.toFixed(0)}%` : "";
+        return `
+          <div class="mx-cell state-${esc(n.status)}" data-open-node="${esc(n.id)}">
+            <div class="mx-cell-top">
+              <span class="mx-cell-status" style="color:${sm.color};">${esc(badge.text)}</span>
+              <span class="mx-cell-name">${esc(cellTitle)}</span>
+            </div>
+            <div>
+              <div class="mx-big mono">${esc(scoreShort !== "—" ? scoreShort : `${completed}/${total}`)}${pctTxt ? `<span class="mx-big-sub">${esc(pctTxt)}</span>` : ""}</div>
+              <div class="slim-track" style="margin-top:5px;"><div class="slim-fill" style="width:${pct}%;background:${sm.color};"></div></div>
+            </div>
+            <div class="mx-cell-foot mono" style="color:var(--text-2);">已跑 ${completed}/${total}${secSummary ? ` · ${esc(secSummary)}` : ""}</div>
+          </div>`;
+      }
+
+      const hint = cellHints[nodeId] || cellHints[n.id] || n.confidence_label || "";
+      return `
+        <div class="mx-cell state-${esc(n.status || "queued")}" data-open-node="${esc(n.id)}">
+          <div class="mx-cell-top">
+            <span class="mx-cell-status" style="color:${sm.color};">${esc(badge.text)}</span>
+          </div>
+          <div style="font-size:12.5px;font-weight:600;color:var(--text-2);">${esc(cellTitle)}</div>
+          <div class="mx-cell-foot">${esc([hint, secSummary].filter(Boolean).join(" · ") || sm.label)}</div>
+        </div>`;
+    };
+
+    let html = `<div class="mx-corner">${esc(cornerLabel)}</div>`;
+    cols.forEach((c) => { html += `<div class="mx-col-head">${esc(c)}</div>`; });
+    rows.forEach((rLabel, rIdx) => {
+      html += `<div class="mx-row-head ${rIdx === 1 ? "is-unlocked" : ""}"><span>${esc(rLabel)}</span></div>`;
+      cols.forEach((_, cIdx) => {
+        const nid = (cells[rIdx] && cells[rIdx][cIdx]) || "";
+        html += renderCell(nid, rIdx, cIdx);
+      });
+    });
+    return `<div class="matrix-grid">${html}</div>`;
+  }
+
+  function renderBranchSummary(b, nodeMap, findings) {
+    const pm = getMeta().primary_metric;
+    const compKey = pm.completed_key || "completed";
+    const totalKey = pm.denominator_key || "total";
+    const linkedIds = Array.isArray(b.node_ids) ? b.node_ids : [];
+
+    const linkedHtml = linkedIds.length ? `
+      <div class="linked-node-strip">
+        ${linkedIds.map((id) => {
+          const n = nodeMap.get(id);
+          if (!n) return "";
+          const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.paused;
+          const badge = getOutcomeBadge(n);
+          const m = n.metrics || {};
+          const score = primaryScore(n);
+          const prog = score !== null
+            ? fmtPrimaryShort(n)
+            : ((isNum(m[compKey]) && isNum(m[totalKey])) ? `${m[compKey]}/${m[totalKey]}` : sm.label);
+          return `
+            <div class="smoke-row" data-open-node="${esc(n.id)}">
+              <div class="smoke-left">
+                <span class="dot ${sm.dot}"></span>
+                <span class="plain-title">${esc(plainName(n))}</span>
+              </div>
+              <div class="smoke-right">
+                <span class="mono bar-meta">${esc(prog)}</span>
+                <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
+              </div>
+            </div>`;
+        }).join("")}
+      </div>` : "";
+
+    const findingsHtml = findings.length
+      ? `<ul class="detail-list">${findings.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>`
+      : "";
+
+    return `${linkedHtml}${findingsHtml}`;
+  }
+
+  /* ---------- TAB 2: 指标对比（Adapter-Driven Scatter & Scorecard） ---------- */
+  function renderCompareControls() {
+    const meta = getMeta();
+    const secs = meta.secondary_metrics || [];
+    if (secs.length && !secs.some((s) => s.key === ui.scatterX)) {
+      ui.scatterX = secs[0].key;
+    } else if (!secs.length) {
+      ui.scatterX = null;
+    }
+
+    const xToggle = $("scatter-x-toggle");
+    xToggle.innerHTML = secs.map((s) => `
+      <button type="button" data-x="${esc(s.key)}" class="${ui.scatterX === s.key ? "active" : ""}">${esc(s.label)}</button>
+    `).join("");
+    xToggle.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        ui.scatterX = b.dataset.x;
+        renderCompareControls();
+        renderScatter();
+      });
+    });
+
+    const hasThreshold = Number(meta.small_sample_threshold || 0) > 0;
+    const smallLabel = meta.small_sample_label || "小样本";
+    if (!hasThreshold && ui.scFilter === "small") ui.scFilter = "valid";
+
+    const scFilterEl = $("sc-filter");
+    const filterOpts = [
+      { key: "valid", label: "有效" },
+      ...(hasThreshold ? [{ key: "small", label: `含${smallLabel}` }] : []),
+      { key: "all", label: "全部" },
+    ];
+    scFilterEl.innerHTML = filterOpts.map((f) => `
+      <button type="button" data-filter="${f.key}" class="${ui.scFilter === f.key ? "active" : ""}">${esc(f.label)}</button>
+    `).join("");
+    scFilterEl.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        ui.scFilter = b.dataset.filter;
+        renderCompareControls();
+        renderScorecard();
+      });
+    });
+
+    const sortOpts = [
+      { key: "primary", label: meta.primary_metric.label || "主指标" },
+      ...secs.map((s) => ({ key: s.key, label: s.label })),
+    ];
+    if (!sortOpts.some((s) => s.key === ui.scSort)) ui.scSort = "primary";
+
+    const scSortEl = $("sc-sort");
+    scSortEl.innerHTML = sortOpts.map((s) => `
+      <button type="button" data-sort="${esc(s.key)}" class="${ui.scSort === s.key ? "active" : ""}">${esc(s.label)}</button>
+    `).join("");
+    scSortEl.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        ui.scSort = b.dataset.sort;
+        renderCompareControls();
+        renderScorecard();
+      });
+    });
+
+    const secHeader = secs.length ? secs.slice(0, 2).map((s) => s.label).join(" / ") : "补充指标";
+    $("scorecard-head").innerHTML = `
+      <tr>
+        <th>实验方案</th>
+        <th>${esc(meta.primary_metric.label)} 对比${esc(meta.baseline_label)}</th>
+        <th>${esc(secHeader)}</th>
+        <th>状态与口径</th>
+      </tr>`;
+  }
+
+  function renderScatter() {
+    const svg = $("scatter-svg");
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+    const secs = meta.secondary_metrics || [];
+    const secDef = secs.find((s) => s.key === ui.scatterX) || secs[0] || null;
+    const base = getBaselineNode();
+    const allNodes = getNodes();
+
+    $("btn-scatter-grave").classList.toggle("btn-rose", ui.scatterShowGrave);
+    $("btn-scatter-grave").classList.toggle("btn-ghost", !ui.scatterShowGrave);
+
+    const smallLabel = meta.small_sample_label || "小样本";
+    $("scatter-legend-items").innerHTML = `
+      <span class="legend-item"><span style="color:var(--emerald)">●</span> 完整样本</span>
+      <span class="legend-item"><span style="color:var(--sky)">○</span> ${esc(smallLabel)} / 进行中</span>
+      <span class="legend-item"><span style="color:var(--rose)">✕</span> 已作废</span>
+      <span class="legend-item"><span class="legend-dash"></span> 帕累托前沿 / ${esc(meta.baseline_label)}</span>
+    `;
+
+    const W = 560, H = 320;
+    const pad = { l: 50, r: 26, t: 22, b: 38 };
+    const pw = W - pad.l - pad.r;
+    const ph = H - pad.t - pad.b;
+
+    if (!secDef) {
+      $("scatter-count").textContent = "0 个实测点";
+      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">当前项目未配置次级指标轴（secondary_metrics）</text>`;
+      return;
+    }
+
+    const xKey = secDef.key;
+    const pts = [];
+    for (const n of allNodes) {
+      if (isGraveNode(n) && !ui.scatterShowGrave) continue;
+      const y = primaryScore(n);
+      const x = n.metrics ? n.metrics[xKey] : null;
+      if (y === null || !isNum(x)) continue;
+      pts.push({ node: n, x, y, smoke: isSmallSampleNode(n) || isPartialNode(n), grave: isGraveNode(n) });
+    }
+
+    $("scatter-count").textContent = `${pts.length} 个实测点`;
+
+    if (!pts.length) {
+      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">暂无同时含${esc(pm.label)}与${esc(secDef.label)}的实测点</text>`;
+      return;
+    }
+
+    const xs = pts.map((p) => p.x);
+    const maxX = Math.max(...xs, 1);
+    const minX = Math.min(0, ...xs);
+    const spanX = (maxX - minX) || 1;
+    const domMaxX = maxX + spanX * 0.12;
+    const domMinX = Math.max(0, minX - spanX * 0.04);
+
+    const ys = pts.map((p) => p.y);
+    const isPercentY = pm.kind === "ratio" && pm.format === "percent";
+    const domMinY = isPercentY ? 0 : Math.min(0, ...ys);
+    const domMaxY = isPercentY ? 100 : Math.max(...ys, 1) * 1.1;
+
+    const sx = (v) => pad.l + ((v - domMinX) / ((domMaxX - domMinX) || 1)) * pw;
+    const sy = (v) => pad.t + ph - ((v - domMinY) / ((domMaxY - domMinY) || 1)) * ph;
+
+    let gridHtml = "";
+    const yTickCount = 4;
+    for (let i = 0; i <= yTickCount; i++) {
+      const yv = domMinY + ((domMaxY - domMinY) * i) / yTickCount;
+      const yy = sy(yv);
+      const yLbl = isPercentY ? `${yv.toFixed(0)}%` : `${yv.toFixed(yv < 10 ? 1 : 0)}${pm.unit || ""}`;
+      gridHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--scatter-grid)" />`;
+      gridHtml += `<text x="${pad.l - 8}" y="${yy + 3.5}" text-anchor="end" fill="var(--text-3)" font-size="10" class="mono">${esc(yLbl)}</text>`;
+    }
+
+    const xTicks = 5;
+    const xDec = typeof secDef.decimals === "number" ? (secDef.decimals > 0 ? 1 : 0) : 1;
+    for (let i = 0; i <= xTicks; i++) {
+      const xv = domMinX + ((domMaxX - domMinX) * i) / xTicks;
+      const xx = sx(xv);
+      gridHtml += `<line x1="${xx}" y1="${pad.t}" x2="${xx}" y2="${H - pad.b}" stroke="var(--scatter-grid-x)" />`;
+      const lbl = `${secDef.prefix || ""}${xv.toFixed(xv < 10 ? xDec : 0)}${secDef.suffix || ""}`;
+      gridHtml += `<text x="${xx}" y="${H - pad.b + 15}" text-anchor="middle" fill="var(--text-3)" font-size="10" class="mono">${esc(lbl)}</text>`;
+    }
+    gridHtml += `<text x="${pad.l + pw / 2}" y="${H - 6}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(secDef.axis_label || secDef.label)}</text>`;
+
+    let baseHtml = "";
+    if (base) {
+      const by = primaryScore(base);
+      const bx = base.metrics ? base.metrics[xKey] : null;
+      if (by !== null) {
+        const yy = sy(by);
+        const byStr = isPercentY ? `${by.toFixed(0)}%` : `${by.toFixed(1)}${pm.unit || ""}`;
+        const bText = `${meta.baseline_label} ${plainName(base)} ${byStr}`;
+        const labelOnLeft = !isNum(bx) || sx(bx) > pad.l + pw * 0.45;
+        const tx = labelOnLeft ? (pad.l + 6) : (W - pad.r - 6);
+        const anchor = labelOnLeft ? "start" : "end";
+        const ty = Math.max(pad.t + 11, yy - 6);
+        baseHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--emerald)" stroke-opacity="0.45" stroke-dasharray="4 4" stroke-width="1.2" />`;
+        baseHtml += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="var(--emerald)" font-size="10" font-weight="600" class="mono">${esc(bText)}</text>`;
+      }
+      if (isNum(bx)) {
+        const xx = sx(bx);
+        baseHtml += `<line x1="${xx}" y1="${pad.t}" x2="${xx}" y2="${H - pad.b}" stroke="var(--emerald)" stroke-opacity="0.24" stroke-dasharray="3 4" />`;
+      }
+    }
+
+    const xBetterLow = secDef.higher_is_better === false;
+    const yBetterHigh = pm.higher_is_better !== false;
+    let paretoPool = pts.filter((p) => !p.grave && !p.smoke);
+    if (!paretoPool.length) paretoPool = pts.filter((p) => !p.grave);
+    paretoPool.sort((a, b) => (xBetterLow ? a.x - b.x : b.x - a.x) || (yBetterHigh ? b.y - a.y : a.y - b.y));
+    const frontier = [];
+    let bestY = yBetterHigh ? -Infinity : Infinity;
+    for (const p of paretoPool) {
+      const improved = yBetterHigh ? (p.y > bestY + 0.01) : (p.y < bestY - 0.01);
+      if (improved) { frontier.push(p); bestY = p.y; }
+    }
+    let frontierHtml = "";
+    if (frontier.length >= 2) {
+      const poly = frontier.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
+      frontierHtml = `<polyline points="${poly}" fill="none" stroke="rgba(52,211,153,0.55)" stroke-width="1.6" stroke-dasharray="5 3" />`;
+    }
+
+    const renderedPts = pts.map((p) => ({
+      ...p, rawX: sx(p.x), rawY: sy(p.y), px: sx(p.x), py: sy(p.y),
+    })).sort((a, b) => a.rawX - b.rawX || a.rawY - b.rawY || a.node.id.localeCompare(b.node.id));
+
+    const visited = new Array(renderedPts.length).fill(false);
+    for (let i = 0; i < renderedPts.length; i++) {
+      if (visited[i]) continue;
+      const cluster = [renderedPts[i]];
+      visited[i] = true;
+      for (let j = i + 1; j < renderedPts.length; j++) {
+        if (visited[j]) continue;
+        if (Math.hypot(renderedPts[j].rawX - renderedPts[i].rawX, renderedPts[j].rawY - renderedPts[i].rawY) < 7) {
+          cluster.push(renderedPts[j]);
+          visited[j] = true;
+        }
+      }
+      if (cluster.length === 2) {
+        cluster[0].px = Math.max(pad.l + 4, cluster[0].rawX - 6.5);
+        cluster[0].py = Math.max(pad.t + 6, cluster[0].rawY - 2.5);
+        cluster[1].px = Math.min(W - pad.r - 4, cluster[1].rawX + 6.5);
+        cluster[1].py = Math.min(H - pad.b - 6, cluster[1].rawY + 2.5);
+      } else if (cluster.length >= 3) {
+        const radius = 8.5;
+        cluster.forEach((pt, idx) => {
+          const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / cluster.length;
+          pt.px = Math.max(pad.l + 4, Math.min(W - pad.r - 4, pt.rawX + Math.cos(angle) * radius));
+          pt.py = Math.max(pad.t + 6, Math.min(H - pad.b - 6, pt.rawY + Math.sin(angle) * radius));
+        });
+      }
+    }
+
+    const placedBoxes = [];
+    const boxFromLabel = (lx, ly, anchor, w, h) => {
+      const left = anchor === "start" ? lx : (anchor === "end" ? lx - w : lx - w / 2);
+      return { left, right: left + w, top: ly - h + 2, bottom: ly + 3 };
+    };
+    const boxesOverlap = (a, b, margin = 3) => !(
+      a.right + margin < b.left || b.right + margin < a.left ||
+      a.bottom + margin < b.top || b.bottom + margin < a.top
+    );
+    const pointHitsBox = (pt, box, r = 8) => (
+      pt.px + r > box.left && pt.px - r < box.right &&
+      pt.py + r > box.top && pt.py - r < box.bottom
+    );
+
+    const pointsHtml = renderedPts.map((p) => {
+      const cx = p.px, cy = p.py;
+      const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
+      const color = p.grave ? "#fb7185" : (p.node.is_baseline ? "#34d399" : sm.color);
+      const lbl = p.node.id;
+      const estW = Math.max(18, lbl.length * 6.8 + 4);
+      const estH = 12;
+
+      const candidates = [
+        { lx: cx + 10, ly: cy + 3.5, anchor: "start",  pen: 0 },
+        { lx: cx,      ly: cy - 11,  anchor: "middle", pen: 1 },
+        { lx: cx,      ly: cy + 17,  anchor: "middle", pen: 1.5 },
+        { lx: cx - 10, ly: cy + 3.5, anchor: "end",    pen: 2 },
+        { lx: cx + 9,  ly: cy - 9,   anchor: "start",  pen: 2.5 },
+        { lx: cx + 9,  ly: cy + 16,  anchor: "start",  pen: 3 },
+        { lx: cx - 9,  ly: cy - 9,   anchor: "end",    pen: 3.5 },
+        { lx: cx - 9,  ly: cy + 16,  anchor: "end",    pen: 4 },
+        { lx: cx + 16, ly: cy - 16,  anchor: "start",  pen: 6 },
+        { lx: cx - 16, ly: cy - 16,  anchor: "end",    pen: 6.5 },
+        { lx: cx + 16, ly: cy + 23,  anchor: "start",  pen: 7 },
+        { lx: cx - 16, ly: cy + 23,  anchor: "end",    pen: 7.5 },
+      ];
+
+      let best = candidates[0], bestScore = Infinity;
+      for (const cand of candidates) {
+        const box = boxFromLabel(cand.lx, cand.ly, cand.anchor, estW, estH);
+        let score = cand.pen;
+        if (box.left < pad.l + 1 || box.right > W - pad.r - 1 || box.top < pad.t + 1 || box.bottom > H - pad.b - 1) score += 500;
+        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 3)) score += 120;
+        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 6 : 9)) score += 80;
+        if (score < bestScore) { bestScore = score; best = cand; }
+      }
+      placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
+
+      const dist = Math.hypot(best.lx - cx, best.ly - cy);
+      const leader = dist > 18
+        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${best.lx.toFixed(1)}" y2="${(best.ly - 3).toFixed(1)}" stroke="rgba(148,163,184,0.28)" stroke-width="0.9" />` : "";
+
+      let marker = "";
+      if (p.grave) {
+        marker = `
+          <line x1="${(cx - 4.5).toFixed(1)}" y1="${(cy - 4.5).toFixed(1)}" x2="${(cx + 4.5).toFixed(1)}" y2="${(cy + 4.5).toFixed(1)}" stroke="${color}" stroke-width="2" />
+          <line x1="${(cx + 4.5).toFixed(1)}" y1="${(cy - 4.5).toFixed(1)}" x2="${(cx - 4.5).toFixed(1)}" y2="${(cy + 4.5).toFixed(1)}" stroke="${color}" stroke-width="2" />`;
+      } else if (p.smoke) {
+        marker = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.5" fill="var(--scatter-stroke)" stroke="${color}" stroke-width="2" />`;
+      } else {
+        marker = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node.is_baseline ? 7.5 : 6.5}" fill="${color}" fill-opacity="0.88" stroke="var(--scatter-stroke)" stroke-width="1.6" />`;
+      }
+
+      return `
+        <g class="sc-pt" data-node-id="${esc(p.node.id)}" style="cursor:pointer;">
+          <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13" fill="transparent" />
+          ${leader}
+          ${marker}
+          <text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(lbl)}</text>
+        </g>
+      `;
+    }).join("");
+
+    svg.innerHTML = gridHtml + baseHtml + frontierHtml + pointsHtml;
+
+    const tip = $("scatter-tooltip");
+    const nodeMap = getNodeMap();
+    svg.querySelectorAll(".sc-pt").forEach((g) => {
+      const id = g.dataset.nodeId;
+      const n = nodeMap.get(id);
+      g.addEventListener("mouseenter", (e) => {
+        if (!n) return;
+        const secLines = secs.map((s) => `${s.label}: ${fmtSecondaryVal(n, s)}`).join(" · ");
+        tip.innerHTML = `
+          <div style="font-weight:700;margin-bottom:4px;">${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span></div>
+          <div style="color:var(--text-2);" class="mono">
+            ${esc(pm.label)}: <b style="color:var(--text)">${esc(fmtPrimaryLabel(n))}</b>
+            ${secLines ? `<br/>${esc(secLines)}` : ""}
+          </div>
+          ${n.confidence_label ? `<div style="margin-top:4px;font-size:10.5px;color:var(--text-body);">${esc(n.confidence_label)}</div>` : ""}
+          ${isGraveNode(n) && n.graveyard_reason ? `<div style="margin-top:3px;font-size:10.5px;color:var(--pill-fail-text);">🪦 ${esc(n.graveyard_reason)}</div>` : ""}
+        `;
+        tip.classList.add("show");
+        moveTooltip(e);
+      });
+      g.addEventListener("mousemove", moveTooltip);
+      g.addEventListener("mouseleave", () => tip.classList.remove("show"));
+      g.addEventListener("click", () => openNodeDrawer(id));
+    });
+  }
+
+  function moveTooltip(e) {
+    const tip = $("scatter-tooltip");
+    tip.style.left = `${Math.min(window.innerWidth - 280, e.clientX + 14)}px`;
+    tip.style.top = `${Math.min(window.innerHeight - 135, e.clientY - 12)}px`;
+  }
+
+  function renderScorecard() {
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+    const secs = meta.secondary_metrics || [];
+    const compKey = pm.completed_key || "completed";
+    const totalKey = pm.denominator_key || "total";
+    const base = getBaselineNode();
+    const baseScore = primaryScore(base);
+
+    let list = getNodes().filter((n) => {
+      if (ui.scFilter === "valid") return !isGraveNode(n) && !isSmallSampleNode(n);
+      if (ui.scFilter === "small") return !isGraveNode(n);
+      return true;
+    });
+
+    const sortSec = secs.find((s) => s.key === ui.scSort);
+    const allScores = list.map((n) => primaryScore(n)).filter(isNum);
+    const maxScore = (pm.kind === "ratio" && pm.format === "percent") ? 100 : Math.max(1, ...allScores, baseScore || 0);
+
+    list.sort((a, b) => {
+      if (isGraveNode(a) !== isGraveNode(b)) return isGraveNode(a) ? 1 : -1;
+      if (sortSec) {
+        const va = isNum(a.metrics?.[sortSec.key]) ? a.metrics[sortSec.key] : (sortSec.higher_is_better === false ? Infinity : -Infinity);
+        const vb = isNum(b.metrics?.[sortSec.key]) ? b.metrics[sortSec.key] : (sortSec.higher_is_better === false ? Infinity : -Infinity);
+        return sortSec.higher_is_better === false ? (va - vb) : (vb - va);
+      }
+      const ra = primaryScore(a), rb = primaryScore(b);
+      if (ra === null && rb === null) return 0;
+      if (ra === null) return 1;
+      if (rb === null) return -1;
+      return pm.higher_is_better === false ? (ra - rb) : (rb - ra);
+    });
+
+    const tbody = $("scorecard-body");
+    if (!list.length) {
+      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-3);padding:26px;">当前筛选下暂无实验记录</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = list.map((n) => {
+      const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.paused;
+      const m = n.metrics || {};
+      const denom = effectiveDenom(n);
+      const score = primaryScore(n);
+      const grave = isGraveNode(n);
+      const small = isSmallSampleNode(n);
+      const partial = isPartialNode(n);
+      const badge = getOutcomeBadge(n);
+
+      let deltaStr = "";
+      if (score !== null && base && n.id !== base.id && baseScore !== null && !grave && !small && !partial) {
+        const d = score - baseScore;
+        const good = pm.higher_is_better === false ? (d < 0) : (d > 0);
+        const cls = Math.abs(d) < 0.05 ? "zero" : (good ? "pos" : "neg");
+        const unit = pm.format === "percent" ? "%" : (pm.unit || "");
+        deltaStr = `<span class="metric-delta mono ${cls}">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
+      } else if (partial && denom && isNum(m[totalKey]) && denom < m[totalKey]) {
+        deltaStr = `<span class="metric-delta mono" style="color:var(--sky);">进度 ${denom}/${m[totalKey]}</span>`;
+      }
+
+      const barColor = grave ? "rgba(251,113,133,0.65)" : (n.is_baseline ? "var(--emerald)" : sm.color);
+      const pct = score !== null ? Math.min(100, Math.max(0, (score / maxScore) * 100)) : 0;
+      const basePct = baseScore !== null ? Math.min(100, Math.max(0, (baseScore / maxScore) * 100)) : null;
+
+      const scoreMain = fmtPrimaryShort(n);
+      const scoreSub = (pm.kind === "ratio" && pm.format === "percent" && score !== null) ? `${score.toFixed(1)}%` : "";
+
+      const barHtml = score !== null
+        ? `
+          <div class="sc-bar-wrap">
+            <div class="sc-bar-top mono">
+              <span><b>${esc(scoreMain)}</b> ${scoreSub ? `<span style="color:var(--text-2);font-size:11px;">${esc(scoreSub)}</span>` : ""}</span>
+              ${deltaStr}
+            </div>
+            <div class="sc-track">
+              <div class="sc-fill" style="width:${pct.toFixed(1)}%;background:${barColor};"></div>
+              ${basePct !== null ? `<div class="sc-base-tick" style="left:${basePct.toFixed(1)}%;" title="${esc(meta.baseline_label)} ${baseScore.toFixed(1)}"></div>` : ""}
+            </div>
+          </div>`
+        : `<span style="color:var(--text-3);font-size:11.5px;">${esc(sm.label)}${isNum(m[compKey]) && isNum(m[totalKey]) ? ` (${m[compKey]}/${m[totalKey]})` : ""}</span>`;
+
+      const secSummary = secs.slice(0, 2).map((s) => fmtSecondaryVal(n, s)).join(" · ") || "—";
+
+      const badges = [];
+      badges.push(`<span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>`);
+      const nodeCaveats = activeCaveats(n);
+      const confLabel = n.confidence_label || "";
+      if (!grave && confLabel && confLabel !== badge.text) {
+        badges.push(`<span class="pill pill-muted">${esc(confLabel)}</span>`);
+      }
+      if (!grave && nodeCaveats.length && !confLabel.includes("口径注意")) {
+        badges.push(`<span class="pill pill-queued" title="${esc(nodeCaveats.join("；"))}">⚠️ 口径注意</span>`);
+      }
+
+      return `
+        <tr class="sc-row ${grave ? "is-grave" : ""} ${ui.selectedNodeId === n.id ? "is-selected" : ""}" data-node-id="${esc(n.id)}">
+          <td>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="dot ${sm.dot}"></span>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span style="font-weight:600;${grave ? "text-decoration:line-through;" : ""}">${esc(plainName(n))}</span>
+                <span class="code-tag">${esc(n.id)}</span>
+                ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">👑</span>` : ""}
+                ${n.priority === "P0" && !grave ? `<span class="pill pill-p0">P0</span>` : ""}
+              </div>
+            </div>
+          </td>
+          <td>${barHtml}</td>
+          <td class="mono" style="color:var(--text-2);white-space:nowrap;">${esc(secSummary)}</td>
+          <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join("")}</div></td>
+        </tr>
+      `;
+    }).join("");
+
+    tbody.querySelectorAll(".sc-row").forEach((tr) => {
+      tr.addEventListener("click", () => openNodeDrawer(tr.dataset.nodeId));
+    });
+  }
+
+  /* ---------- TAB 3: 远端队列 & 墓地 ---------- */
+  function renderOpsTab() {
+    const container = $("view-ops");
+    const meta = getMeta();
+    const queues = (ui.payload && ui.payload.queues) || [];
+    const ghosts = (ui.payload && ui.payload.ghost_queues) || [];
+    const discovered = getDiscoveredNodes();
+    const graveNodes = getNodes().filter(isGraveNode);
+    const nodeMap = getNodeMap();
+    const branchMap = getBranchMap();
+
+    const unregTotal = ghosts.length + discovered.length;
+    const ghostHeaderPill = unregTotal > 0
+      ? `<span class="pill pill-invalidated">🚨 ${unregTotal} 项待纳管（${discovered.length} 新实验 · ${ghosts.length} 幽灵队列）</span>`
+      : `<span class="pill pill-done">✓ 已全部纳管 · 0 未登记项</span>`;
+
+    const queueCardsHtml = queues.length ? queues.map((q) => {
+      const sm = NODE_STATUS_META[q.status] || NODE_STATUS_META.paused;
+      const done = isNum(q.progress_done) ? q.progress_done : null;
+      const total = isNum(q.progress_total) ? q.progress_total : null;
+      const pct = (done !== null && total && total > 0) ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      const linked = Array.isArray(q.linked_node_ids) ? q.linked_node_ids : [];
+      const pidTxt = q.pid ? `PID ${q.pid} (${q.pid_alive ? "存活" : "已退出"})` : "无活进程";
+
+      return `
+        <div class="queue-card status-${esc(q.status || "paused")}">
+          <div class="qc-top">
+            <div class="qc-title">
+              <span class="dot ${sm.dot}"></span>
+              <span>${esc(q.label || q.queue_id)}</span>
+            </div>
+            <span class="pill ${sm.pill}">${sm.label}</span>
+          </div>
+          <div style="font-size:12.5px;color:var(--text);">${esc(q.current_task || q.detail || "等待调度")}</div>
+          ${total ? `
+            <div style="display:flex;align-items:center;gap:9px;">
+              <div class="slim-track"><div class="slim-fill" style="width:${pct}%;background:${sm.color};"></div></div>
+              <span class="mono" style="font-size:11.5px;color:var(--text-2);white-space:nowrap;">${done !== null ? done : 0}/${total}</span>
+            </div>` : ""}
+          <div class="qc-kv">
+            <span class="qc-k">进程/端口</span>
+            <span class="qc-v mono">${esc(pidTxt)}${q.ports ? ` · 端口 ${esc(q.ports)}` : ""}</span>
+            <span class="qc-k">远端路径</span>
+            <span class="qc-v mono" style="font-size:11px;">${esc(q.path || "—")}</span>
+            <span class="qc-k">核实时间</span>
+            <span class="qc-v mono">${q.updated_at ? esc(`${fmtClock(q.updated_at)} (${fmtRelative(q.updated_at)})`) : "—"}</span>
+          </div>
+          ${linked.length ? `
+            <div class="qc-links">
+              ${linked.map((id) => {
+                const ln = nodeMap.get(id);
+                return `<button type="button" class="node-link-btn" data-open-node="${esc(id)}">${esc(ln ? plainName(ln) : id)} <span class="mono" style="opacity:0.75;">(${esc(id)})</span></button>`;
+              }).join("")}
+            </div>` : ""}
+        </div>
+      `;
+    }).join("") : `<div style="padding:18px;color:var(--text-3);font-size:12.5px;">暂无远端队列缓存 — 点击右上角「${esc(meta.refresh_button_label)}」执行只读探测</div>`;
+
+    const discoveredZoneHtml = discovered.length ? `
+      <div class="ghost-zone">
+        ${discovered.map((d) => {
+          const targetBr = d.suggested_branch_id && branchMap.get(d.suggested_branch_id);
+          const prog = fmtPrimaryLabel(d);
+          const rem = d.remote || {};
+          return `
+            <div class="discovered-row">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="pill pill-queued">新发现实验</span>
+                  <span class="mono" style="font-weight:700;color:var(--pill-queue-text);">${esc(d.id)}</span>
+                  <span style="font-weight:600;color:var(--text-strong);">${esc(plainName(d))}</span>
+                  ${prog !== "—" ? `<span class="mono" style="font-size:11.5px;color:var(--text-body);">${esc(prog)}</span>` : ""}
+                  ${targetBr ? `<span class="pill pill-muted">建议分支：${esc(targetBr.title)}</span>` : ""}
+                </div>
+                <div class="mono" style="font-size:11px;color:var(--text-3);margin-top:3px;">${esc(rem.path || d.config_diff || "")}</div>
+              </div>
+              ${!ui.staticMode ? `
+                <div style="display:flex;gap:7px;">
+                  <button type="button" class="btn btn-sm btn-amber" data-ops-adopt="${esc(d.id)}">+ 纳入看板</button>
+                </div>` : ""}
+            </div>
+          `;
+        }).join("")}
+      </div>` : "";
+
+    const ghostZoneHtml = ghosts.length ? `
+      <div class="ghost-zone">
+        ${ghosts.map((g, idx) => `
+          <div class="ghost-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="pill pill-invalidated">未登记队列</span>
+                <span class="mono" style="font-weight:700;color:var(--pill-fail-text);">${esc(g.id)}</span>
+                <span style="font-size:11.5px;color:var(--text-2);">${esc(g.summary || g.status || "")}</span>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--text-3);margin-top:3px;">${esc(g.path || "")}</div>
+            </div>
+            ${!ui.staticMode ? `
+              <div style="display:flex;gap:7px;">
+                <button type="button" class="btn btn-sm btn-rose" data-claim-ghost="${idx}">+ 一键纳管</button>
+                <button type="button" class="btn btn-sm" data-ignore-ghost="${idx}">忽略</button>
+              </div>` : ""}
+          </div>
+        `).join("")}
+      </div>` : "";
+
+    const mythCardsHtml = graveNodes.length ? graveNodes.map((n) => {
+      const ovt = n.old_vs_truth && typeof n.old_vs_truth === "object" ? n.old_vs_truth : null;
+      const misleading = (ovt && ovt.misleading) || n.pivot_badge || `${plainName(n)}（旧口径结果）`;
+      const truth = (ovt && ovt.truth) || n.graveyard_reason || "已作废，不参与当前主线对比";
+
+      return `
+        <article class="myth-card" data-open-node="${esc(n.id)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+              <span class="plain-title">${esc(plainName(n))}</span>
+              <span class="code-tag">${esc(n.id)}</span>
+            </div>
+            <span class="pill pill-invalidated">🪦 已作废</span>
+          </div>
+          <div class="myth-box">
+            <div class="myth-old"><b>❌ 旧假象：</b>${esc(misleading)}</div>
+            <div class="myth-truth"><b>✓ 真相：</b>${esc(truth)}</div>
+          </div>
+          <div class="myth-foot mono">
+            <span>来源 ${esc(n.session_id || "—")}</span>
+            <span style="color:var(--text-2);">点击查看详情或恢复 →</span>
+          </div>
+        </article>
+      `;
+    }).join("") : `<div style="padding:18px;color:var(--text-3);font-size:12.5px;">墓地为空</div>`;
+
+    const hints = getLedgerHints();
+    const hintsPanelHtml = hints.length ? `
+      <div class="panel" id="ops-hints-panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>📜 外部记录线索（只读参考）</span>
+            <span class="panel-hint">自动读取外部实验账本事件，可一键转为正式分支</span>
+          </div>
+          <span class="pill pill-muted mono">${hints.length} 条</span>
+        </div>
+        <div class="hints-list">
+          ${hints.map((h, idx) => `
+            <div class="hint-item">
+              <div class="hint-item-main">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="pill pill-muted">${esc(h.kind || "hint")}</span>
+                  <span class="hint-item-meta mono">${esc(h.id || "")}${h.at ? ` · ${esc(fmtRelative(h.at))}` : ""}</span>
+                </div>
+                <div class="hint-item-summary">${esc(h.summary || h.id)}</div>
+              </div>
+              ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-ghost" data-ops-branch-hint="${idx}">+ 建分支</button>` : ""}
+            </div>
+          `).join("")}
+        </div>
+      </div>
+    ` : "";
+
+    container.innerHTML = `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>${esc(meta.remote_label)} 活态队列详情</span>
+            <span class="panel-hint">只读探测 PID、端口、路径与实时进度</span>
+          </div>
+          ${ghostHeaderPill}
+        </div>
+        <div class="ops-grid">${queueCardsHtml}</div>
+        ${discoveredZoneHtml}
+        ${ghostZoneHtml}
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>🪦 已作废与旧口径墓地（解惑卡片）</span>
+            <span class="panel-hint">隔离旧协议与不可比口径，防止误与当前${esc(meta.baseline_label)}混比</span>
+          </div>
+          <span class="pill pill-muted mono">${graveNodes.length} 项</span>
+        </div>
+        <div class="grave-grid">${mythCardsHtml}</div>
+      </div>
+      ${hintsPanelHtml}
+    `;
+
+    container.querySelectorAll("[data-ops-branch-hint]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hint = hints[Number(btn.dataset.opsBranchHint)];
+        if (!hint) return;
+        const allBr = getBranches();
+        openBranchFormDrawer({
+          mode: "create",
+          defaultParentId: hint.suggested_branch_id || (allBr[0] ? allBr[0].id : null),
+          prefill: {
+            title: hint.summary ? hint.summary.slice(0, 48) : hint.id,
+            rationale: hint.rationale || hint.summary || "",
+            changes: hint.source ? `参考脚本: ${hint.source}` : "",
+            findings: Array.isArray(hint.next) ? hint.next : [],
+          },
+        });
+      });
+    });
+
+    container.querySelectorAll("[data-open-node]").forEach((el) => {
+      el.addEventListener("click", () => openNodeDrawer(el.dataset.openNode));
+    });
+    container.querySelectorAll("[data-ops-adopt]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const did = btn.dataset.opsAdopt;
+        const item = getDiscoveredMap().get(did);
+        if (!item) return;
+        await postJson(
+          "/api/node/update",
+          {
+            action: "adopt_discovered",
+            id: item.id,
+            branch_id: item.suggested_branch_id || null,
+            expected_rev: getRev(),
+          },
+          { okMsg: `已纳管节点 ${item.id}` }
+        );
+      });
+    });
+    container.querySelectorAll("[data-claim-ghost]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const g = ghosts[Number(btn.dataset.claimGhost)];
+        if (g) openGhostDrawer(g);
+      });
+    });
+    container.querySelectorAll("[data-ignore-ghost]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const g = ghosts[Number(btn.dataset.ignoreGhost)];
+        if (g) {
+          await postJson(
+            "/api/node/update",
+            { action: "ignore_ghost", ghost_id: g.id, path: g.path, expected_rev: getRev() },
+            { okMsg: `已忽略 ${g.id}` }
+          );
+        }
+      });
+    });
+  }
+
+  /* ---------- Drawer Shell & CAS Conflict Recovery Banner ---------- */
+  function openDrawerShell() {
+    $("drawer-backdrop").classList.add("open");
+    $("drawer").classList.add("open");
+    $("drawer").setAttribute("aria-hidden", "false");
+  }
+
+  function closeDrawer() {
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = null;
+    $("drawer-backdrop").classList.remove("open");
+    $("drawer").classList.remove("open");
+    $("drawer").setAttribute("aria-hidden", "true");
+    document.querySelectorAll(".sc-row.is-selected").forEach((r) => r.classList.remove("is-selected"));
+  }
+
+  function showDrawerConflictBanner(conflictRes, onRetry, onReload) {
+    const content = $("drawer-content");
+    if (!content) return;
+    let banner = $("drawer-conflict-banner");
+    if (!banner) {
+      banner = document.createElement("div");
+      banner.id = "drawer-conflict-banner";
+      banner.className = "conflict-banner";
+      content.prepend(banner);
+    }
+    const newRev = conflictRes.current_rev || getRev();
+    banner.innerHTML = `
+      <div>
+        <b>⚠️ 并发版本冲突（当前最新 rev=${esc(newRev)}）</b>
+        <div style="font-size:11.5px;margin-top:2px;color:#fde68a;">
+          其他会话已更新状态。你的表单修改已完整保留在下方，可基于最新 rev 直接重试保存，或放弃修改载入最新数据。
+        </div>
+      </div>
+      <div class="conflict-banner-actions">
+        <button type="button" class="btn btn-sm btn-amber" id="btn-conflict-retry">按最新 rev (${esc(newRev)}) 重试保存</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-conflict-reload">放弃修改并载入最新</button>
+      </div>
+    `;
+    $("btn-conflict-retry").onclick = () => {
+      banner.remove();
+      if (onRetry) onRetry(newRev);
+    };
+    $("btn-conflict-reload").onclick = () => {
+      banner.remove();
+      if (onReload) onReload();
+    };
+    content.scrollTop = 0;
+  }
+
+  /* ---------- Drawer Mode: Branch Inspector ---------- */
+  function openBranchDrawer(branchId) {
+    const bMap = getBranchMap();
+    const b = bMap.get(branchId);
+    if (!b) return;
+
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = branchId;
+    ui.drawerMode = "branch";
+
+    const meta = getMeta();
+    const nodeMap = getNodeMap();
+    const sessionMap = getSessionMap();
+    const st = normBranchStatus(b.status);
+    const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
+    const findings = getBranchFindings(b);
+    const rationale = formatBranchRationale(b);
+    const changes = formatBranchChanges(b);
+    const base = getBaselineNode();
+    const baseScore = primaryScore(base);
+    const pm = meta.primary_metric;
+    const secs = meta.secondary_metrics || [];
+
+    const ownerSess = b.owner_session_id ? sessionMap.get(b.owner_session_id) : null;
+    const ownerLabel = b.owner_session_id
+      ? ((ownerSess && ownerSess.label) ? `${ownerSess.label} (${b.owner_session_id})` : b.owner_session_id)
+      : "未认领";
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill ${bm.pill}">${bm.label}</span>
+      ${b.priority === "P0" ? `<span class="pill pill-p0">P0 主线</span>` : ""}
+      <span style="font-size:15px;font-weight:700;">${esc(b.title || b.id)}</span>
+      <span class="code-tag">${esc(b.id)}</span>
+    `;
+    $("drawer-subtitle").textContent = b.subtitle || `视图: ${b.view_kind || "summary"}`;
+
+    const linkedIds = Array.isArray(b.node_ids) ? b.node_ids : [];
+    const linkedRowsHtml = linkedIds.map((nid) => {
+      const n = nodeMap.get(nid);
+      if (!n) return "";
+      const badge = getOutcomeBadge(n);
+      const sc = primaryScore(n);
+      let deltaTxt = "—";
+      if (sc !== null && base && baseScore !== null && n.id !== base.id && !isSmallSampleNode(n) && !isPartialNode(n)) {
+        const d = sc - baseScore;
+        const unit = pm.format === "percent" ? "%" : (pm.unit || "");
+        deltaTxt = `${d >= 0 ? "+" : ""}${d.toFixed(1)}${unit}`;
+      } else if (n.is_baseline) {
+        deltaTxt = meta.baseline_label;
+      }
+      const secStr = secs.slice(0, 2)
+        .map((s) => {
+          const val = fmtSecondaryVal(n, s);
+          if (val === "—") return null;
+          const shortLbl = String(s.label || "").replace(/\s*(USD|min|s|ms|tokens)$/i, "").trim();
+          return shortLbl ? `${shortLbl} ${val}` : val;
+        })
+        .filter(Boolean)
+        .join(" · ");
+      return `
+        <tr data-branch-open-node="${esc(n.id)}" style="cursor:pointer;">
+          <td><span style="font-weight:600;">${esc(plainName(n))}</span> <span class="code-tag">${esc(n.id)}</span></td>
+          <td class="mono" style="font-weight:700;">${esc(fmtPrimaryShort(n))}</td>
+          <td class="mono" style="color:var(--text-2);">${esc(deltaTxt)}</td>
+          <td><span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span></td>
+        </tr>
+        ${secStr ? `<tr data-branch-open-node="${esc(n.id)}" style="cursor:pointer;"><td colspan="4" class="mono" style="font-size:10.5px;color:var(--text-3);padding-top:0;">${esc(secStr)}</td></tr>` : ""}
+      `;
+    }).join("");
+
+    const relatedTargets = new Set([b.id, ...linkedIds]);
+    const branchEvents = getEvents()
+      .filter((ev) => relatedTargets.has(ev.target_id))
+      .slice(-15)
+      .reverse();
+
+    let expectedRev = getRev();
+
+    $("drawer-content").innerHTML = `
+      ${!ui.staticMode ? `
+        <div class="drawer-actions">
+          <button type="button" class="btn btn-primary btn-sm" id="btn-bi-edit">✏️ 编辑分支</button>
+          <button type="button" class="btn btn-sm" id="btn-bi-fork">+ 分叉子分支</button>
+          <button type="button" class="btn btn-indigo btn-sm" id="btn-bi-session">👥 认领 / 交接</button>
+          <button type="button" class="btn btn-rose btn-sm" id="btn-bi-delete">🗑️ 删除</button>
+        </div>` : ""}
+
+      <div class="d-section">
+        <div class="d-sec-title">研究依据与判定门槛</div>
+        <div class="kv-grid">
+          <span class="kv-k">分支依据</span><div class="kv-v">${rationale ? esc(rationale) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">核心改动</span><div class="kv-v">${changes ? esc(changes) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">判定门槛</span><div class="kv-v">${b.decision_gate ? esc(stripLeadingLabel(b.decision_gate, "判定门槛")) : `<span style="color:var(--text-3)">—</span>`}</div>
+        </div>
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">关联实验对比（vs ${esc(meta.baseline_label)}）</div>
+        ${linkedRowsHtml ? `
+          <div class="card-metric-table-wrap">
+            <table class="card-metric-table">
+              <thead>
+                <tr>
+                  <th>实验节点</th>
+                  <th>${esc(pm.label)}</th>
+                  <th>相对${esc(meta.baseline_label)}</th>
+                  <th>结果</th>
+                </tr>
+              </thead>
+              <tbody>${linkedRowsHtml}</tbody>
+            </table>
+          </div>
+        ` : `<div style="font-size:12px;color:var(--text-3);">该分支暂未关联实验节点</div>`}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">关键发现 (${findings.length})</div>
+        ${findings.length ? `<ul class="detail-list">${findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : `<div style="font-size:12px;color:var(--text-3);">暂无关键发现</div>`}
+        ${!ui.staticMode ? `
+          <form id="branch-quick-finding-form" style="display:flex;gap:7px;margin-top:2px;">
+            <input name="finding" placeholder="追加一条关键发现（实时写回 state.json）..." style="flex:1;background:var(--input-bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 9px;font-size:12px;" />
+            <button type="submit" class="btn btn-sm btn-primary">+ 添加关键发现</button>
+          </form>
+        ` : ""}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">会话归属与分支变更记录</div>
+        <div class="kv-grid">
+          <span class="kv-k">当前负责</span>
+          <div class="kv-v">
+            ${esc(ownerLabel)}
+            ${ownerSess && ownerSess.is_stale ? `<span class="pill pill-queued" style="margin-left:6px;">心跳超期</span>` : ""}
+          </div>
+          ${ownerSess && ownerSess.intent ? `<span class="kv-k">会话意图</span><div class="kv-v">${esc(ownerSess.intent)}</div>` : ""}
+        </div>
+        ${branchEvents.length ? `
+          <div class="event-timeline">
+            ${branchEvents.map((ev) => `
+              <div class="event-item">
+                <div class="event-item-meta mono">
+                  <span>r${esc(ev.rev)} · ${esc(ev.action)} · ${esc(ev.session_id || "ui")}</span>
+                  <span>${esc(fmtClock(ev.ts))}</span>
+                </div>
+                <div>${esc(ev.summary || ev.target_id)}</div>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div style="font-size:11.5px;color:var(--text-3);">暂无相关变更记录</div>`}
+      </div>
+    `;
+
+    $("drawer-content").querySelectorAll("[data-branch-open-node]").forEach((row) => {
+      row.addEventListener("click", () => openNodeDrawer(row.dataset.branchOpenNode));
+    });
+
+    if (!ui.staticMode) {
+      $("btn-bi-edit").onclick = () => openBranchFormDrawer({ mode: "edit", branchId: b.id });
+      $("btn-bi-fork").onclick = () => openBranchFormDrawer({ mode: "create", defaultParentId: b.id });
+      $("btn-bi-session").onclick = () => openSessionsDrawer({ defaultBranchId: b.id });
+      $("btn-bi-delete").onclick = () => openBranchDeleteDrawer(b.id);
+
+      const qfForm = $("branch-quick-finding-form");
+      if (qfForm) {
+        qfForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const input = qfForm.querySelector('input[name="finding"]');
+          const txt = (input.value || "").trim();
+          if (!txt) return;
+          const submitFinding = async (revToUse) => {
+            const res = await postJson(
+              "/api/branch/update",
+              { id: b.id, append_finding: txt, expected_rev: revToUse },
+              {
+                okMsg: "已追加关键发现",
+                onConflict: (cRes) => {
+                  showDrawerConflictBanner(
+                    cRes,
+                    (newRev) => { expectedRev = newRev; submitFinding(newRev); },
+                    () => openBranchDrawer(b.id)
+                  );
+                },
+              }
+            );
+            if (res && res.ok) openBranchDrawer(b.id);
+          };
+          await submitFinding(expectedRev);
+        };
+      }
+    }
+
+    openDrawerShell();
+  }
+
+  /* ---------- Drawer Mode: Sessions & Handoffs ---------- */
+  async function openSessionsDrawer({ defaultBranchId = null } = {}) {
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "sessions";
+
+    if (!ui.staticMode) {
+      try {
+        const resp = await fetch("/api/sessions?limit=50", { cache: "no-store" });
+        if (resp.ok) {
+          const sRes = await resp.json();
+          if (ui.payload && Array.isArray(sRes.sessions)) {
+            ui.payload.sessions = sRes.sessions;
+            ui.payload.recent_events = sRes.recent_events || [];
+            if (typeof sRes.rev === "number") ui.payload.rev = sRes.rev;
+            renderHeader();
+          }
+        }
+      } catch {
+        // Fallback to cached payload sessions
+      }
+    }
+
+    const sessions = getSessions();
+    const events = getEvents().slice().reverse();
+    const branches = getBranches();
+    const activeSessions = sessions.filter((s) => s.status === "active");
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill pill-planned">👥 多会话协作与交接</span>
+      <span style="font-size:15px;font-weight:700;">${activeSessions.length} 个活跃会话</span>
+    `;
+    $("drawer-subtitle").textContent = "跨 Codex / Antigravity / 人工会话认领分支、结构化交接与事件审计";
+
+    const sessionsHtml = sessions.length ? sessions.map((s) => {
+      const isAct = s.status === "active";
+      const statusCls = isAct ? "pill-running" : (s.status === "handed_off" ? "pill-planned" : "pill-muted");
+      const brLabels = (s.branch_ids || []).join(", ");
+      return `
+        <div class="session-card ${isAct ? "is-active" : ""}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span style="font-weight:650;">${esc(s.label || s.session_id)}</span>
+              <span class="code-tag">${esc(s.session_id)}</span>
+              <span class="pill pill-muted">${esc(s.harness || "cli")}</span>
+              <span class="pill ${statusCls}">${esc(s.status)}${s.is_stale ? " · 超期" : ""}</span>
+            </div>
+            ${!ui.staticMode && isAct ? `
+              <button type="button" class="btn btn-sm btn-ghost" data-release-session="${esc(s.session_id)}">释放</button>
+            ` : ""}
+          </div>
+          ${s.intent ? `<div style="font-size:12px;color:var(--text-body);">意图：${esc(s.intent)}</div>` : ""}
+          ${s.handoff_note ? `<div style="font-size:11.5px;color:var(--pill-queue-text);">交接：${esc(s.handoff_note)}</div>` : ""}
+          <div class="mono" style="font-size:10.5px;color:var(--text-3);">
+            ${brLabels ? `分支: ${esc(brLabels)} · ` : ""}心跳: ${esc(fmtRelative(s.last_heartbeat_at || s.claimed_at))}
+          </div>
+        </div>
+      `;
+    }).join("") : `<div style="font-size:12px;color:var(--text-3);">暂无已注册会话</div>`;
+
+    const branchOptionsHtml = branches.map((b) => `
+      <option value="${esc(b.id)}" ${defaultBranchId === b.id ? "selected" : ""}>${esc(b.title)} (${esc(b.id)})</option>
+    `).join("");
+
+    const activeOptsHtml = activeSessions.map((s) => `
+      <option value="${esc(s.session_id)}">${esc(s.label || s.session_id)} (${esc(s.session_id)})</option>
+    `).join("");
+
+    $("drawer-content").innerHTML = `
+      <div class="d-section">
+        <div class="d-sec-title">会话列表 (${sessions.length})</div>
+        <div style="display:flex;flex-direction:column;gap:8px;">${sessionsHtml}</div>
+      </div>
+
+      ${!ui.staticMode ? `
+        <div class="d-section">
+          <div class="d-sec-title">认领 / 续约会话</div>
+          <form id="session-claim-form" class="form-grid">
+            <div class="field">
+              <label>会话 ID *</label>
+              <input name="session_id" required placeholder="例：AGY:ui-operator" />
+            </div>
+            <div class="field">
+              <label>来源 (Harness)</label>
+              <select name="harness">
+                <option value="antigravity">antigravity</option>
+                <option value="codex">codex</option>
+                <option value="human">human</option>
+                <option value="cli">cli</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>显示名称</label>
+              <input name="label" placeholder="例：主控制台 / 探索分支" />
+            </div>
+            <div class="field">
+              <label>认领分支（可选）</label>
+              <select name="branch_id">
+                <option value="">（不绑定分支）</option>
+                ${branchOptionsHtml}
+              </select>
+            </div>
+            <div class="field full">
+              <label>意图说明</label>
+              <input name="intent" placeholder="当前正在推进什么实验或验证？" />
+            </div>
+            <div class="field full">
+              <button type="submit" class="btn btn-primary btn-sm">✋ 认领 / 心跳续约</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="d-section">
+          <div class="d-sec-title">结构化交接</div>
+          <form id="session-handoff-form" class="form-grid">
+            <div class="field">
+              <label>交出方会话 ID *</label>
+              ${activeSessions.length ? `
+                <select name="session_id" required>${activeOptsHtml}</select>
+              ` : `<input name="session_id" required placeholder="输入要交接的 session_id" />`}
+            </div>
+            <div class="field">
+              <label>接棒会话 ID（可选）</label>
+              <input name="to_session_id" placeholder="留空则标记挂起/关闭" />
+            </div>
+            <div class="field full">
+              <label>关联分支（可选）</label>
+              <select name="branch_id">
+                <option value="">（不指定分支）</option>
+                ${branchOptionsHtml}
+              </select>
+            </div>
+            <div class="field full">
+              <label>交接摘要</label>
+              <input name="summary" placeholder="已完成什么结论？" />
+            </div>
+            <div class="field full">
+              <label>建议下一步</label>
+              <input name="next_step" placeholder="接棒者接下来优先看什么？" />
+            </div>
+            <div class="field full" style="flex-direction:row;align-items:center;gap:14px;">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" name="append_finding" /> 同时记入分支关键发现
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
+                <input type="checkbox" name="close_session" /> 交接后关闭原会话
+              </label>
+            </div>
+            <div class="field full">
+              <button type="submit" class="btn btn-indigo btn-sm">🤝 提交结构化交接</button>
+            </div>
+          </form>
+        </div>
+      ` : ""}
+
+      <div class="d-section">
+        <div class="d-sec-title">变更时间线 (session_events.jsonl)</div>
+        ${events.length ? `
+          <div class="event-timeline">
+            ${events.map((ev) => `
+              <div class="event-item">
+                <div class="event-item-meta mono">
+                  <span>r${esc(ev.rev)} · ${esc(ev.action)}${ev.session_id ? ` · ${esc(ev.session_id)}` : ""}</span>
+                  <span>${esc(fmtClock(ev.ts))}</span>
+                </div>
+                <div>${esc(ev.summary || ev.target_id)}</div>
+              </div>
+            `).join("")}
+          </div>
+        ` : `<div style="font-size:12px;color:var(--text-3);">暂无会话事件日志</div>`}
+      </div>
+    `;
+
+    if (!ui.staticMode) {
+      $("drawer-content").querySelectorAll("[data-release-session]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const sid = btn.dataset.releaseSession;
+          const res = await postJson(
+            "/api/session/release",
+            { session_id: sid },
+            { okMsg: `已释放会话 ${sid}` }
+          );
+          if (res && res.ok) openSessionsDrawer({ defaultBranchId });
+        });
+      });
+
+      $("session-claim-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const bid = String(fd.get("branch_id") || "").trim();
+        const sid = String(fd.get("session_id") || "").trim();
+        const res = await postJson(
+          "/api/session/claim",
+          {
+            session_id: sid,
+            harness: fd.get("harness"),
+            label: String(fd.get("label") || "").trim() || sid,
+            intent: String(fd.get("intent") || "").trim(),
+            branch_ids: bid ? [bid] : [],
+          },
+          { okMsg: `已认领会话 ${sid}` }
+        );
+        if (res && res.ok) openSessionsDrawer({ defaultBranchId });
+      };
+
+      $("session-handoff-form").onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const sid = String(fd.get("session_id") || "").trim();
+        if (!sid) return;
+        const res = await postJson(
+          "/api/session/handoff",
+          {
+            session_id: sid,
+            to_session_id: String(fd.get("to_session_id") || "").trim() || null,
+            branch_id: String(fd.get("branch_id") || "").trim() || null,
+            summary: String(fd.get("summary") || "").trim(),
+            next_step: String(fd.get("next_step") || "").trim(),
+            append_finding: Boolean(fd.get("append_finding")),
+            close_session: Boolean(fd.get("close_session")),
+          },
+          { okMsg: `已提交交接：${sid}` }
+        );
+        if (res && res.ok) openSessionsDrawer({ defaultBranchId });
+      };
+    }
+
+    openDrawerShell();
+  }
+
+  /* ---------- Drawer Mode: Branch Create / Edit Form (CAS Conflict-Safe) ---------- */
+  function openBranchFormDrawer({ mode, branchId = null, defaultParentId = null, prefill = null }) {
+    if (ui.staticMode) return;
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "branch_form";
+
+    const branches = getBranches();
+    const bMap = getBranchMap();
+    const editing = mode === "edit" ? bMap.get(branchId) : null;
+    if (mode === "edit" && !editing) return;
+
+    const forbiddenParents = new Set();
+    if (editing) {
+      forbiddenParents.add(editing.id);
+      for (const d of collectBranchDescendants(editing.id)) forbiddenParents.add(d);
+    }
+
+    const parentOptions = branches.filter((b) => !forbiddenParents.has(b.id));
+    const curParent = editing ? (editing.parent_id || "") : (defaultParentId || "");
+    const curStatus = editing ? normBranchStatus(editing.status) : "planned";
+    const curPriority = editing ? (editing.priority || "normal") : "normal";
+    const curViewKind = editing ? (editing.view_kind || "summary") : "summary";
+    const curFindings = editing
+      ? getBranchFindings(editing).join("\n")
+      : (prefill && Array.isArray(prefill.findings) ? prefill.findings.join("\n") : "");
+    const curNodeIds = new Set(editing && Array.isArray(editing.node_ids) ? editing.node_ids : []);
+    const allNodes = getNodes();
+
+    const parentLabel = curParent && bMap.get(curParent) ? bMap.get(curParent).title : "";
+
+    let formExpectedRev = getRev();
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill ${editing ? "pill-running" : "pill-planned"}">${editing ? "编辑分支" : "新建实验分支"}</span>
+      <span style="font-size:15px;font-weight:700;">${esc(editing ? editing.title : (parentLabel ? `从「${parentLabel}」分叉` : "添加发散分支"))}</span>
+      <span class="code-tag">rev ${esc(formExpectedRev)}</span>
+    `;
+    $("drawer-subtitle").textContent = editing
+      ? "修改分支状态、父节点、关键发现或判定门槛（CAS 并发保护）"
+      : "记录新的实验假设或探索方向（默认「未进行」）";
+
+    const initTitle = editing ? editing.title : ((prefill && prefill.title) || "");
+    const initSub = editing ? (editing.subtitle || "") : "";
+    const initRationale = editing ? formatBranchRationale(editing) : ((prefill && prefill.rationale) || "");
+    const initChanges = editing ? formatBranchChanges(editing) : ((prefill && prefill.changes) || "");
+    const initGate = editing ? (editing.decision_gate || "") : "";
+
+    $("drawer-content").innerHTML = `
+      <div class="d-section">
+        <form id="branch-crud-form" class="form-grid">
+          <div class="field full">
+            <label>分支标题 *</label>
+            <input name="title" required value="${esc(initTitle)}" placeholder="例：开启新变量或策略对照" />
+          </div>
+          <div class="field full">
+            <label>副标题（样本量 / 定位）</label>
+            <input name="subtitle" value="${esc(initSub)}" placeholder="例：小样本验证 · 构想中" />
+          </div>
+          <div class="field full">
+            <label>挂载到父分支（自动排除自身与后代防环）</label>
+            <select name="parent_id">
+              <option value="" ${!curParent ? "selected" : ""}>（作为顶层根分支）</option>
+              ${parentOptions.map((p) => `
+                <option value="${esc(p.id)}" ${curParent === p.id ? "selected" : ""}>${esc(p.title)} (${esc(p.id)})</option>
+              `).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>分支状态</label>
+            <select name="status">
+              ${[["running", "🔥 进行中"], ["planned", "📋 未进行"], ["paused", "⏸️ 已暂停"], ["completed", "✅ 已完赛"], ["failed", "❌ 已失败"], ["abandoned", "🚫 已放弃"]].map(([k, lbl]) => `
+                <option value="${k}" ${curStatus === k ? "selected" : ""}>${lbl}</option>
+              `).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>优先级</label>
+            <select name="priority">
+              ${[["P0", "P0 主线"], ["P1", "P1 次优"], ["normal", "普通"], ["low", "低 / 暂缓"]].map(([k, lbl]) => `
+                <option value="${k}" ${curPriority === k ? "selected" : ""}>${lbl}</option>
+              `).join("")}
+            </select>
+          </div>
+          <div class="field full">
+            <label>卡片数据视图 (view_kind)</label>
+            <select name="view_kind">
+              ${[["summary", "摘要 + 关键发现"], ["baseline_bars", "横向进度柱状对比"], ["smoke_list", "紧凑结果清单"], ["matrix_2x2", "2×2 因子对照矩阵"], ["metric_table", "多指标对比表"]].map(([k, lbl]) => `
+                <option value="${k}" ${curViewKind === k ? "selected" : ""}>${lbl} (${k})</option>
+              `).join("")}
+            </select>
+          </div>
+          <div class="field full">
+            <label>依据（为什么做这条分支？）</label>
+            <input name="rationale" value="${esc(initRationale)}" placeholder="例：上游实验暴露瓶颈或关键异常" />
+          </div>
+          <div class="field full">
+            <label>改动（相对父分支改了什么关键变量？）</label>
+            <input name="changes" value="${esc(initChanges)}" placeholder="例：单变量调整核心超参或策略" />
+          </div>
+          <div class="field full">
+            <label>关键发现（每行一条）</label>
+            <textarea name="findings" style="min-height:84px;" placeholder="第一条关键观察或约束&#10;第二条关键数据或前置依赖">${esc(curFindings)}</textarea>
+          </div>
+          <div class="field full">
+            <label>判定门槛（什么结果算成功或放弃？）</label>
+            <input name="decision_gate" value="${esc(initGate)}" placeholder="例：若高于基准线阈值则扩量，否则放弃" />
+          </div>
+          ${allNodes.length ? `
+            <div class="field full">
+              <label>关联实验节点（点击切换）</label>
+              <div class="parent-picker" id="branch-node-picker">
+                ${allNodes.map((n) => `
+                  <span class="pp-chip mono ${curNodeIds.has(n.id) ? "selected" : ""}" data-nid="${esc(n.id)}" title="${esc(plainName(n))}">${esc(n.id)}</span>
+                `).join("")}
+              </div>
+            </div>
+          ` : ""}
+          <div class="field full" style="margin-top:4px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <button type="submit" class="btn btn-primary">${editing ? "💾 保存分支修改" : "🌱 创建并生长树枝"}</button>
+              <button type="button" class="btn btn-ghost" id="btn-cancel-branch-form">取消</button>
+            </div>
+            <div class="safety-note" style="margin-top:6px;">🛡️ 仅更新本地看板 state.json（带 expected_rev 并发校验），绝不影响远端运行进程</div>
+          </div>
+        </form>
+      </div>
+    `;
+
+    const nodePicker = $("branch-node-picker");
+    if (nodePicker) {
+      nodePicker.querySelectorAll(".pp-chip").forEach((c) => {
+        c.onclick = () => c.classList.toggle("selected");
+      });
+    }
+
+    $("btn-cancel-branch-form").onclick = closeDrawer;
+
+    async function submitBranchForm(revToUse) {
+      const form = $("branch-crud-form");
+      if (!form) return;
+      const fd = new FormData(form);
+      const rawFindings = String(fd.get("findings") || "");
+      const findingsList = rawFindings.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const rawParent = String(fd.get("parent_id") || "").trim();
+      const nextStatus = String(fd.get("status") || "planned");
+      const pickedNodes = nodePicker
+        ? [...nodePicker.querySelectorAll(".pp-chip.selected")].map((c) => c.dataset.nid)
+        : [];
+
+      const body = {
+        expected_rev: revToUse,
+        title: String(fd.get("title") || "").trim(),
+        subtitle: String(fd.get("subtitle") || "").trim(),
+        parent_id: rawParent || null,
+        status: nextStatus,
+        priority: String(fd.get("priority") || "normal"),
+        view_kind: String(fd.get("view_kind") || "summary"),
+        rationale: String(fd.get("rationale") || "").trim(),
+        changes: String(fd.get("changes") || "").trim(),
+        findings: findingsList,
+        decision_gate: String(fd.get("decision_gate") || "").trim(),
+        node_ids: pickedNodes,
+      };
+
+      const endpoint = editing ? "/api/branch/update" : "/api/branch/create";
+      if (editing) body.id = editing.id;
+      const okMsg = editing ? `已更新分支：${body.title}` : `已新建分支：${body.title}`;
+
+      const res = await postJson(endpoint, body, {
+        okMsg,
+        onConflict: (cRes) => {
+          showDrawerConflictBanner(
+            cRes,
+            (newRev) => {
+              formExpectedRev = newRev;
+              submitBranchForm(newRev);
+            },
+            () => {
+              if (editing && !getBranchMap().has(editing.id)) {
+                closeDrawer();
+              } else {
+                openBranchFormDrawer({ mode, branchId, defaultParentId, prefill });
+              }
+            }
+          );
+        },
+      });
+
+      if (res && res.ok) {
+        if (!editing && ui.branchFilter !== "all" && !branchMatchesFilter({ status: nextStatus }, ui.branchFilter)) {
+          ui.branchFilter = "all";
+        }
+        closeDrawer();
+        renderAll();
+      }
+    }
+
+    $("branch-crud-form").onsubmit = async (e) => {
+      e.preventDefault();
+      await submitBranchForm(formExpectedRev);
+    };
+
+    openDrawerShell();
+  }
+
+  /* ---------- Drawer Mode: Branch Delete Confirm (CAS Conflict-Safe) ---------- */
+  function openBranchDeleteDrawer(branchId) {
+    if (ui.staticMode) return;
+    const bMap = getBranchMap();
+    const target = bMap.get(branchId);
+    if (!target) return;
+
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "branch_delete";
+
+    const directKids = getBranches().filter((b) => b.parent_id === branchId);
+    const allDesc = collectBranchDescendants(branchId);
+    const parentObj = target.parent_id ? bMap.get(target.parent_id) : null;
+    const st = normBranchStatus(target.status);
+    const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
+    let formExpectedRev = getRev();
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill pill-invalidated">🗑️ 删除实验分支</span>
+      <span style="font-size:15px;font-weight:700;">${esc(target.title)}</span>
+    `;
+    $("drawer-subtitle").textContent = "确认移除方式（仅操作本地看板，不触碰远端实验）";
+
+    $("drawer-content").innerHTML = `
+      <div class="d-section">
+        <div class="d-sec-title">待删除分支</div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="pill ${bm.pill}">${bm.label}</span>
+          <span style="font-weight:600;">${esc(target.title)}</span>
+          <span class="code-tag">${esc(target.id)}</span>
+        </div>
+        ${target.subtitle ? `<div style="font-size:12px;color:var(--text-2);">${esc(target.subtitle)}</div>` : ""}
+      </div>
+
+      <form id="branch-delete-form" class="d-section">
+        ${directKids.length > 0 ? `
+          <div class="d-sec-title">该分支下有 ${directKids.length} 个直接子分支（共 ${allDesc.size} 个后代）</div>
+          <label class="radio-option">
+            <input type="radio" name="del_mode" value="reparent" checked />
+            <div>
+              <div style="font-weight:600;color:var(--text);">仅删此分支，子分支安全上挂（推荐）</div>
+              <div style="font-size:11.5px;color:var(--text-2);">
+                将「${directKids.map((k) => esc(k.title)).join("、")}」自动上挂到「${esc(parentObj ? parentObj.title : "顶层根分支")}」，不丢失子树。
+              </div>
+            </div>
+          </label>
+          <label class="radio-option">
+            <input type="radio" name="del_mode" value="cascade" />
+            <div>
+              <div style="font-weight:600;color:#fda4af;">连同子分支一起级联删除</div>
+              <div style="font-size:11.5px;color:var(--text-2);">
+                一并从看板移除此分支及全部 ${allDesc.size} 个子分支（共删除 ${allDesc.size + 1} 条）。
+              </div>
+            </div>
+          </label>
+        ` : `
+          <div style="font-size:12.5px;color:var(--text-2);">该分支无子分支，可直接移除。</div>
+          <input type="hidden" name="del_mode" value="reparent" />
+        `}
+
+        <div class="safety-note" style="margin-top:4px;">
+          🛡️ 仅从本地看板 <code>state.json</code> 移除分支记录，绝不影响远端进程或原始数据文件。
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
+          <button type="submit" class="btn btn-rose">🗑️ 确认删除</button>
+          <button type="button" class="btn btn-ghost" id="btn-cancel-del">取消</button>
+        </div>
+      </form>
+    `;
+
+    $("btn-cancel-del").onclick = closeDrawer;
+
+    async function submitDelete(revToUse) {
+      const form = $("branch-delete-form");
+      if (!form) return;
+      const fd = new FormData(form);
+      const mode = String(fd.get("del_mode") || "reparent");
+      const res = await postJson(
+        "/api/branch/delete",
+        { id: target.id, mode, expected_rev: revToUse },
+        {
+          okMsg: `已删除分支：${target.title}`,
+          onConflict: (cRes) => {
+            showDrawerConflictBanner(
+              cRes,
+              (newRev) => { formExpectedRev = newRev; submitDelete(newRev); },
+              () => {
+                if (!getBranchMap().has(target.id)) closeDrawer();
+                else openBranchDeleteDrawer(target.id);
+              }
+            );
+          },
+        }
+      );
+      if (res && res.ok) {
+        closeDrawer();
+        renderAll();
+      }
+    }
+
+    $("branch-delete-form").onsubmit = async (e) => {
+      e.preventDefault();
+      await submitDelete(formExpectedRev);
+    };
+
+    openDrawerShell();
+  }
+
+  /* ---------- Drawer Mode: Node Inspect & Local Intent ---------- */
+  function formatConfigDiff(diff) {
+    if (!diff) return `<span style="color:var(--text-3)">无差异说明</span>`;
+    if (typeof diff === "string") return `<span>${esc(diff)}</span>`;
+    if (Array.isArray(diff)) {
+      return `<div class="diff-chips">${diff.map((x) => `<span class="diff-chip mono">${esc(x)}</span>`).join("")}</div>`;
+    }
+    if (typeof diff === "object") {
+      const entries = Object.entries(diff);
+      if (!entries.length) return `<span style="color:var(--text-3)">无</span>`;
+      return `<div class="diff-chips">${entries.map(([k, v]) => `<span class="diff-chip mono">${esc(k)}=${esc(typeof v === "object" ? JSON.stringify(v) : v)}</span>`).join("")}</div>`;
+    }
+    return `<span>${esc(String(diff))}</span>`;
+  }
+
+  function buildContextCopyText(n) {
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+    const secs = meta.secondary_metrics || [];
+    const ns = getNorthStar();
+    const nodeMap = getNodeMap();
+    const m = n.metrics || {};
+    const rem = n.remote || {};
+    const up = collectNodeChain(n.id);
+    const upChain = [...up].filter((id) => id !== n.id).map((id) => {
+      const p = nodeMap.get(id);
+      if (!p) return id;
+      const pScore = primaryScore(p) !== null ? ` ${fmtPrimaryLabel(p)}` : "";
+      return `${plainName(p)}[${p.id}](${p.status}${pScore})`;
+    });
+    const graves = getNodes().filter(isGraveNode).map((g) => `- ${plainName(g)}[${g.id}]: ${g.graveyard_reason || "已作废"}`);
+    const diffStr = typeof n.config_diff === "object" && n.config_diff !== null
+      ? JSON.stringify(n.config_diff) : (n.config_diff || "—");
+    const secStr = secs.map((s) => `${s.label}=${fmtSecondaryVal(n, s)}`).join(", ");
+
+    return [
+      `【${meta.project} 实验对齐上下文 · ${plainName(n)} (${n.id})】`,
+      `- 当前 P0 主问题：${ns.p0_question || "—"}`,
+      `- 最近变轨：${ns.latest_pivot || "—"}`,
+      `- 聚焦节点：${plainName(n)} (${n.id}) | 状态=${n.status} | 优先级=${n.priority || "normal"}`,
+      n.pivot_badge ? `- 因果触发：${n.pivot_badge}` : null,
+      upChain.length ? `- 上游链路：${upChain.join(" → ")} → ${n.id}` : null,
+      n.hypothesis ? `- 假设：${n.hypothesis}` : null,
+      `- 配置改动：${diffStr}`,
+      `- 实测指标：${pm.label}=${fmtPrimaryLabel(n)}${secStr ? `, ${secStr}` : ""} (${n.confidence_label || ""})`,
+      rem.path ? `- 远端定位：${rem.host || meta.remote_label} ${rem.path}${rem.ports ? ` (ports ${rem.ports})` : ""}${rem.pid ? ` (PID ${rem.pid})` : ""}` : null,
+      n.live_detail ? `- 最新实时输出：${n.live_detail}` : null,
+      (n.caveats && n.caveats.length) ? `- 注意/风险：${n.caveats.join("；")}` : null,
+      graves.length ? `- 已作废红线（切勿混比）：\n${graves.join("\n")}` : null,
+    ].filter(Boolean).join("\n");
+  }
+
+  async function copyText(text, successMsg) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+      }
+      showToast(successMsg);
+    } catch {
+      showToast("复制失败，请手动选中复制");
+    }
+  }
+
+  function openNodeDrawer(nodeId) {
+    const nodeMap = getNodeMap();
+    const n = nodeMap.get(nodeId);
+    if (!n) return;
+
+    ui.selectedNodeId = nodeId;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "node";
+    document.querySelectorAll(".sc-row").forEach((r) => r.classList.toggle("is-selected", r.dataset.nodeId === nodeId));
+
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+    const secs = meta.secondary_metrics || [];
+    const compKey = pm.completed_key || "completed";
+    const totalKey = pm.denominator_key || "total";
+
+    const badge = getOutcomeBadge(n);
+    const m = n.metrics || {};
+    const rem = n.remote || {};
+    const grave = isGraveNode(n);
+    const stages = getStages();
+    const otherNodes = getNodes().filter((x) => x.id !== n.id);
+    const selectedParents = new Set(Array.isArray(n.parents) ? n.parents : []);
+    let formExpectedRev = getRev();
+
+    $("drawer-title-row").innerHTML = `
+      <span style="font-size:15.5px;font-weight:700;">${esc(plainName(n))}</span>
+      <span class="code-tag">${esc(n.id)}</span>
+      <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
+      ${n.is_baseline ? `<span class="pill pill-base">👑 ${esc(meta.baseline_label)}</span>` : ""}
+      ${n.priority === "P0" && !grave ? `<span class="pill pill-p0">🔥 P0</span>` : ""}
+    `;
+    $("drawer-subtitle").textContent = n.title || n.id;
+
+    const parentChips = (n.parents || []).length
+      ? (n.parents || []).map((pid) => {
+          const pn = nodeMap.get(pid);
+          return `<button type="button" class="parent-link-chip" data-jump-parent="${esc(pid)}">↖ ${esc(pn ? plainName(pn) : pid)} <span class="mono" style="opacity:0.75;">(${esc(pid)})</span></button>`;
+        }).join(" ")
+      : `<span style="color:var(--text-3)">起点 / 无上游</span>`;
+
+    const metricsSummary = [
+      `${pm.label}: ${fmtPrimaryLabel(n)}`,
+      isNum(m.passed_raw) && m.passed_raw !== m[pm.numerator_key] ? `含快照: ${m.passed_raw}/${isNum(m[totalKey]) ? m[totalKey] : "—"}` : null,
+      isNum(m[compKey]) && isNum(m[totalKey]) ? `进度: ${m[compKey]}/${m[totalKey]}` : null,
+      ...secs.map((s) => isNum(m[s.key]) ? `${s.label}: ${fmtSecondaryVal(n, s)}` : null),
+      m.extra ? `补充: ${m.extra}` : null,
+    ].filter(Boolean).join("  |  ");
+
+    $("drawer-content").innerHTML = `
+      <div class="drawer-actions">
+        <button type="button" class="btn btn-primary" id="btn-copy-ctx">📋 复制对齐上下文</button>
+        ${!ui.staticMode && !grave ? `
+          <button type="button" class="btn btn-amber btn-sm" id="btn-quick-p0">${n.priority === "P0" ? "取消 P0" : "🔥 设为 P0"}</button>
+          <button type="button" class="btn btn-emerald btn-sm" id="btn-quick-base">${n.is_baseline ? `已是${esc(meta.baseline_label)}` : `👑 设为${esc(meta.baseline_label)}`}</button>
+        ` : ""}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">因果与假设</div>
+        <div class="kv-grid">
+          <span class="kv-k">上游来源</span><div class="kv-v">${parentChips}</div>
+          <span class="kv-k">变轨触发</span><div class="kv-v">${n.pivot_badge ? esc(n.pivot_badge) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">研究假设</span><div class="kv-v">${n.hypothesis ? esc(n.hypothesis) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">配置差异</span><div class="kv-v">${formatConfigDiff(n.config_diff)}</div>
+        </div>
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">实测指标与口径说明</div>
+        <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || "暂无实测指标")}</div>
+        ${n.confidence_label ? `<div style="font-size:11.5px;color:var(--text-2);">可信度：<span style="color:var(--text)">${esc(n.confidence_label)}</span></div>` : ""}
+        ${grave && n.graveyard_reason ? `<div class="card-grave-reason">🪦 作废原因：${esc(n.graveyard_reason)}</div>` : ""}
+        ${(() => {
+          const filteredCavs = activeCaveats(n);
+          return filteredCavs.length ? `
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            ${filteredCavs.map((c) => `<div style="font-size:11.5px;color:var(--pill-queue-text);background:var(--amber-bg);border:1px solid var(--amber-border);border-radius:5px;padding:4px 8px;">• ${esc(c)}</div>`).join("")}
+          </div>` : "";
+        })()}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">远端执行与会话定位</div>
+        <div class="kv-grid">
+          <span class="kv-k">宿主 / 端口</span>
+          <div class="kv-v mono">${esc(rem.host || "—")}${rem.ports ? ` · :${esc(rem.ports)}` : ""}${rem.pid ? ` · PID ${esc(rem.pid)}` : ""}</div>
+          <span class="kv-k">远端路径</span>
+          <div class="kv-v mono" style="font-size:11px;color:var(--text-2);">${esc(rem.path || rem.queue_dir || "—")}</div>
+          <span class="kv-k">发起会话</span>
+          <div class="kv-v mono" style="font-size:11.5px;">${esc(n.session_id || "—")}</div>
+          <span class="kv-k">远端核实</span>
+          <div class="kv-v mono" style="font-size:11.5px;">${n.remote_updated_at ? esc(`${fmtClock(n.remote_updated_at)} (${fmtRelative(n.remote_updated_at)})`) : "—"}</div>
+        </div>
+        ${n.live_detail ? `<div class="live-log mono">${esc(n.live_detail)}</div>` : ""}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">本地意图管理 ${ui.staticMode ? "（静态快照只读）" : ""}</div>
+        <form id="edit-node-form" class="form-grid">
+          <div class="field">
+            <label>状态</label>
+            <select name="status" ${ui.staticMode ? "disabled" : ""}>
+              ${["running", "queued", "completed", "done", "paused", "planned", "blocked", "failed", "invalidated"].map((k) => {
+                const info = NODE_STATUS_META[k];
+                return `<option value="${k}" ${n.status === k ? "selected" : ""}>${info.label} (${k})</option>`;
+              }).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>优先级</label>
+            <select name="priority" ${ui.staticMode ? "disabled" : ""}>
+              ${["P0", "P1", "baseline", "normal", "low"].map((p) =>
+                `<option value="${p}" ${(n.priority || "normal") === p ? "selected" : ""}>${p}</option>`
+              ).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>大白话短名</label>
+            <input name="plain_name" value="${esc(n.plain_name || "")}" ${ui.staticMode ? "disabled" : ""} />
+          </div>
+          <div class="field">
+            <label>所属阶段</label>
+            <select name="stage" ${ui.staticMode ? "disabled" : ""}>
+              ${stages.map((s) => `<option value="${esc(s.id)}" ${n.stage === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field full">
+            <label>上游父节点（点击切换）</label>
+            <div class="parent-picker" id="edit-parents">
+              ${otherNodes.map((o) => `
+                <span class="pp-chip mono ${selectedParents.has(o.id) ? "selected" : ""}" data-pid="${esc(o.id)}">${esc(o.id)}</span>
+              `).join("")}
+            </div>
+          </div>
+          <div class="field full">
+            <label>变轨触发摘要</label>
+            <input name="pivot_badge" value="${esc(n.pivot_badge || "")}" ${ui.staticMode ? "disabled" : ""} />
+          </div>
+          <div class="field full">
+            <label>假设说明</label>
+            <textarea name="hypothesis" ${ui.staticMode ? "disabled" : ""}>${esc(n.hypothesis || "")}</textarea>
+          </div>
+          <div class="field full">
+            <label>备注</label>
+            <textarea name="notes" style="min-height:46px;" ${ui.staticMode ? "disabled" : ""}>${esc(n.notes || "")}</textarea>
+          </div>
+          ${!ui.staticMode ? `
+          <div class="field full">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:2px;">
+              <button type="submit" class="btn btn-primary">💾 保存本地修改</button>
+              <span class="safety-note">🛡️ 仅更新本地看板意图，不影响远端运行进程</span>
+            </div>
+          </div>` : ""}
+        </form>
+
+        ${!ui.staticMode ? `
+        <div class="grave-box">
+          ${!grave ? `
+            <div class="field">
+              <label style="color:#fda4af;">移入作废墓地（隔离旧口径/证伪方向）</label>
+              <div style="display:flex;gap:6px;">
+                <input id="grave-reason-input" style="flex:1;" value="${esc(n.graveyard_reason || "")}" placeholder="一句话写明作废或证伪原因..." />
+                <button type="button" class="btn btn-rose" id="btn-move-grave">🪦 标为作废</button>
+              </div>
+            </div>
+          ` : `
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <span style="font-size:11.5px;color:#fda4af;">当前节点位于作废墓地</span>
+              <button type="button" class="btn btn-emerald btn-sm" id="btn-restore-grave">♻️ 移出墓地恢复</button>
+            </div>
+          `}
+        </div>` : ""}
+      </div>
+    `;
+
+    $("btn-copy-ctx").onclick = () => copyText(buildContextCopyText(n), `已复制 ${plainName(n)} (${n.id}) 对齐上下文`);
+    $("drawer-content").querySelectorAll("[data-jump-parent]").forEach((btn) => {
+      btn.onclick = () => openNodeDrawer(btn.dataset.jumpParent);
+    });
+
+    if (!ui.staticMode) {
+      const runQuickNodeAction = async (buildBody, okMsg, revOverride = null) => {
+        const revToUse = revOverride !== null ? revOverride : getRev();
+        const body = buildBody(revToUse);
+        const res = await postJson("/api/node/update", body, {
+          okMsg,
+          onConflict: (cRes) => {
+            showDrawerConflictBanner(
+              cRes,
+              (newRev) => {
+                formExpectedRev = newRev;
+                runQuickNodeAction(buildBody, okMsg, newRev);
+              },
+              () => openNodeDrawer(n.id)
+            );
+          },
+        });
+        if (res && res.ok) {
+          formExpectedRev = getRev();
+        }
+      };
+
+      const quickP0 = $("btn-quick-p0");
+      if (quickP0) {
+        quickP0.onclick = () => runQuickNodeAction(
+          (rev) => ({ action: "update", id: n.id, priority: n.priority === "P0" ? "normal" : "P0", expected_rev: rev }),
+          n.priority === "P0" ? `已取消 ${n.id} 的 P0 标记` : `已将 ${n.id} 设为 P0`
+        );
+      }
+      const quickBase = $("btn-quick-base");
+      if (quickBase && !n.is_baseline) {
+        quickBase.onclick = () => runQuickNodeAction(
+          (rev) => ({ action: "update", id: n.id, is_baseline: true, expected_rev: rev }),
+          `已将 ${n.id} 设为当前${meta.baseline_label}`
+        );
+      }
+      $("edit-parents").querySelectorAll(".pp-chip").forEach((chip) => {
+        chip.onclick = () => chip.classList.toggle("selected");
+      });
+
+      async function submitNodeForm(revToUse) {
+        const form = $("edit-node-form");
+        if (!form) return;
+        const fd = new FormData(form);
+        const parents = [...$("edit-parents").querySelectorAll(".pp-chip.selected")].map((c) => c.dataset.pid);
+        const nextStatus = fd.get("status");
+        const res = await postJson(
+          "/api/node/update",
+          {
+            expected_rev: revToUse,
+            action: "update",
+            id: n.id,
+            status: nextStatus,
+            is_graveyard: nextStatus === "invalidated",
+            priority: fd.get("priority"),
+            plain_name: fd.get("plain_name"),
+            stage: fd.get("stage"),
+            parents,
+            pivot_badge: fd.get("pivot_badge"),
+            hypothesis: fd.get("hypothesis"),
+            notes: fd.get("notes"),
+          },
+          {
+            okMsg: `已保存 ${n.id} 本地意图`,
+            onConflict: (cRes) => {
+              showDrawerConflictBanner(
+                cRes,
+                (newRev) => { formExpectedRev = newRev; submitNodeForm(newRev); },
+                () => openNodeDrawer(n.id)
+              );
+            },
+          }
+        );
+        if (res && res.ok) openNodeDrawer(n.id);
+      }
+
+      $("edit-node-form").onsubmit = async (e) => {
+        e.preventDefault();
+        await submitNodeForm(formExpectedRev);
+      };
+
+      const moveGrave = $("btn-move-grave");
+      if (moveGrave) {
+        moveGrave.onclick = () => {
+          const reason = ($("grave-reason-input").value || "").trim() || "手动标记为作废";
+          runQuickNodeAction(
+            (rev) => ({ action: "update", id: n.id, is_graveyard: true, graveyard_reason: reason, expected_rev: rev }),
+            `已将 ${n.id} 移入作废墓地`
+          );
+        };
+      }
+      const restoreGrave = $("btn-restore-grave");
+      if (restoreGrave) {
+        restoreGrave.onclick = () => runQuickNodeAction(
+          (rev) => ({ action: "update", id: n.id, is_graveyard: false, expected_rev: rev }),
+          `已将 ${n.id} 从墓地恢复`
+        );
+      }
+    }
+
+    openDrawerShell();
+  }
+
+  /* ---------- Drawer Mode: Ghost Claim ---------- */
+  function openGhostDrawer(ghost) {
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "ghost";
+
+    const stages = getStages().filter((s) => !s.collapsed_by_default);
+    const defaultStage = stages.length ? stages[stages.length - 1].id : "";
+    const allNodes = getNodes();
+    const branches = getBranches();
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill pill-invalidated">🚨 未登记远端队列</span>
+      <span class="mono" style="font-size:14px;font-weight:700;">${esc(ghost.id)}</span>
+    `;
+    $("drawer-subtitle").textContent = "一键纳管为本地看板正式节点并补一句因果";
+
+    $("drawer-content").innerHTML = `
+      <div class="d-section">
+        <div class="d-sec-title">远端探测信息</div>
+        <div class="kv-grid">
+          <span class="kv-k">目录标识</span><div class="kv-v mono">${esc(ghost.id)}</div>
+          <span class="kv-k">远端路径</span><div class="kv-v mono" style="font-size:11px;color:var(--text-2);">${esc(ghost.path || "—")}</div>
+          <span class="kv-k">状态 / PID</span><div class="kv-v mono">${esc(ghost.status || "unknown")}${ghost.pid ? ` · PID ${esc(ghost.pid)} (${ghost.pid_alive ? "存活" : "已退"})` : ""}</div>
+          <span class="kv-k">摘要</span><div class="kv-v">${esc(ghost.summary || "—")}</div>
+        </div>
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">纳管配置</div>
+        <form id="claim-ghost-form" class="form-grid">
+          <div class="field">
+            <label>节点 ID</label>
+            <input name="node_id" required value="${esc(ghost.id)}" />
+          </div>
+          <div class="field">
+            <label>大白话短名</label>
+            <input name="plain_name" required value="${esc(ghost.id)}" placeholder="例：新探索实验" />
+          </div>
+          <div class="field">
+            <label>所属阶段</label>
+            <select name="stage">
+              ${getStages().map((s) => `<option value="${esc(s.id)}" ${s.id === defaultStage ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="field">
+            <label>状态</label>
+            <select name="status">
+              ${["running", "queued", "paused", "completed", "blocked", "failed"].map((k) =>
+                `<option value="${k}" ${(ghost.status || "running") === k ? "selected" : ""}>${NODE_STATUS_META[k].label}</option>`
+              ).join("")}
+            </select>
+          </div>
+          ${branches.length ? `
+            <div class="field full">
+              <label>同时挂入分支（可选）</label>
+              <select name="branch_id">
+                <option value="">（暂不挂入分支）</option>
+                ${branches.map((b) => `<option value="${esc(b.id)}">${esc(b.title)} (${esc(b.id)})</option>`).join("")}
+              </select>
+            </div>
+          ` : ""}
+          <div class="field full">
+            <label>上游父节点（可选）</label>
+            <div class="parent-picker" id="claim-parents">
+              ${allNodes.map((o) => `<span class="pp-chip mono" data-pid="${esc(o.id)}">${esc(o.id)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="field full">
+            <label>一句话说明为什么要跑这个队列</label>
+            <input name="pivot_badge" placeholder="例：承自上游对照，验证新假设" />
+          </div>
+          <div class="field full">
+            <label>假设说明</label>
+            <textarea name="hypothesis" placeholder="预期观察到什么？"></textarea>
+          </div>
+          <div class="field full">
+            <button type="submit" class="btn btn-primary">✅ 确认纳管为正式节点</button>
+          </div>
+        </form>
+      </div>
+    `;
+
+    $("claim-parents").querySelectorAll(".pp-chip").forEach((c) => {
+      c.onclick = () => c.classList.toggle("selected");
+    });
+
+    $("claim-ghost-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const parents = [...$("claim-parents").querySelectorAll(".pp-chip.selected")].map((c) => c.dataset.pid);
+      const res = await postJson(
+        "/api/node/update",
+        {
+          action: "claim_ghost",
+          expected_rev: getRev(),
+          ghost_id: ghost.id,
+          path: ghost.path || "",
+          pid: ghost.pid || null,
+          node_id: fd.get("node_id"),
+          plain_name: fd.get("plain_name"),
+          title: fd.get("plain_name"),
+          stage: fd.get("stage"),
+          status: fd.get("status"),
+          branch_id: fd.get("branch_id") || "",
+          priority: "normal",
+          parents,
+          pivot_badge: fd.get("pivot_badge"),
+          hypothesis: fd.get("hypothesis"),
+        },
+        { okMsg: `已纳管远端队列 ${fd.get("node_id")}` }
+      );
+      if (res && res.node) openNodeDrawer(res.node.id);
+    };
+
+    openDrawerShell();
+  }
+
+  /* ---------- Network & Render Orchestration ---------- */
+  async function loadState() {
+    if (window.__STATIC_SNAPSHOT__) {
+      ui.staticMode = true;
+      ui.payload = window.__STATIC_SNAPSHOT__;
+      renderAll();
+      return;
+    }
+    try {
+      const resp = await fetch("/api/state", { cache: "no-store" });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      ui.payload = await resp.json();
+      ui.staticMode = Boolean(ui.payload.static_mode);
+      renderAll();
+    } catch (err) {
+      showToast(`加载状态失败：${err.message}`);
+    }
+  }
+
+  async function triggerRefresh() {
+    if (ui.staticMode || ui.refreshing) return;
+    const meta = getMeta();
+    ui.refreshing = true;
+    ui.dismissedError = null;
+    $("btn-refresh").disabled = true;
+    $("refresh-icon").className = "spin";
+    $("refresh-icon").textContent = "⟳";
+    $("refresh-label").textContent = "拉取中...";
+
+    try {
+      const resp = await fetch("/api/refresh", { method: "POST" });
+      const res = await resp.json();
+      if (res.data) ui.payload = res.data;
+      if (resp.status === 409 || res.busy) {
+        showToast(res.error || "刷新正在进行中，请稍候");
+      } else if (res.ok) {
+        const sec = isNum(res.duration_ms) ? `${(res.duration_ms / 1000).toFixed(1)}s` : "";
+        showToast(`${meta.remote_label} 已刷新${sec ? `（${sec}）` : ""}`);
+      } else {
+        showToast(res.error || `${meta.remote_label} 刷新失败`);
+      }
+      renderAll();
+      if (ui.drawerMode === "node" && ui.selectedNodeId) openNodeDrawer(ui.selectedNodeId);
+    } catch (err) {
+      showToast(`刷新请求失败：${err.message}`);
+    } finally {
+      ui.refreshing = false;
+      $("btn-refresh").disabled = false;
+      $("refresh-icon").className = "";
+      $("refresh-icon").textContent = "🔄";
+      $("refresh-label").textContent = getMeta().refresh_button_label || DEFAULT_META.refresh_button_label;
+    }
+  }
+
+  async function postJson(endpoint, body, opts = {}) {
+    if (ui.staticMode) return null;
+    const { okMsg = "已保存", onConflict = null } = opts;
+    try {
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const res = await resp.json();
+
+      if (resp.status === 409 && res && res.conflict) {
+        if (res.data) ui.payload = res.data;
+        renderBackgroundViews();
+        showToast(res.error || "检测到版本冲突，请确认后重试");
+        if (onConflict) onConflict(res);
+        return res;
+      }
+
+      if (!resp.ok || !res.ok) {
+        throw new Error(res.error || `HTTP ${resp.status}`);
+      }
+
+      if (res.data) ui.payload = res.data;
+      showToast(okMsg);
+      renderAll();
+      if (ui.drawerMode === "node" && ui.selectedNodeId && getNodeMap().has(ui.selectedNodeId)) {
+        openNodeDrawer(ui.selectedNodeId);
+      }
+      return res;
+    } catch (err) {
+      showToast(`操作失败：${err.message}`);
+      return null;
+    }
+  }
+
+  function renderBackgroundViews() {
+    renderHeader();
+    renderTreeTab();
+    if (ui.activeTab === "compare") {
+      renderCompareControls();
+      renderScatter();
+      renderScorecard();
+    } else if (ui.activeTab === "ops") {
+      renderOpsTab();
+    }
+  }
+
+  function renderAll() {
+    renderBackgroundViews();
+  }
+
+  /* ---------- Event Wiring ---------- */
+  document.querySelectorAll(".nav-tab").forEach((btn) => {
+    btn.addEventListener("click", () => switchTab(btn.dataset.tab));
+  });
+  $("btn-sessions").addEventListener("click", () => openSessionsDrawer());
+  $("btn-refresh").addEventListener("click", triggerRefresh);
+  $("btn-export").addEventListener("click", () => {
+    if (!ui.staticMode) window.location.href = "/api/export";
+  });
+
+  $("btn-scatter-grave").addEventListener("click", () => {
+    ui.scatterShowGrave = !ui.scatterShowGrave;
+    renderScatter();
+  });
+
+  $("btn-theme").addEventListener("click", () => {
+    applyTheme(ui.theme === "dark" ? "light" : "dark");
+    showToast(ui.theme === "light" ? "已切换为浅色论文主题" : "已切换为深色研究主题");
+  });
+  $("btn-shortcuts").addEventListener("click", () => {
+    const bd = $("kbd-modal-backdrop");
+    openShortcutsModal(!(bd && bd.classList.contains("open")));
+  });
+  $("kbd-modal-close").addEventListener("click", () => openShortcutsModal(false));
+  $("kbd-modal-backdrop").addEventListener("click", (e) => {
+    if (e.target === $("kbd-modal-backdrop")) openShortcutsModal(false);
+  });
+
+  $("drawer-close").addEventListener("click", closeDrawer);
+  $("drawer-backdrop").addEventListener("click", closeDrawer);
+  document.addEventListener("keydown", (e) => {
+    const tag = (document.activeElement && document.activeElement.tagName) || "";
+    const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (e.key === "Escape") {
+      if ($("kbd-modal-backdrop") && $("kbd-modal-backdrop").classList.contains("open")) {
+        openShortcutsModal(false);
+      } else if (ui.drawerMode) {
+        closeDrawer();
+      } else if (ui.searchQuery) {
+        ui.searchQuery = "";
+        renderTreeTab();
+      }
+      return;
+    }
+    if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      if (ui.activeTab !== "tree") switchTab("tree");
+      const inp = $("branch-search-input");
+      if (inp) inp.focus();
+    } else if (e.key === "?") {
+      e.preventDefault();
+      const bd = $("kbd-modal-backdrop");
+      openShortcutsModal(!(bd && bd.classList.contains("open")));
+    } else if (e.key === "1") {
+      switchTab("tree");
+    } else if (e.key === "2") {
+      switchTab("compare");
+    } else if (e.key === "3") {
+      switchTab("ops");
+    } else if (e.key === "t" || e.key === "T") {
+      applyTheme(ui.theme === "dark" ? "light" : "dark");
+    } else if (e.key === "r" || e.key === "R") {
+      triggerRefresh();
+    } else if ((e.key === "n" || e.key === "N") && !ui.staticMode) {
+      e.preventDefault();
+      const branches = getBranches();
+      openBranchFormDrawer({ mode: "create", defaultParentId: branches.length ? branches[0].id : null });
+    } else if (e.key === "=" || e.key === "+") {
+      if (ui.activeTab === "tree") setTreeZoom(ui.zoom + 0.1);
+    } else if (e.key === "-") {
+      if (ui.activeTab === "tree") setTreeZoom(ui.zoom - 0.1);
+    } else if (e.key === "0") {
+      if (ui.activeTab === "tree") setTreeZoom(1);
+    }
+  });
+
+  setInterval(() => {
+    if (ui.payload) renderHeader();
+  }, 30000);
+
+  initTheme();
+  loadState();
+})();

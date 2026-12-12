@@ -1,0 +1,135 @@
+"""Real headless browser E2E tests for LabTree Demo & Offline Export."""
+from __future__ import annotations
+
+import contextlib
+import io
+import shutil
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from labtree.cli import main as cli_main
+from labtree.server import create_server
+
+try:
+    from playwright.sync_api import sync_playwright
+    HAS_PLAYWRIGHT = True
+except Exception:
+    HAS_PLAYWRIGHT = False
+
+
+def _launch_browser(pw):
+    for kwargs in ({"channel": "msedge", "headless": True}, {"headless": True}):
+        try:
+            return pw.chromium.launch(**kwargs)
+        except Exception:
+            continue
+    raise unittest.SkipTest("No Chromium/Edge browser binary available for Playwright")
+
+
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed")
+class TestBrowserE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="labtree-e2e-"))
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = cli_main(["init", "--dir", str(self.tmp), "--in-place", "--adapter", "demo", "--json"])
+        if rc != 0:
+            raise RuntimeError("Failed to initialize demo cockpit")
+        self.srv, self.port = create_server(self.tmp, host="127.0.0.1", port=0)
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        self.url = f"http://127.0.0.1:{self.port}/"
+
+    def tearDown(self) -> None:
+        self.srv.shutdown()
+        self.srv.server_close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_demo_ui_dual_theme_search_zoom_crud_and_export(self) -> None:
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            failed_http: list[str] = []
+            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            page.on("pageerror", lambda e: page_errors.append(str(e)))
+            page.on("response", lambda r: failed_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+
+            page.goto(self.url, wait_until="networkidle")
+            page.wait_for_selector(".branch-card")
+
+            # Above-the-fold tree visibility
+            box = page.locator(".branch-card").first.bounding_box()
+            self.assertIsNotNone(box)
+            self.assertLess(box["y"], 430, f"First branch card pushed too low: y={box['y']}")
+
+            # Dual theme toggle + reload persistence
+            page.click("#btn-theme")
+            self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "light")
+            page.reload(wait_until="networkidle")
+            self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "light")
+            page.click("#btn-theme")
+            self.assertEqual(page.evaluate("document.documentElement.getAttribute('data-theme')"), "dark")
+
+            # Search filtering
+            page.fill("#branch-search-input", "Confidence-Calibrated")
+            self.assertGreaterEqual(page.locator(".branch-card.search-match").count(), 1)
+            page.click("#btn-search-clear")
+            self.assertEqual(page.locator(".branch-card.search-match").count(), 0)
+
+            # Zoom controls
+            page.click("#btn-zoom-out")
+            self.assertIn("90%", page.locator("#zoom-readout").inner_text())
+            page.click("#zoom-readout")
+            self.assertIn("100%", page.locator("#zoom-readout").inner_text())
+
+            # Simulated Sync advances progress cleanly
+            page.click("#btn-refresh")
+            page.wait_for_timeout(400)
+
+            # Create a branch via drawer and verify persistence across reload
+            page.click("#btn-create-branch")
+            page.wait_for_selector("#branch-crud-form input[name='title']")
+            page.fill("#branch-crud-form input[name='title']", "E2E Temporary Branch")
+            page.fill("#branch-crud-form input[name='rationale']", "Verify browser CRUD roundtrip")
+            page.click("#branch-crud-form button[type='submit']")
+            page.wait_for_timeout(400)
+            self.assertIn("E2E Temporary Branch", page.content())
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector(".branch-card")
+            self.assertIn("E2E Temporary Branch", page.content())
+
+            # Tab 2 Compare (Pareto + Scorecard)
+            page.click("#tab-btn-compare")
+            page.wait_for_selector("#scatter-svg circle")
+            self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 6)
+
+            # Tab 3 Ops & Graveyard + External Hints
+            page.click("#tab-btn-ops")
+            page.wait_for_selector("#ops-hints-panel")
+            self.assertIn("OLD_WEB_LEAK", page.content())
+
+            # Verify offline exported HTML opens cleanly via file://
+            html_str, _ = self.srv.store.export_static_html()
+            snap_file = self.tmp / "snapshot.html"
+            snap_file.write_text(html_str, encoding="utf-8")
+            page2 = context.new_page()
+            snap_errors: list[str] = []
+            page2.on("pageerror", lambda e: snap_errors.append(str(e)))
+            page2.goto(snap_file.as_uri(), wait_until="networkidle")
+            page2.wait_for_selector(".branch-card")
+            self.assertTrue(page2.locator("#static-pill").is_visible())
+            self.assertEqual(snap_errors, [])
+
+            self.assertEqual(console_errors, [], f"Console errors: {console_errors}")
+            self.assertEqual(page_errors, [], f"Page errors: {page_errors}")
+            self.assertEqual(failed_http, [], f"HTTP errors: {failed_http}")
+            browser.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

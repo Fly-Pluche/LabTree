@@ -1,0 +1,49 @@
+{
+  "schema_version": 2,
+  "rev": 1,
+  "project": "Cluster-Research-Template",
+  "title": "LabTree · Read-Only SSH Cluster Template",
+  "updated_at": "2026-12-13T03:00:00Z",
+  "story": {
+    "hero_question": "Edit project.json ssh_host & remote_runs_dir to connect your GPU box strictly read-only",
+    "hero_sub": "Zero remote writes, zero remote signals — AST-verified Python probe reads only summary.json & /proc/<pid>",
+    "active_node_id": "",
+    "queued_hint": "Run `labtree pull` after updating ssh_host"
+  },
+  "north_star": {
+    "p0_question": "Edit project.json ssh_host & remote_runs_dir to connect your GPU box strictly read-only",
+    "hero_sub": "Zero remote writes, zero remote signals — AST-verified Python probe reads only summary.json & /proc/<pid>",
+    "latest_pivot": "",
+    "falsification": "",
+    "baseline_id": "",
+    "active_node_id": "",
+    "queued_hint": "",
+    "metric_label": "Pass Rate"
+  },
+  "stages": [
+    {"id": "graveyard", "label": "🪦 Invalidated / Graveyard", "collapsed_by_default": true},
+    {"id": "main", "label": "Main Experiments", "collapsed_by_default": false}
+  ],
+  "branches": [
+    {
+      "id": "br_root",
+      "parent_id": null,
+      "title": "Cluster Baseline Setup",
+      "subtitle": "Replace ssh_host in project.json",
+      "status": "planned",
+      "priority": "P0",
+      "view_kind": "summary",
+      "rationale": "Template starting point for read-only SSH cluster tracking.",
+      "changes": "Set ssh_host, remote_runs_dir, and remote_queues_dir in project.json.",
+      "findings": ["SshReadOnlyAdapter imports only {json, sys, time, pathlib} on the remote host."],
+      "decision_gate": "Verify `labtree pull` succeeds before launching divergent runs.",
+      "node_ids": [],
+      "owner_session_id": null,
+      "created_at": "2026-12-13T03:00:00Z",
+      "updated_at": "2026-12-13T03:00:00Z"
+    }
+  ],
+  "nodes": [],
+  "sessions": [],
+  "ignored_ghosts": []
+}

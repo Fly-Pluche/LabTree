@@ -1,0 +1,33 @@
+{
+  "project": "Local-Benchmark-Example",
+  "title": "LabTree Example · Local JSON Benchmark Sync",
+  "adapter": "local_json",
+  "runs_dir": "../runs",
+  "summary_glob": "*/summary.json",
+  "remote_label": "Local ./runs",
+  "refresh_button_label": "Sync Local Runs",
+  "primary_metric": {
+    "kind": "ratio",
+    "numerator_key": "passed",
+    "denominator_key": "total",
+    "completed_key": "completed",
+    "format": "percent",
+    "label": "Pass Rate",
+    "unit": "",
+    "higher_is_better": true
+  },
+  "secondary_metrics": [
+    {
+      "key": "latency_ms",
+      "label": "Latency ms",
+      "axis_label": "Avg Latency (ms, lower is better)",
+      "prefix": "",
+      "suffix": "ms",
+      "decimals": 0,
+      "higher_is_better": false
+    }
+  ],
+  "small_sample_threshold": 20,
+  "small_sample_label": "Pilot",
+  "baseline_label": "Baseline"
+}

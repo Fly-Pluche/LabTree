@@ -1,0 +1,37 @@
+{
+  "project": "Cluster-Research-Template",
+  "title": "LabTree · Read-Only SSH Cluster Template",
+  "adapter": "ssh_readonly",
+  "ssh_host": "gpu-node-01",
+  "remote_runs_dir": "/data/experiments/runs",
+  "remote_queues_dir": "/data/experiments/queues",
+  "summary_filename": "summary.json",
+  "queue_status_filename": "queue-status.json",
+  "timeout_sec": 8,
+  "remote_label": "SSH gpu-node-01 (Read-Only)",
+  "refresh_button_label": "Refresh Cluster (RO)",
+  "primary_metric": {
+    "kind": "ratio",
+    "numerator_key": "passed",
+    "denominator_key": "total",
+    "completed_key": "completed",
+    "format": "percent",
+    "label": "Pass Rate",
+    "unit": "",
+    "higher_is_better": true
+  },
+  "secondary_metrics": [
+    {
+      "key": "gpu_hours",
+      "label": "GPU Hours",
+      "axis_label": "Compute (GPU-h, lower is better)",
+      "prefix": "",
+      "suffix": "h",
+      "decimals": 1,
+      "higher_is_better": false
+    }
+  ],
+  "small_sample_threshold": 20,
+  "small_sample_label": "Smoke",
+  "baseline_label": "Baseline"
+}

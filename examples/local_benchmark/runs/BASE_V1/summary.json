@@ -1,0 +1,12 @@
+{
+  "id": "BASE_V1",
+  "title": "Constant LR 2e-5 Baseline",
+  "status": "completed",
+  "metrics": {
+    "passed": 32,
+    "total": 50,
+    "completed": 50,
+    "latency_ms": 410
+  },
+  "detail": "Synced from runs/BASE_V1/summary.json"
+}

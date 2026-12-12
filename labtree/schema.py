@@ -1,0 +1,302 @@
+"""Canonical cockpit state schema, validation helpers, and lossless V3 -> V4 migration."""
+from __future__ import annotations
+
+import copy
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+SCHEMA_VERSION = 2
+
+BRANCH_STATUSES = frozenset({"running", "completed", "paused", "planned", "failed", "abandoned"})
+NODE_STATUSES = frozenset({
+    "running",
+    "queued",
+    "completed",
+    "done",
+    "paused",
+    "planned",
+    "blocked",
+    "failed",
+    "invalidated",
+})
+SESSION_HARNESSES = frozenset({"codex", "antigravity", "human", "cli"})
+SESSION_STATUSES = frozenset({"active", "idle", "handed_off", "closed"})
+PRIORITY_VALUES = frozenset({"P0", "P1", "baseline", "normal", "low"})
+BRANCH_PRIORITY_VALUES = frozenset({"P0", "P1", "normal", "low"})
+VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_table", "summary"})
+
+ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+
+
+def parse_iso_ts(val: Any) -> float | None:
+    if not isinstance(val, str) or not val.strip():
+        return None
+    try:
+        s = val.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        return datetime.fromisoformat(s).timestamp()
+    except ValueError:
+        return None
+
+
+def norm_path_key(val: Any) -> str:
+    if not isinstance(val, str):
+        return ""
+    return val.strip().rstrip("/")
+
+
+def normalize_str_list(val: Any, field_name: str = "list") -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, str):
+        return [ln.strip() for ln in val.splitlines() if ln.strip()]
+    if isinstance(val, list):
+        out: list[str] = []
+        for item in val:
+            if not isinstance(item, str):
+                raise ValueError(f"{field_name} 的每一项必须是字符串")
+            s = item.strip()
+            if s:
+                out.append(s)
+        return out
+    raise ValueError(f"{field_name} 必须是字符串数组")
+
+
+def normalize_branch_status(status: Any, *, default: str = "planned") -> str:
+    if status is None:
+        return default
+    if not isinstance(status, str):
+        raise ValueError(f"非法分支状态：{status!r}")
+    s = status.strip()
+    if not s:
+        return default
+    if s == "done":
+        s = "completed"
+    if s not in BRANCH_STATUSES:
+        raise ValueError(f"非法分支状态：{status!r}")
+    return s
+
+
+def normalize_node_status(status: Any, *, default: str = "planned") -> str:
+    if status is None:
+        return default
+    if not isinstance(status, str):
+        raise ValueError(f"非法节点状态：{status!r}")
+    s = status.strip()
+    if not s:
+        return default
+    if s not in NODE_STATUSES:
+        raise ValueError(f"非法节点状态：{status!r}")
+    return s
+
+
+def would_create_cycle(
+    branches: list[dict[str, Any]],
+    branch_id: str,
+    new_parent_id: str | None,
+) -> bool:
+    """Return True if assigning new_parent_id as parent of branch_id would create a cycle."""
+    if not new_parent_id:
+        return False
+    if new_parent_id == branch_id:
+        return True
+    by_id = {
+        str(b.get("id")): b
+        for b in branches
+        if isinstance(b, dict) and b.get("id")
+    }
+    cur: str | None = new_parent_id
+    visited: set[str] = set()
+    while cur is not None:
+        if cur == branch_id:
+            return True
+        if cur in visited:
+            break
+        visited.add(cur)
+        parent_obj = by_id.get(cur)
+        raw_parent = parent_obj.get("parent_id") if isinstance(parent_obj, dict) else None
+        cur = str(raw_parent).strip() if isinstance(raw_parent, str) and raw_parent.strip() else None
+    return False
+
+
+def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
+    """Ensure dual V3/V4 keys (rationale/trigger, changes/key_change, findings/key_details) stay synced."""
+    rationale = branch.get("rationale")
+    trigger = branch.get("trigger")
+    if isinstance(rationale, str) and rationale.strip():
+        r_val = rationale.strip()
+    elif isinstance(trigger, str) and trigger.strip():
+        r_val = trigger.strip()
+    else:
+        r_val = str(rationale or trigger or "").strip()
+    branch["rationale"] = r_val
+    branch["trigger"] = r_val
+
+    changes = branch.get("changes")
+    key_change = branch.get("key_change")
+    if isinstance(changes, str) and changes.strip():
+        c_val = changes.strip()
+    elif isinstance(key_change, str) and key_change.strip():
+        c_val = key_change.strip()
+    else:
+        c_val = str(changes or key_change or "").strip()
+    branch["changes"] = c_val
+    branch["key_change"] = c_val
+
+    raw_findings = branch.get("findings")
+    raw_details = branch.get("key_details")
+    chosen = raw_findings if isinstance(raw_findings, list) else raw_details
+    if chosen is None:
+        f_list: list[str] = []
+    elif isinstance(chosen, list):
+        f_list = [str(x).strip() for x in chosen if isinstance(x, str) and str(x).strip()]
+    elif isinstance(chosen, str):
+        f_list = [ln.strip() for ln in chosen.splitlines() if ln.strip()]
+    else:
+        f_list = []
+    branch["findings"] = list(f_list)
+    branch["key_details"] = list(f_list)
+    return branch
+
+
+def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict[str, Any]:
+    out = copy.deepcopy(branch)
+    out.setdefault("id", "")
+    raw_pid = out.get("parent_id")
+    out["parent_id"] = str(raw_pid).strip() if isinstance(raw_pid, str) and raw_pid.strip() else None
+    out["title"] = str(out.get("title") or out.get("id") or "Untitled").strip()
+    out["subtitle"] = str(out.get("subtitle") or "").strip()
+
+    raw_status = out.get("status")
+    try:
+        out["status"] = normalize_branch_status(raw_status, default="planned")
+    except ValueError:
+        out["status"] = "planned"
+
+    prio = str(out.get("priority") or "normal").strip()
+    out["priority"] = prio if prio in BRANCH_PRIORITY_VALUES else "normal"
+
+    vk = str(out.get("view_kind") or "summary").strip()
+    out["view_kind"] = vk if vk in VIEW_KINDS else "summary"
+
+    sync_branch_aliases(out)
+    out["decision_gate"] = str(out.get("decision_gate") or "").strip()
+
+    nids = out.get("node_ids")
+    out["node_ids"] = [str(x).strip() for x in nids if isinstance(x, str) and str(x).strip()] if isinstance(nids, list) else []
+
+    hl = out.get("highlight_node_id")
+    out["highlight_node_id"] = str(hl).strip() if isinstance(hl, str) and hl.strip() else None
+    out["highlight_note"] = str(out.get("highlight_note") or "").strip()
+
+    if "matrix" not in out or (out["matrix"] is not None and not isinstance(out["matrix"], dict)):
+        out["matrix"] = None
+
+    owner = out.get("owner_session_id")
+    out["owner_session_id"] = str(owner).strip() if isinstance(owner, str) and owner.strip() else None
+    out["created_at"] = str(out.get("created_at") or default_stamp)
+    out["updated_at"] = str(out.get("updated_at") or default_stamp)
+    return out
+
+
+def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(node)
+    out.setdefault("parents", [])
+    if not isinstance(out["parents"], list):
+        out["parents"] = []
+    out.setdefault("caveats", [])
+    if not isinstance(out["caveats"], list):
+        out["caveats"] = []
+    out.setdefault("metrics", {})
+    if not isinstance(out["metrics"], dict):
+        out["metrics"] = {}
+    out.setdefault("remote", {})
+    if not isinstance(out["remote"], dict):
+        out["remote"] = {}
+    if not isinstance(out.get("retries"), int):
+        out["retries"] = 0
+    if out.get("is_graveyard"):
+        out["status"] = "invalidated"
+    return out
+
+
+def migrate_v3_to_v4(
+    raw: dict[str, Any],
+    default_project: str = "project",
+    default_title: str = "Experiment Cockpit",
+) -> dict[str, Any]:
+    """Losslessly migrate a V3 state.json dict to canonical V4 (schema_version=2) format."""
+    if not isinstance(raw, dict):
+        raise ValueError("state.json root must be a JSON object")
+
+    state = copy.deepcopy(raw)
+    stamp = str(state.get("updated_at") or now_iso())
+
+    state["schema_version"] = SCHEMA_VERSION
+    raw_rev = state.get("rev")
+    state["rev"] = raw_rev if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) and raw_rev >= 1 else 1
+    state["project"] = str(state.get("project") or default_project).strip() or default_project
+    state["title"] = str(state.get("title") or default_title).strip() or default_title
+    state["updated_at"] = stamp
+
+    north_star = state.get("north_star")
+    if not isinstance(north_star, dict):
+        north_star = {}
+    story = state.get("story")
+    if isinstance(story, dict):
+        if story.get("hero_question") and not north_star.get("p0_question"):
+            north_star["p0_question"] = story["hero_question"]
+        if story.get("hero_sub") and not north_star.get("hero_sub"):
+            north_star["hero_sub"] = story["hero_sub"]
+        if story.get("active_node_id") and not north_star.get("active_node_id"):
+            north_star["active_node_id"] = story["active_node_id"]
+        if story.get("queued_hint") and not north_star.get("queued_hint"):
+            north_star["queued_hint"] = story["queued_hint"]
+    north_star.setdefault("p0_question", "")
+    north_star.setdefault("hero_sub", "")
+    north_star.setdefault("latest_pivot", "")
+    north_star.setdefault("falsification", "")
+    north_star.setdefault("baseline_id", "")
+    north_star.setdefault("active_node_id", "")
+    north_star.setdefault("queued_hint", "")
+    north_star.setdefault("metric_label", "")
+    state["north_star"] = north_star
+
+    stages = state.get("stages")
+    state["stages"] = stages if isinstance(stages, list) else []
+
+    raw_branches = state.get("branches")
+    if isinstance(raw_branches, list):
+        state["branches"] = [
+            _normalize_branch_record(b, stamp)
+            for b in raw_branches
+            if isinstance(b, dict)
+        ]
+    else:
+        state["branches"] = []
+
+    raw_nodes = state.get("nodes")
+    if isinstance(raw_nodes, list):
+        state["nodes"] = [
+            _normalize_node_record(n)
+            for n in raw_nodes
+            if isinstance(n, dict)
+        ]
+    else:
+        state["nodes"] = []
+
+    raw_sessions = state.get("sessions")
+    state["sessions"] = raw_sessions if isinstance(raw_sessions, list) else []
+
+    raw_ignored = state.get("ignored_ghosts")
+    state["ignored_ghosts"] = [
+        str(x).strip() for x in raw_ignored if isinstance(x, str) and str(x).strip()
+    ] if isinstance(raw_ignored, list) else []
+
+    return state

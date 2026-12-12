@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "labtree"
+version = "0.1.0"
+description = "Zero-dependency visual experiment branch tree & multi-agent research cockpit"
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+  {name = "LabTree Contributors"}
+]
+keywords = [
+  "experiment-tracking",
+  "agentic-research",
+  "mlops",
+  "research-cockpit",
+  "branch-tree",
+  "visualization",
+  "zero-dependency",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX",
+  "Operating System :: MacOS",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = []
+
+[project.scripts]
+labtree = "labtree.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/aixcoder-lab/LabTree"
+Repository = "https://github.com/aixcoder-lab/LabTree"
+Issues = "https://github.com/aixcoder-lab/LabTree/issues"
+
+[tool.setuptools.packages.find]
+include = ["labtree*"]
+
+[tool.setuptools.package-data]
+labtree = ["web/*.html", "web/*.css", "web/*.js"]

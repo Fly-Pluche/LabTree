@@ -1,0 +1,122 @@
+{
+  "schema_version": 2,
+  "rev": 1,
+  "project": "Local-Benchmark-Example",
+  "title": "LabTree Example · Local JSON Benchmark Sync",
+  "updated_at": "2026-12-13T03:00:00Z",
+  "story": {
+    "hero_question": "Does cosine LR schedule improve pass rate over constant LR without hurting latency?",
+    "hero_sub": "Click 'Sync Local Runs' to pull ./runs/*/summary.json and discover the unadopted LR_WARMUP_PILOT run",
+    "active_node_id": "LR_COSINE",
+    "queued_hint": "Try clicking Sync Local Runs → adopt LR_WARMUP_PILOT into the tree"
+  },
+  "north_star": {
+    "p0_question": "Does cosine LR schedule improve pass rate over constant LR without hurting latency?",
+    "hero_sub": "Click 'Sync Local Runs' to pull ./runs/*/summary.json and discover the unadopted LR_WARMUP_PILOT run",
+    "latest_pivot": "Cosine decay lifted pass rate +10pp over constant baseline; testing warmup variant next.",
+    "falsification": "If warmup fails to exceed 76% on 50 tasks, freeze cosine LR and pivot to data augmentation.",
+    "baseline_id": "BASE_V1",
+    "active_node_id": "LR_COSINE",
+    "queued_hint": "1 unadopted pilot sitting in ./runs/LR_WARMUP_PILOT/summary.json",
+    "metric_label": "Pass Rate / 50"
+  },
+  "stages": [
+    {"id": "graveyard", "label": "🪦 Invalidated / Graveyard", "collapsed_by_default": true},
+    {"id": "s1_base", "label": "Stage 1 · Baseline", "collapsed_by_default": false},
+    {"id": "s2_lr", "label": "Stage 2 · LR Schedule Exploration", "collapsed_by_default": false}
+  ],
+  "branches": [
+    {
+      "id": "br_base",
+      "parent_id": null,
+      "title": "Constant LR Baseline",
+      "subtitle": "50-task deterministic eval",
+      "status": "completed",
+      "priority": "normal",
+      "view_kind": "summary",
+      "rationale": "Establish reproducible baseline before sweeping schedules.",
+      "changes": "lr=2e-5 constant, seed=42.",
+      "findings": ["Constant LR reached 32/50 (64.0%) at 410ms mean latency."],
+      "decision_gate": "Fork LR schedule & data augmentation branches from here.",
+      "node_ids": ["BASE_V1"],
+      "owner_session_id": null,
+      "created_at": "2026-12-13T03:00:00Z",
+      "updated_at": "2026-12-13T03:00:00Z"
+    },
+    {
+      "id": "br_lr",
+      "parent_id": "br_base",
+      "title": "Cosine LR Decay Schedule",
+      "subtitle": "Active P0 · Local JSON synced",
+      "status": "running",
+      "priority": "P0",
+      "view_kind": "summary",
+      "rationale": "Late-epoch oscillation observed in constant LR training loss.",
+      "changes": "Switch to cosine decay (2e-5 → 2e-6).",
+      "findings": ["Cosine decay reached 37/50 (74.0%, +10pp) with identical latency."],
+      "decision_gate": "Adopt LR_WARMUP_PILOT from ./runs and decide whether to scale up.",
+      "node_ids": ["LR_COSINE"],
+      "owner_session_id": null,
+      "created_at": "2026-12-13T03:00:00Z",
+      "updated_at": "2026-12-13T03:00:00Z"
+    },
+    {
+      "id": "br_aug",
+      "parent_id": "br_base",
+      "title": "Hard-Negative Data Augmentation",
+      "subtitle": "Planned · Not started yet",
+      "status": "planned",
+      "priority": "low",
+      "view_kind": "summary",
+      "rationale": "Error analysis shows 60% of failures cluster on multi-file refactors.",
+      "changes": "Mine failed trajectories as hard-negative training pairs.",
+      "findings": ["Waiting on LR schedule branch convergence."],
+      "decision_gate": "Start once LR schedule stabilizes.",
+      "node_ids": [],
+      "owner_session_id": null,
+      "created_at": "2026-12-13T03:00:00Z",
+      "updated_at": "2026-12-13T03:00:00Z"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "BASE_V1",
+      "plain_name": "Constant LR Baseline",
+      "title": "Constant LR 2e-5 Baseline",
+      "stage": "s1_base",
+      "status": "completed",
+      "priority": "baseline",
+      "is_baseline": true,
+      "is_graveyard": false,
+      "parents": [],
+      "hypothesis": "Baseline reference run.",
+      "config_diff": "lr=2e-5 constant",
+      "metrics": {"passed": 32, "total": 50, "completed": 50, "latency_ms": 410},
+      "confidence": "verified",
+      "confidence_label": "Verified 50/50",
+      "caveats": [],
+      "remote": {"host": "local", "remote_key": "BASE_V1"}
+    },
+    {
+      "id": "LR_COSINE",
+      "plain_name": "Cosine LR",
+      "title": "Cosine Decay 2e-5 → 2e-6",
+      "stage": "s2_lr",
+      "status": "completed",
+      "priority": "P0",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_V1"],
+      "pivot_badge": "Late loss oscillation → cosine decay",
+      "hypothesis": "Cosine decay removes late-step variance.",
+      "config_diff": "schedule=cosine, min_lr=2e-6",
+      "metrics": {"passed": 37, "total": 50, "completed": 50, "latency_ms": 405},
+      "confidence": "verified",
+      "confidence_label": "Verified 50/50",
+      "caveats": [],
+      "remote": {"host": "local", "remote_key": "LR_COSINE"}
+    }
+  ],
+  "sessions": [],
+  "ignored_ghosts": []
+}

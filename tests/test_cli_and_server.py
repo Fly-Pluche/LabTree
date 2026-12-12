@@ -1,0 +1,187 @@
+"""CLI and localhost REST API integration tests for LabTree."""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import shutil
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from labtree.cli import main as cli_main
+from labtree.server import create_server
+from labtree.store import ValidationError
+
+
+def _run_cli(argv: list[str]) -> tuple[int, str, str]:
+    out_buf = io.StringIO()
+    err_buf = io.StringIO()
+    with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+        rc = cli_main(argv)
+    return rc, out_buf.getvalue(), err_buf.getvalue()
+
+
+class TestCliAndServer(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="labtree-test-cli-"))
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_cli_init_zero_markdown_and_full_workflow(self) -> None:
+        repo = self.tmp / "my_research_repo"
+        repo.mkdir()
+        rc, out, err = _run_cli([
+            "init",
+            "--dir", str(repo),
+            "--project", "MyExp",
+            "--adapter", "local_json",
+            "--json",
+        ])
+        self.assertEqual(rc, 0, err)
+        init_res = json.loads(out)
+        self.assertTrue(init_res["ok"])
+        exp_dir = Path(init_res["data_dir"])
+        self.assertEqual(exp_dir.name, ".experiments")
+        # Strict zero-markdown invariant
+        self.assertEqual(list(repo.rglob("*.md")), [])
+
+        # Brief works by pointing at repo root OR .experiments dir
+        rc, out, _ = _run_cli(["brief", "--dir", str(repo)])
+        self.assertEqual(rc, 0)
+        self.assertIn("[MyExp]", out)
+
+        # Create branch via CLI
+        rc, out, _ = _run_cli([
+            "branch", "create",
+            "--dir", str(repo),
+            "--id", "br_exp1",
+            "--title", "Ablation 1",
+            "--parent-id", "br_baseline",
+            "--status", "running",
+            "--priority", "P0",
+            "--json",
+        ])
+        self.assertEqual(rc, 0)
+        created = json.loads(out)
+        self.assertEqual(created["rev"], 2)
+
+        # CAS mismatch returns exit code 2
+        rc, _, _ = _run_cli([
+            "branch", "add-finding",
+            "--dir", str(repo),
+            "--id", "br_exp1",
+            "--finding", "Stale write",
+            "--expected-rev", "1",
+            "--json",
+        ])
+        self.assertEqual(rc, 2)
+
+        # Valid finding append succeeds
+        rc, out, _ = _run_cli([
+            "branch", "add-finding",
+            "--dir", str(repo),
+            "--id", "br_exp1",
+            "--finding", "Confirmed +8pp gain",
+            "--expected-rev", "2",
+            "--json",
+        ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["rev"], 3)
+
+        # Create local run summary & pull + adopt
+        run_dir = repo / "runs" / "EXP1_RUN"
+        run_dir.mkdir(parents=True)
+        (run_dir / "summary.json").write_text(
+            json.dumps({"id": "EXP1_RUN", "title": "Ablation 1 Run", "status": "completed", "passed": 18, "total": 20}),
+            encoding="utf-8",
+        )
+        rc, out, _ = _run_cli(["pull", "--dir", str(repo), "--json"])
+        self.assertEqual(rc, 0)
+        pull_res = json.loads(out)
+        self.assertEqual(pull_res["data"]["discovered_nodes"][0]["id"], "EXP1_RUN")
+
+        rc, out, _ = _run_cli([
+            "node", "adopt",
+            "--dir", str(repo),
+            "--id", "EXP1_RUN",
+            "--branch-id", "br_exp1",
+            "--json",
+        ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["node"]["id"], "EXP1_RUN")
+
+        # Export self-contained offline HTML
+        html_out = self.tmp / "offline_export.html"
+        rc, out, _ = _run_cli(["export", "--dir", str(repo), "--out", str(html_out), "--json"])
+        self.assertEqual(rc, 0)
+        exported_text = html_out.read_text(encoding="utf-8")
+        self.assertIn("window.__STATIC_SNAPSHOT__", exported_text)
+        self.assertNotIn('href="/static/styles.css"', exported_text)
+        self.assertNotIn('src="/static/app.js"', exported_text)
+
+    def test_server_loopback_csrf_and_rest_api(self) -> None:
+        exp_dir = self.tmp / "srv_demo"
+        rc, _, _ = _run_cli(["init", "--dir", str(exp_dir), "--in-place", "--adapter", "demo", "--json"])
+        self.assertEqual(rc, 0)
+
+        # Reject non-loopback bind
+        with self.assertRaises(ValidationError):
+            create_server(exp_dir, host="0.0.0.0", port=0)
+
+        srv, port = create_server(exp_dir, host="127.0.0.1", port=0)
+        thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{port}"
+        try:
+            with urlopen(f"{base}/api/health") as resp:
+                health = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(health["ok"])
+                self.assertEqual(health["project"], "CodeAgent-Bench")
+
+            with urlopen(f"{base}/") as resp:
+                html = resp.read().decode("utf-8")
+                self.assertIn("Experiment Cockpit", html)
+
+            with urlopen(f"{base}/static/styles.css") as resp:
+                css = resp.read().decode("utf-8")
+                self.assertIn(':root[data-theme="light"]', css)
+
+            # Static traversal blocked
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(f"{base}/static/../../etc/passwd")
+            self.assertEqual(ctx.exception.code, 404)
+
+            # Cross-origin POST rejected with 403
+            req = Request(
+                f"{base}/api/refresh",
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": "http://evil.example.com"},
+            )
+            with self.assertRaises(HTTPError) as ctx:
+                urlopen(req)
+            self.assertEqual(ctx.exception.code, 403)
+
+            # Local POST refresh succeeds
+            req_ok = Request(
+                f"{base}/api/refresh",
+                data=b"{}",
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_ok) as resp:
+                ref = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ref["ok"])
+                self.assertGreaterEqual(len(ref["data"]["queues"]), 2)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    unittest.main()

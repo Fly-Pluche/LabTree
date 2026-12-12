@@ -1,0 +1,14 @@
+{
+  "id": "LR_WARMUP_PILOT",
+  "plain_name": "Warmup + Cosine Pilot",
+  "title": "10% Linear Warmup + Cosine Decay (15-task Pilot)",
+  "status": "completed",
+  "config_diff": "warmup_ratio=0.10, schedule=cosine",
+  "metrics": {
+    "passed": 12,
+    "total": 15,
+    "completed": 15,
+    "latency_ms": 402
+  },
+  "detail": "Unadopted local pilot — click Adopt in LabTree UI or run `labtree node adopt --id LR_WARMUP_PILOT --branch-id br_lr`"
+}

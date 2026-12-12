@@ -1,0 +1,12 @@
+{
+  "id": "LR_COSINE",
+  "title": "Cosine Decay 2e-5 → 2e-6",
+  "status": "completed",
+  "metrics": {
+    "passed": 37,
+    "total": 50,
+    "completed": 50,
+    "latency_ms": 405
+  },
+  "detail": "Synced from runs/LR_COSINE/summary.json"
+}

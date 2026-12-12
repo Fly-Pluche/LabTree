@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Experiment Cockpit</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='6' fill='%2338bdf8'/%3E%3C/svg%3E" />
+  <script>
+    (function(){
+      try {
+        var t = localStorage.getItem("labtree_theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand-wrap">
+    <span class="brand-dot"></span>
+    <span class="brand-title" id="app-title">Experiment Cockpit</span>
+    <span class="static-badge" id="static-pill" style="display:none;">静态快照</span>
+  </div>
+
+  <nav class="nav-tabs" role="tablist" aria-label="主视图切换">
+    <button type="button" class="nav-tab active" data-tab="tree" role="tab" aria-selected="true" id="tab-btn-tree">
+      🌳 实验分支树
+    </button>
+    <button type="button" class="nav-tab" data-tab="compare" role="tab" aria-selected="false" id="tab-btn-compare">
+      📊 指标对比
+    </button>
+    <button type="button" class="nav-tab" data-tab="ops" role="tab" aria-selected="false" id="tab-btn-ops">
+      <span id="tab-label-ops">🖥️ 远端队列 &amp; 墓地</span>
+      <span class="tab-ghost-dot" id="ops-ghost-dot" style="display:none;" title="发现未纳管队列或实验"></span>
+      <span class="tab-count mono" id="ops-count-badge">0</span>
+    </button>
+  </nav>
+
+  <div class="toolbar">
+    <button type="button" class="btn btn-ghost sessions-pill" id="btn-sessions" title="查看活跃会话、认领与交接记录">
+      <span>👥</span>
+      <span id="sessions-pill-text">0 活跃会话</span>
+      <span class="stale-dot" id="sessions-stale-dot" style="display:none;" title="存在心跳超期会话"></span>
+    </button>
+    <span class="freshness mono" id="freshness-chip">尚未刷新</span>
+    <button class="btn btn-primary" id="btn-refresh" type="button">
+      <span id="refresh-icon">🔄</span>
+      <span id="refresh-label">刷新远端</span>
+    </button>
+    <button class="btn btn-ghost btn-icon" id="btn-theme" type="button" title="切换深色 / 浅色主题 (t)" aria-label="切换主题">☀️</button>
+    <button class="btn btn-ghost btn-icon" id="btn-shortcuts" type="button" title="快捷键说明 (?)" aria-label="快捷键">?</button>
+    <button class="btn btn-ghost" id="btn-export" type="button" title="导出离线只读交互 HTML">导出</button>
+  </div>
+</header>
+
+<main class="page">
+  <div id="global-error-slot"></div>
+
+  <!-- TAB 1: 实验分支树（默认首屏） -->
+  <section class="tab-view active" id="view-tree" role="tabpanel"></section>
+
+  <!-- TAB 2: 指标对比 -->
+  <section class="tab-view" id="view-compare" role="tabpanel">
+    <div class="compare-grid">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>帕累托权衡散点</span>
+            <span class="panel-hint" id="scatter-hint">越优越显著 · 点击点位下钻</span>
+          </div>
+          <div class="panel-controls">
+            <div class="seg" id="scatter-x-toggle"></div>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-scatter-grave">含已作废</button>
+          </div>
+        </div>
+        <div class="scatter-body">
+          <svg class="scatter-svg" id="scatter-svg" viewBox="0 0 560 320" preserveAspectRatio="xMidYMid meet"></svg>
+          <div class="scatter-legend">
+            <div class="legend-group" id="scatter-legend-items">
+              <span class="legend-item"><span style="color:var(--emerald)">●</span> 完整样本</span>
+              <span class="legend-item"><span style="color:var(--sky)">○</span> 小样本 / 进行中</span>
+              <span class="legend-item"><span style="color:var(--rose)">✕</span> 已作废</span>
+              <span class="legend-item"><span class="legend-dash"></span> 帕累托前沿 / 基线</span>
+            </div>
+            <span class="mono" id="scatter-count"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>视觉记分卡</span>
+            <span class="panel-hint">竖线为基线标尺 · 点击行下钻详情</span>
+          </div>
+          <div class="panel-controls">
+            <div class="seg" id="sc-filter"></div>
+            <div class="seg" id="sc-sort"></div>
+          </div>
+        </div>
+        <div class="scorecard-wrap">
+          <table class="sc-table">
+            <thead id="scorecard-head">
+              <tr>
+                <th>实验方案</th>
+                <th>主指标对比基线</th>
+                <th>次级指标</th>
+                <th>状态与口径</th>
+              </tr>
+            </thead>
+            <tbody id="scorecard-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: 远端队列 & 墓地 -->
+  <section class="tab-view" id="view-ops" role="tabpanel"></section>
+</main>
+
+<!-- Floating Tooltip for Scatter -->
+<div class="scatter-tooltip" id="scatter-tooltip"></div>
+
+<!-- Right Slide-Over Drawer -->
+<div class="drawer-backdrop" id="drawer-backdrop"></div>
+<aside class="drawer" id="drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div style="min-width:0;flex:1;">
+      <div class="drawer-title-row" id="drawer-title-row"></div>
+      <div class="drawer-subtitle" id="drawer-subtitle"></div>
+    </div>
+    <button class="drawer-close" id="drawer-close" type="button" title="关闭 (Esc)">×</button>
+  </div>
+  <div class="drawer-scroll" id="drawer-content"></div>
+</aside>
+
+<!-- Keyboard Shortcuts Modal -->
+<div class="kbd-modal-backdrop" id="kbd-modal-backdrop" aria-hidden="true">
+  <div class="kbd-modal" role="dialog" aria-modal="true" aria-label="键盘快捷键">
+    <div class="kbd-modal-head">
+      <span>⌨️ 键盘快捷键</span>
+      <button type="button" class="drawer-close" id="kbd-modal-close" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="kbd-grid">
+      <div class="kbd-row"><span>搜索分支 / 依据 / 节点</span><kbd class="kbd-key">/</kbd></div>
+      <div class="kbd-row"><span>切换主视图（树 / 对比 / 队列）</span><span><kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd></span></div>
+      <div class="kbd-row"><span>新建实验分支</span><kbd class="kbd-key">n</kbd></div>
+      <div class="kbd-row"><span>刷新远端实时状态</span><kbd class="kbd-key">r</kbd></div>
+      <div class="kbd-row"><span>切换深色 / 浅色主题</span><kbd class="kbd-key">t</kbd></div>
+      <div class="kbd-row"><span>画布缩放 / 重置 100%</span><span><kbd class="kbd-key">-</kbd> <kbd class="kbd-key">+</kbd> <kbd class="kbd-key">0</kbd></span></div>
+      <div class="kbd-row"><span>关闭抽屉 / 清空搜索</span><kbd class="kbd-key">Esc</kbd></div>
+      <div class="kbd-row"><span>打开 / 关闭此帮助</span><kbd class="kbd-key">?</kbd></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>
