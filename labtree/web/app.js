@@ -1586,46 +1586,48 @@
       const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
       const color = p.grave ? "#fb7185" : (p.node.is_baseline ? "#34d399" : sm.color);
       const lbl = p.node.id;
-      const estW = Math.max(20, lbl.length * 7.2 + 6);
-      const estH = 13;
+      const estW = Math.max(24, lbl.length * 7.6 + 8);
+      const estH = 14;
 
       const candidates = [
         { lx: cx + 10, ly: cy + 3.5, anchor: "start",  pen: 0 },
         { lx: cx,      ly: cy - 11,  anchor: "middle", pen: 1 },
         { lx: cx,      ly: cy + 17,  anchor: "middle", pen: 1.5 },
         { lx: cx - 10, ly: cy + 3.5, anchor: "end",    pen: 2 },
-        { lx: cx + 10, ly: cy - 10,  anchor: "start",  pen: 2.5 },
-        { lx: cx + 10, ly: cy + 17,  anchor: "start",  pen: 3 },
-        { lx: cx - 10, ly: cy - 10,  anchor: "end",    pen: 3.5 },
-        { lx: cx - 10, ly: cy + 17,  anchor: "end",    pen: 4 },
-        { lx: cx + 18, ly: cy - 18,  anchor: "start",  pen: 6 },
-        { lx: cx - 18, ly: cy - 18,  anchor: "end",    pen: 6.5 },
-        { lx: cx + 18, ly: cy + 25,  anchor: "start",  pen: 7 },
-        { lx: cx - 18, ly: cy + 25,  anchor: "end",    pen: 7.5 },
-        { lx: cx + 32, ly: cy - 26,  anchor: "start",  pen: 9.5 },
-        { lx: cx + 32, ly: cy + 32,  anchor: "start",  pen: 10 },
-        { lx: cx + 42, ly: cy - 8,   anchor: "start",  pen: 10.5 },
-        { lx: cx + 42, ly: cy + 16,  anchor: "start",  pen: 11 },
-        { lx: cx - 30, ly: cy - 26,  anchor: "end",    pen: 11.5 },
-        { lx: cx - 30, ly: cy + 32,  anchor: "end",    pen: 12 },
-        { lx: cx + 56, ly: cy - 22,  anchor: "start",  pen: 14 },
-        { lx: cx + 56, ly: cy + 28,  anchor: "start",  pen: 14.5 },
       ];
+      const dyOffsets = [0, -15, 18, -32, 36, -50, 54, -68, 72];
+      const dxSpecs = [
+        { dx: 12, anchor: "start" },
+        { dx: -12, anchor: "end" },
+        { dx: 34, anchor: "start" },
+        { dx: -34, anchor: "end" },
+        { dx: 68, anchor: "start" },
+        { dx: 108, anchor: "start" },
+      ];
+      for (const dy of dyOffsets) {
+        for (const sp of dxSpecs) {
+          const lx = cx + sp.dx;
+          const ly = cy + dy + 3.5;
+          const dist = Math.hypot(sp.dx, dy);
+          candidates.push({ lx, ly, anchor: sp.anchor, pen: 2.5 + dist * 0.16 });
+        }
+      }
 
       let best = candidates[0], bestScore = Infinity;
       for (const cand of candidates) {
         const box = boxFromLabel(cand.lx, cand.ly, cand.anchor, estW, estH);
         let score = cand.pen;
-        if (box.left < pad.l + 1 || box.right > W - pad.r - 1 || box.top < pad.t + 1 || box.bottom > H - pad.b - 1) score += 500;
-        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 4)) score += 160;
-        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 6 : 9)) score += 85;
+        if (box.left < pad.l + 2 || box.right > W - pad.r - 2 || box.top < pad.t + 2 || box.bottom > H - pad.b - 2) score += 4000;
+        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 4)) score += 1200;
+        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 6 : 9)) score += 350;
         if (score < bestScore) { bestScore = score; best = cand; }
       }
       placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
 
       const dist = Math.hypot(best.lx - cx, best.ly - cy);
+      const leaderEndX = best.anchor === "start" ? best.lx - 3 : (best.anchor === "end" ? best.lx + 3 : best.lx);
       const leader = dist > 18
-        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${best.lx.toFixed(1)}" y2="${(best.ly - 3).toFixed(1)}" stroke="rgba(148,163,184,0.34)" stroke-width="0.95" />` : "";
+        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${leaderEndX.toFixed(1)}" y2="${(best.ly - 3.5).toFixed(1)}" stroke="rgba(148,163,184,0.42)" stroke-width="0.95" stroke-dasharray="2 2" />` : "";
 
       let marker = "";
       if (p.grave) {
