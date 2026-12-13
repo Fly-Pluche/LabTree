@@ -2484,11 +2484,20 @@
     }
 
     const xs = pts.map((p) => p.x);
-    const maxX = Math.max(...xs, 1);
-    const minX = Math.min(0, ...xs);
-    const spanX = (maxX - minX) || 1;
-    const domMaxX = maxX + spanX * 0.12;
-    const domMinX = Math.max(0, minX - spanX * 0.04);
+    const rawMinX = Math.min(...xs);
+    const rawMaxX = Math.max(...xs);
+    let domMinX, domMaxX;
+    if (pts.length >= 2 && rawMinX > 0 && rawMinX > rawMaxX * 0.4) {
+      const dataSpan = Math.max(rawMaxX - rawMinX, rawMaxX * 0.08, 1);
+      domMinX = Math.max(0, rawMinX - dataSpan * 0.25);
+      domMaxX = rawMaxX + dataSpan * 0.25;
+    } else {
+      const maxX = Math.max(rawMaxX, 1);
+      const minX = Math.min(0, rawMinX);
+      const spanX = (maxX - minX) || 1;
+      domMaxX = maxX + spanX * 0.12;
+      domMinX = Math.max(0, minX - spanX * 0.04);
+    }
 
     const ys = pts.map((p) => p.y);
     const isPercentY = pm.kind === "ratio" && pm.format === "percent";
@@ -2510,11 +2519,13 @@
 
     const xTicks = 5;
     const xDec = typeof secDef.decimals === "number" ? (secDef.decimals > 0 ? 1 : 0) : 1;
+    const tightX = (domMaxX - domMinX) < 12;
     for (let i = 0; i <= xTicks; i++) {
       const xv = domMinX + ((domMaxX - domMinX) * i) / xTicks;
       const xx = sx(xv);
       gridHtml += `<line x1="${xx}" y1="${pad.t}" x2="${xx}" y2="${H - pad.b}" stroke="var(--scatter-grid-x)" />`;
-      const lbl = `${secDef.prefix || ""}${xv.toFixed(xv < 10 ? xDec : 0)}${secDef.suffix || ""}`;
+      const decUse = tightX ? Math.max(1, xDec) : (xv < 10 ? xDec : 0);
+      const lbl = `${secDef.prefix || ""}${xv.toFixed(decUse)}${secDef.suffix || ""}`;
       gridHtml += `<text x="${xx}" y="${H - pad.b + 17}" text-anchor="middle" fill="var(--text-3)" font-size="10" class="mono">${esc(lbl)}</text>`;
     }
     gridHtml += `<text x="${pad.l + pw / 2}" y="${H - 4}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(secDef.axis_label || secDef.label)}</text>`;
@@ -2589,29 +2600,24 @@
       ...p, rawX: sx(p.x), rawY: sy(p.y), px: sx(p.x), py: sy(p.y),
     })).sort((a, b) => a.rawX - b.rawX || a.rawY - b.rawY || a.node.id.localeCompare(b.node.id));
 
+    // Strictly preserve true (rawX, rawY) scientific coordinates: NEVER alter Y (prevents inverting
+    // primary-metric rank). Only nudge X by <=2px when two points are literally coincident (<1.5px).
     const visited = new Array(renderedPts.length).fill(false);
     for (let i = 0; i < renderedPts.length; i++) {
       if (visited[i]) continue;
-      const cluster = [renderedPts[i]];
+      const exactGroup = [renderedPts[i]];
       visited[i] = true;
       for (let j = i + 1; j < renderedPts.length; j++) {
         if (visited[j]) continue;
-        if (Math.hypot(renderedPts[j].rawX - renderedPts[i].rawX, renderedPts[j].rawY - renderedPts[i].rawY) < 11) {
-          cluster.push(renderedPts[j]);
+        if (Math.hypot(renderedPts[j].rawX - renderedPts[i].rawX, renderedPts[j].rawY - renderedPts[i].rawY) < 1.5) {
+          exactGroup.push(renderedPts[j]);
           visited[j] = true;
         }
       }
-      if (cluster.length === 2) {
-        cluster[0].px = Math.max(pad.l + 4, cluster[0].rawX - 9.5);
-        cluster[0].py = Math.max(pad.t + 6, cluster[0].rawY - 4.5);
-        cluster[1].px = Math.min(W - pad.r - 4, cluster[1].rawX + 9.5);
-        cluster[1].py = Math.min(H - pad.b - 6, cluster[1].rawY + 4.5);
-      } else if (cluster.length >= 3) {
-        const radius = 11.5;
-        cluster.forEach((pt, idx) => {
-          const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / cluster.length;
-          pt.px = Math.max(pad.l + 4, Math.min(W - pad.r - 4, pt.rawX + Math.cos(angle) * radius));
-          pt.py = Math.max(pad.t + 6, Math.min(H - pad.b - 6, pt.rawY + Math.sin(angle) * radius));
+      if (exactGroup.length > 1) {
+        const half = (exactGroup.length - 1) / 2;
+        exactGroup.forEach((pt, idx) => {
+          pt.px = Math.max(pad.l + 4, Math.min(W - pad.r - 4, pt.rawX + (idx - half) * 2.2));
         });
       }
     }
