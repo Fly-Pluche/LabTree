@@ -2552,12 +2552,15 @@
         const bh = 14;
         const labelOnLeft = !isNum(bx) || sx(bx) > pad.l + pw * 0.45;
         const tyAbove = Math.max(pad.t + 11, yy - 6);
-        const tyBelow = Math.min(H - pad.b - 5, yy + 13);
+        const tyBelow = Math.min(H - pad.b - 5, yy + 15);
+        const tyBelowFar = Math.min(H - pad.b - 5, yy + 26);
         const baseCands = [
           { tx: labelOnLeft ? (pad.l + 6) : (W - pad.r - 6), ty: tyAbove, anchor: labelOnLeft ? "start" : "end", pen: 0 },
           { tx: labelOnLeft ? (pad.l + 6) : (W - pad.r - 6), ty: tyBelow, anchor: labelOnLeft ? "start" : "end", pen: 1 },
           { tx: labelOnLeft ? (W - pad.r - 6) : (pad.l + 6), ty: tyBelow, anchor: labelOnLeft ? "end" : "start", pen: 2 },
           { tx: labelOnLeft ? (W - pad.r - 6) : (pad.l + 6), ty: tyAbove, anchor: labelOnLeft ? "end" : "start", pen: 3 },
+          { tx: labelOnLeft ? (pad.l + 6) : (W - pad.r - 6), ty: tyBelowFar, anchor: labelOnLeft ? "start" : "end", pen: 4 },
+          { tx: labelOnLeft ? (W - pad.r - 6) : (pad.l + 6), ty: tyBelowFar, anchor: labelOnLeft ? "end" : "start", pen: 5 },
         ];
         let chosen = baseCands[0], bestS = Infinity;
         for (const c of baseCands) {
