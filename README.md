@@ -2,51 +2,51 @@
 
 # 🌳 LabTree
 
-**Zero-dependency visual experiment branch tree & multi-agent research cockpit.**
+**面向 Agentic Research / 多会话 Harness 的零依赖可视化实验分支树作战台**
 
-*MLflow and W&B plot curves — LabTree shows **why** you pivoted, **which** divergent hypotheses are running/paused/unstarted, **who** owns which queue, and **which** old numbers belong in the graveyard.*
+*MLflow 与 W&B 只画指标曲线 —— LabTree 让你一眼看懂：**为什么**在这里变轨、**哪些**发散假设正在跑 / 暂停 / 尚未开始、**哪个** AI 会话占着哪条队列、以及**哪些**旧数据已经作废该送进墓地。*
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-10b981?style=flat-square)](#why-labtree)
-[![License: MIT](https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square)](LICENSE)
-[![Read-Only Remote Safe](https://img.shields.io/badge/remote%20SSH-100%25%20read--only-f59e0b?style=flat-square)](#security--concurrency-guarantees)
+[![零外部依赖](https://img.shields.io/badge/%E5%A4%96%E9%83%A8%E4%BE%9D%E8%B5%96-0-10b981?style=flat-square)](#为什么需要-labtree)
+[![MIT License](https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square)](LICENSE)
+[![SSH 100% 只读](https://img.shields.io/badge/%E8%BF%9C%E7%AB%AF%20SSH-100%25%20%E5%8F%AA%E8%AF%BB-f59e0b?style=flat-square)](#安全与并发保障)
 
-**English** | [简体中文](README_CN.md)
+**简体中文** | [English](README_EN.md)
 
 <br />
 
-<img src="docs/assets/demo-dark-tree.png" alt="LabTree Dark Mode — Divergent Experiment Branch Tree" width="100%" />
+<img src="docs/assets/demo-dark-tree.png" alt="LabTree 深色模式 — 发散式实验分支树" width="100%" />
 
 </div>
 
 ---
 
-## Why LabTree?
+## 为什么需要 LabTree？
 
-When you run real ML, LLM, or Agentic AI research — especially across **multiple concurrent Codex / Antigravity / Claude Code sessions** and **remote GPU clusters** — experiments don't form a neat linear chain. They diverge into:
+在真实的大模型评测、RL 训练或 Agentic Research 中——尤其是当你同时开着**多个 Codex / Antigravity / Claude Code 会话**、跑着**多条远端 GPU 队列**时——实验从来不是一条整齐的直线，而是剧烈发散的树状图：
 
-- **Active P0 matrices** running on live cluster queues,
-- **Side-quest smoke tests** paused halfway through,
-- **Unstarted ideas** waiting on an upstream decision gate,
-- **Abandoned dead ends** that disproved a hypothesis,
-- **Invalidated graveyard numbers** (data leakage, broken containers, stitched reruns) that silently poison future comparisons if forgotten.
+- **P0 主线对照矩阵**正在集群上实时推进；
+- **支线烟测**中途暂停让路给主线；
+- **构想中的新分支**还在等上游判定门槛，尚未启动；
+- **被证伪放弃的死胡同**记录着宝贵的踩坑结论；
+- **已作废的旧口径数字**（如联网泄露、坏容器、双轮拼凑）如果不显式隔离，很快就会误导新会话做出错误对比。
 
-Existing tools leave a glaring gap:
+现有工具在这块几乎是空白：
 
-| Dimension | MLflow / W&B / TensorBoard | Ad-hoc Markdown Notes | **🌳 LabTree** |
+| 维度 | MLflow / W&B / TensorBoard | 手写 Markdown 记录 | **🌳 LabTree** |
 | :--- | :--- | :--- | :--- |
-| **Divergent Hypothesis Tree** | Flat run table + scalar curves | Linear walls of text, stale fast | **Interactive horizontal branch tree** (rationale, changes, findings, decision gates) |
-| **Paused / Unstarted Ideas** | Only logs executed runs | Buried in chat history or TODOs | **First-class `planned` / `paused` / `abandoned` branches** with inline CRUD |
-| **Invalidated Trap Isolation** | Mixed into leaderboard unless manually deleted | Forgotten in old commits | **Dedicated Graveyard myth-busters** ("Old Misleading Claim vs Verified Truth") |
-| **Multi-Agent Alignment** | Heavy SDKs, no session handoff | Pollutes repo with `.md` files | **`labtree brief` (≤500 tokens)** + `session claim/handoff` + atomic `flock` + CAS |
-| **Setup & Dependencies** | Servers, DBs, cloud accounts, Node builds | None | **0 runtime dependencies** (Python stdlib + vanilla SPA, runs in <1s) |
-| **Remote Cluster Safety** | Agents run inside training jobs | Manual SSH copy-paste | **100% read-only SSH probe** (AST-audited, zero writes/signals) |
+| **发散假设与变轨因果** | 扁平 Run 列表 + Loss 曲线 | 线性大段文字，迅速过时失真 | **横向发散实验分支树**（依据 / 改动 / 关键发现 / 判定门槛） |
+| **暂停与未开始的构想** | 只能记录已跑过的 Run | 散落在聊天记录和临时 TODO 里 | **一等公民状态**（`running` / `planned` / `paused` / `abandoned`）+ 页面直接增删改 |
+| **旧口径陷阱隔离** | 混在排行榜里，容易误比 | 沉在旧 Commit 里反复踩坑 | **专属作废墓地解惑卡**（「旧假象 vs 核查真相」一键隔离与恢复） |
+| **多 Agent 会话协同** | 重 SDK，无会话交接协议 | 疯狂往仓库新增 `.md` 污染代码库 | **`labtree brief` (≤500 token)** + `session claim/handoff` + 跨进程 `flock` + CAS |
+| **安装与运行成本** | 数据库、服务端、账号、前端构建 | 无 | **零外部依赖**（纯 Python 标准库 + 原生 SPA，1 秒启动） |
+| **远端集群安全** | 需侵入训练代码 | 手动 SSH 翻日志 | **100% 只读 SSH 探针**（AST 静态审计，零写入/零发信号） |
 
 ---
 
-## ⚡ 30-Second Quickstart
+## ⚡ 30 秒极速上手
 
-### 1. Install (Zero External Dependencies)
+### 1. 安装（零第三方依赖）
 
 ```bash
 git clone https://github.com/Fly-Pluche/LabTree.git
@@ -54,15 +54,15 @@ cd LabTree
 pip install -e .
 ```
 
-### 2. Launch the Built-in Interactive Demo
+### 2. 一键体验内置交互 Demo
 
-Explore a realistic multi-branch research cockpit (including simulated live cluster progress, unadopted run discovery, Pareto trade-off scatter, Graveyard myth-busters, and Dark/Light dual themes) with zero setup:
+无需配置任何集群或数据，直接启动带有模拟实时进度、未纳管实验发现、帕累托散点图、墓地解惑卡和深浅双主题的完整交互演示：
 
 ```bash
 labtree demo
 ```
 
-### 3. Initialize in Any Existing Research Repository
+### 3. 接入你自己的实验仓库
 
 ```bash
 cd /path/to/your-research-repo
@@ -70,171 +70,171 @@ labtree init --project MyResearch --adapter local_json
 labtree open
 ```
 
-> **Zero `.md` pollution**: `labtree init` creates only `.experiments/project.json` and `.experiments/state.json`. It never adds Markdown clutter to your repository.
+> **零 `.md` 污染承诺**：`labtree init` 只会生成 `.experiments/project.json` 与 `.experiments/state.json`，绝不向你的业务仓库写入任何 Markdown 文档。
 
 ---
 
-## ✨ Visual Tour
+## ✨ 界面一览
 
-### Dual Themes: Midnight Research & Crisp Paper Light Mode
+### 深色研究看板 / 浅色论文双主题
 
-Press **`t`** anytime (or click `☀️ / 🌙`) to switch between Dark and Light themes. State persists cleanly in `localStorage`.
+按 **`t`** 键（或点击右上角 `☀️ / 🌙`）无缝切换深浅主题，刷新自动记忆：
 
-<img src="docs/assets/demo-light-tree.png" alt="LabTree Light Paper Theme — Divergent Experiment Branch Tree" width="100%" />
+<img src="docs/assets/demo-light-tree.png" alt="LabTree 浅色论文主题 — 实验分支树" width="100%" />
 
-### Pareto Trade-Off Scatter & Visual Scorecard
+### 帕累托权衡散点 & 视觉记分卡
 
-Compare every run across primary and secondary metrics (e.g., Pass Rate vs Cloud USD / GPU-hours / Latency), with automatic baseline vertical ruler, Pareto frontier highlighting, small-sample badges, and toggleable Graveyard overlay.
+把所有实验节点放到统一坐标系下对比主指标与次级指标（如通过率 vs 云费 / GPU 小时 / 耗时），自带基线竖尺、帕累托前沿连线、小样本/烟测标识与墓地叠层开关：
 
-<img src="docs/assets/demo-compare.png" alt="LabTree Pareto Trade-Off Scatter and Visual Scorecard" width="100%" />
+<img src="docs/assets/demo-compare.png" alt="LabTree 帕累托散点与视觉记分卡" width="100%" />
 
-### Live Queues, Unadopted Discovery, Graveyard & External Ledger Hints
+### 远端活态队列、未纳管实验发现、作废墓地 & 外部账本线索
 
-Monitor live queues (PID, ports, progress), one-click adopt newly discovered runs from side-chats into any branch, isolate invalidated traps with explicit myth-buster cards, and pull read-only hints from `.experiment-ledger/events.jsonl`.
+一屏掌握队列 PID/端口/进度，一键将旁路会话新跑出来的实验纳管到指定分支，集中展示「旧假象 vs 真相」防误比卡片，并只读聚合 `.experiment-ledger/events.jsonl` 历史线索：
 
-<img src="docs/assets/demo-ops-graveyard.png" alt="LabTree Live Queues, Graveyard Myth-Busters, and External Hints" width="100%" />
-
----
-
-## 🏗️ Architecture
-
-<img src="docs/architecture.svg" alt="LabTree Architecture Diagram" width="100%" />
-
-- **Core Engine (`labtree/`)**: Pure Python 3.10+ standard library (`http.server`, `fcntl`, `json`, `subprocess`, `pathlib`).
-- **Bundled SPA (`labtree/web/`)**: Single-load vanilla HTML/CSS/JS — zero npm, zero webpack, zero CDN calls. Projects can optionally override files locally under `.experiments/static/`.
-- **Atomic Persistence (`CockpitStore`)**: Every mutation acquires an exclusive cross-process `flock` (`.state.lock`), validates optimistic CAS `expected_rev`, writes via `mkstemp → fsync → os.replace`, and appends an audit record to `session_events.jsonl`.
-- **Single-File Offline Export**: `labtree export --out report.html` (or clicking **导出 / Export**) bundles HTML + CSS + JS + snapshot JSON into one self-contained interactive file you can share in Slack, email, or PRs.
+<img src="docs/assets/demo-ops-graveyard.png" alt="LabTree 活态队列、墓地与外部账本线索" width="100%" />
 
 ---
 
-## 🤖 Built for Multi-Session Agentic Research
+## 🏗️ 系统架构
 
-When multiple AI coding sessions (Codex, Antigravity, Claude Code) work on the same research repo, LabTree acts as the shared visual control plane:
+<img src="docs/architecture.svg" alt="LabTree 架构图" width="100%" />
+
+- **零依赖核心引擎 (`labtree/`)**：纯 Python 3.10+ 标准库实现（`http.server` / `fcntl` / `json` / `subprocess` / `pathlib`）。
+- **内嵌原生 SPA (`labtree/web/`)**：零 Node、零构建步骤、零外部 CDN；若单个项目需要定制 UI，可在 `.experiments/static/` 下覆写同名文件。
+- **并发原子持久化 (`CockpitStore`)**：所有写入受跨进程 `flock`（`.state.lock`）+ 乐观锁 CAS `expected_rev` 保护，通过 `mkstemp → fsync → os.replace` 原子落盘，并自动追加事件审计到 `session_events.jsonl`。
+- **单文件离线导出**：运行 `labtree export --out report.html`（或点击页面右上角「导出」），即可生成自包含的离线交互 HTML，发给同事或贴进周报双击即可交互查看。
+
+---
+
+## 🤖 多 Agent 会话协同 CLI
+
+多个 Codex / Antigravity / Claude Code 会话并行推进研究时，用同一套 CLI 读写实验状态，彻底告别口头对齐与文档失真：
 
 ```bash
-# 1. Start of any agent session: load the full research picture in <=500 tokens
+# 1. 会话开场：用 <=500 token 瞬间对齐当前实验全景
 labtree brief
 
-# 2. Claim ownership of a branch so sibling sessions don't collide
+# 2. 认领自己负责的分支，防止旁路会话撞车
 labtree session claim \
   --session-id "Codex:budget-runner" \
   --harness codex \
   --branch br_budget \
-  --intent "Running 2x2 local thinking budget calibration"
+  --intent "运行 2x2 本地思考预算校准矩阵"
 
-# 3. Record divergent branches & concrete findings (CAS-protected via --expected-rev)
+# 3. 生长发散分支 / 沉淀关键发现（支持 --expected-rev 防并发覆盖）
 labtree branch create \
-  --title "8K Intermediate Thinking Cap" \
+  --title "8K 中间档思考上限" \
   --parent-id br_budget \
   --status planned \
-  --rationale "Check whether 8K cap captures 90% of unlimited gains at half the latency"
+  --rationale "验证 8K 上限能否以一半耗时拿到无上限 90% 的收益"
 
 labtree branch add-finding \
   --id br_budget \
-  --finding "Unlimited 30m reached 46.2% (12/26) vs 28% 4K baseline at $0 cloud cost"
+  --finding "无上限 30m 已跑出 46.2% (12/26)，远高于 4K 基线 28%，且云费 $0"
 
-# 4. Sync read-only metrics & adopt newly discovered runs
+# 4. 触发只读同步并采纳新发现实验
 labtree pull
 labtree node adopt --id B1_8K_PILOT --branch-id br_budget
 
-# 5. Structured handoff when wrapping up a session
+# 5. 会话收尾结构化交接
 labtree session handoff \
   --session-id "Codex:budget-runner" \
   --branch-id br_budget \
-  --summary "26/50 complete, strong positive signal (+18pp)" \
-  --next-step "Wait for 50/50 completion, then unlock B2/B3"
+  --summary "已完成 26/50，正向信号显著 (+18pp)" \
+  --next-step "等待 50/50 跑完后自动推进 B2/B3"
 
-# 6. Validate project.json, DAG acyclicity, node refs & zero-.md hygiene
+# 6. 诊断校验 project.json、分支树防环、节点引用与零 .md 规范
 labtree doctor
 
-# 7. Export self-contained offline HTML report
+# 7. 导出自包含离线 HTML 报告
 labtree export --out report.html
 ```
 
-### 🧠 Official Agent Skill (`skills/labtree-cockpit/`)
+### 🧠 官方配套 Agent Skill（`skills/labtree-cockpit/`）
 
-LabTree ships with a ready-to-use Agent Skill under [`skills/labtree-cockpit/`](skills/labtree-cockpit) so **Codex, Antigravity, and Claude Code** can triage any messy existing experiment repository in one shot (zero manual form-filling, zero `.md` pollution) and stay synchronized across parallel sessions:
+仓库自带即装即用的 Agent Skill（[`skills/labtree-cockpit/`](skills/labtree-cockpit)），让 **Codex / Antigravity / Claude Code** 能对任意已有混乱实验仓库执行「一键盘点接入」（零手工填表、零 `.md` 污染），并在多会话并行推进时自动对齐分支状态：
 
 ```bash
-# Install for Antigravity
+# 安装到 Antigravity
 cp -R skills/labtree-cockpit ~/.gemini/config/skills/
 
-# Install for Codex / Claude Code (or link into repo `.agents/skills/`)
+# 安装到 Codex / Claude Code（或放到业务仓库的 .agents/skills/ 下）
 cp -R skills/labtree-cockpit ~/.codex/skills/
 ```
 
-What's inside the skill:
-- [`SKILL.md`](skills/labtree-cockpit/SKILL.md): End-to-end onboarding workflow, multi-session CLI sync protocol (`brief` → `session claim` → `branch` → `handoff`), read-only SSH safety rules, and clean division of responsibility alongside forensic audit ledgers (`experiment-ledger`).
-- [`scripts/triage_scan.py`](skills/labtree-cockpit/scripts/triage_scan.py): Zero-dependency read-only scanner that discovers run summaries, numeric metric keys, training/eval scripts, and external ledger events in any chaotic repo:
+内置文件说明：
+- [`SKILL.md`](skills/labtree-cockpit/SKILL.md)：混乱仓库 4 步一键盘点接入流程、多会话协同协议（`brief` → `session claim` → `branch` → `handoff`）、远端 SSH 100% 只读红线，以及与 `experiment-ledger` 的清晰分工边界。
+- [`scripts/triage_scan.py`](skills/labtree-cockpit/scripts/triage_scan.py)：零依赖只读盘点脚本，自动识别本地结果 JSON、指标字段、训练/评测脚本与外部账本并给出 `labtree init` 建议：
   ```bash
   python3 skills/labtree-cockpit/scripts/triage_scan.py --repo /path/to/your-repo
   ```
-- [`references/adapter-and-sync-guide.md`](skills/labtree-cockpit/references/adapter-and-sync-guide.md): Declarative `project.json` templates (`local_json`, `ssh_readonly`, `scalar`), custom `ProjectAdapter` skeleton, and conditional `AGENTS.md` sync rules (activates only when `.experiments/state.json` exists).
+- [`references/adapter-and-sync-guide.md`](skills/labtree-cockpit/references/adapter-and-sync-guide.md)：`project.json` 声明式配置模板、自定义 Adapter 骨架与 Codex/AGY 条件同步规则片段（仅在存在 `.experiments/state.json` 时生效）。
 
 ---
 
-## 🔌 Pluggable Adapters
+## 🔌 插件化 Adapter 生态
 
-Configure your adapter declaratively in `.experiments/project.json`:
+在 `.experiments/project.json` 中通过 `"adapter"` 一行切换数据源：
 
-| Adapter | Config Key | What It Does |
+| Adapter | 配置值 | 说明 |
 | :--- | :--- | :--- |
-| **`local_json`** | `"adapter": "local_json"` | Scans local `runs/*/summary.json`, updates registered nodes, surfaces unadopted runs, and reads `.experiment-ledger/events.jsonl` read-only. |
-| **`ssh_readonly`** | `"adapter": "ssh_readonly"` | Probes a remote Linux/GPU box over SSH (`BatchMode=yes`, `ConnectTimeout=8`) using an AST-audited read-only script reading only `summary.json`, `queue-status.json`, and `/proc/<pid>`. |
-| **`demo`** | `"adapter": "demo"` | Self-contained research scenario with progressive simulated sync ticks. |
-| **`generic`** | `"adapter": "generic"` | Pure manual/CLI branch tree with zero external probes. |
-| **Custom** | `"adapter": "my_adapter:MyAdapter"` | Subclass `labtree.ProjectAdapter` in ~40 lines for Slurm, Kubernetes, W&B exports, or bespoke eval harnesses. |
+| **`local_json`** | `"local_json"` | 扫描本地 `runs/*/summary.json`，更新已知节点、发现未纳管实验，并只读读取 `.experiment-ledger/events.jsonl`。 |
+| **`ssh_readonly`** | `"ssh_readonly"` | 通过 SSH（`BatchMode=yes`）执行经过 AST 安全审计的纯只读探针，只读 `summary.json`、`queue-status.json` 与 `/proc/<pid>`。 |
+| **`demo`** | `"demo"` | 零配置内置交互演示，每次点击同步都会推进模拟进度。 |
+| **`generic`** | `"generic"` | 纯本地/CLI 分支树模式，不触发任何外部探测。 |
+| **自定义 Adapter** | `"my_adapter:MyAdapter"` | 约 40 行代码继承 `labtree.ProjectAdapter`，即可对接 Slurm、K8s 或自定义评测框架。 |
 
-### Runnable Examples
+### 内置可运行示例
 
-- [`examples/local_benchmark`](examples/local_benchmark): Complete local JSON benchmark setup with an unadopted `LR_WARMUP_PILOT` run ready to sync and adopt:
+- [`examples/local_benchmark`](examples/local_benchmark)：本地 JSON 同步示例（内置 1 个待采纳的 `LR_WARMUP_PILOT` 实验）：
   ```bash
   labtree open --dir examples/local_benchmark
   ```
-- [`examples/ssh_cluster_template`](examples/ssh_cluster_template): Drop-in declarative read-only SSH GPU cluster configuration.
+- [`examples/ssh_cluster_template`](examples/ssh_cluster_template)：开箱即用的只读 SSH GPU 集群配置模板。
 
 ---
 
-## ⌨️ Keyboard Shortcuts
+## ⌨️ 常用快捷键
 
-| Key | Action |
+| 按键 | 功能 |
 | :--- | :--- |
-| `/` | Focus live branch / rationale / node search |
-| `1` `2` `3` | Switch tabs (Branch Tree / Metric Compare / Queues & Graveyard) |
-| `n` | Create a new branch |
-| `r` | Trigger read-only live refresh |
-| `t` | Toggle Dark / Light theme |
-| `l` | Toggle English / 中文 UI language |
-| `c` | Copy `<=500`-token structured research brief to clipboard |
-| `-` `+` `0` | Zoom canvas out / in / reset 100% (plus `⌘/Ctrl + Wheel` & drag-to-pan) |
-| `Esc` | Close drawer / modal or clear search |
-| `?` | Show keyboard shortcut cheat sheet |
+| `/` | 聚焦实时搜索（分支标题 / 依据 / 节点） |
+| `1` `2` `3` | 切换主视图（实验分支树 / 指标对比 / 远端队列 & 墓地） |
+| `n` | 新建实验分支 |
+| `r` | 触发只读实测刷新 |
+| `t` | 切换深色 / 浅色主题 |
+| `l` | 切换英文 / 中文界面语言 |
+| `c` | 复制 ≤500-token 研究简报到剪贴板 |
+| `-` `+` `0` | 画布缩放 / 重置 100%（支持 `⌘/Ctrl + 滚轮` 与拖拽空白平移） |
+| `Esc` | 关闭抽屉 / 弹窗或清空搜索 |
+| `?` | 打开快捷键面板 |
 
 ---
 
-## 🛡️ Security & Concurrency Guarantees
+## 🛡️ 安全与并发保障
 
-1. **Loopback-Only Binding**: `labtree open` strictly rejects non-loopback hosts (`0.0.0.0`, external IPs) and validates `Origin` headers on every `POST` mutation (HTTP `403` on cross-origin requests).
-2. **100% Read-Only Remote Probes**: `SshReadOnlyAdapter` never uses `shell=True`, strictly validates `ssh_host` against `^[A-Za-z0-9._@-]{1,128}$`, and executes a fixed `READONLY_SSH_PROBE` verified by an AST unit test (`tests/test_adapters.py`) to import only `{json, sys, time, pathlib}` with zero write/signal/exec calls.
-3. **Zero Lost Updates Under Concurrency**: Cross-process `flock` + optimistic CAS `expected_rev` (HTTP `409` / CLI exit code `2`) prevents silent overwrites when humans and multiple AI agents edit simultaneously.
-4. **DAG Cycle Prevention**: Reparenting a branch onto itself or any descendant is rejected atomically.
+1. **严格本机回环**：`labtree open` 拒绝绑定 `0.0.0.0` 或外部地址；所有 `POST` 写接口严格校验本机 `Origin`（跨站请求返回 `403`）。
+2. **100% 远端只读红线**：`SshReadOnlyAdapter` 绝不使用 `shell=True`，严格正则校验 `ssh_host`，且 `READONLY_SSH_PROBE` 受 `tests/test_adapters.py` 的 AST 静态测试约束——仅允许导入 `{json, sys, time, pathlib}`，禁止一切文件写入、删除、发信号或子进程调用。
+3. **跨进程并发零丢更新**：跨进程 `flock` + 乐观锁 `expected_rev`（冲突返回 HTTP `409` / CLI 退出码 `2`），多人与多 Agent 同时写状态绝不静默覆盖。
+4. **严格防环保护**：挂载分支时自动检测并阻断环路（不允许挂到自身或后代下）。
 
 ---
 
-## 🧪 Testing
+## 🧪 运行测试
 
 ```bash
-# Run full unit, concurrency, AST security, CLI, API, and browser E2E suite
+# 运行全部单元测试、跨进程并发测试、AST 只读安全审计、CLI/API 与真实浏览器 E2E 测试
 python3 -m unittest discover -s tests -p "test_*.py" -v
 
-# Syntax-check frontend JS
+# 校验前端 JS 语法
 node --check labtree/web/app.js
 ```
 
 ---
 
-## 🤝 Contributing & License
+## 🤝 参与贡献与开源协议
 
-Contributions are welcome! Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+欢迎提交 Issue 与 Pull Request！贡献前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-Released under the [MIT License](LICENSE).
+本项目基于 [MIT License](LICENSE) 开源。
