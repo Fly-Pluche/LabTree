@@ -674,6 +674,8 @@
     document.querySelectorAll(".tab-view").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `view-${tabName}`);
     });
+    const pageEl = document.querySelector(".page");
+    if (pageEl) pageEl.classList.toggle("is-tree-wide", tabName === "tree");
     if (tabName === "overview") {
       renderOverviewTab();
     } else if (tabName === "tree") {
@@ -1323,8 +1325,8 @@
     const anyCmpTables = branches.some((b) => b && b.comparison_table && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0);
     const density = getEffectiveDensity();
 
-    const heroQuestion = story.hero_question || ns.p0_question || meta.title || "实验分支总览";
-    const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? ns.p0_question : "");
+    const heroQuestion = ns.p0_question || story.hero_question || meta.title || "实验分支总览";
+    const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? story.hero_question : "");
     const liveSpotlightHtml = renderSpotlightCard(resolveSpotlight());
 
     const heroHtml = `
