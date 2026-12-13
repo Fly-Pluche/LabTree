@@ -2157,12 +2157,19 @@
 
       const tds = cols.map((_, idx) => {
         const val = cells[idx] !== undefined && cells[idx] !== null ? String(cells[idx]) : "—";
-        const isShortNum = idx > 0 && val.length <= 14 && !/\s/.test(val) && !/[\u4e00-\u9fff]/.test(val);
+        if (idx === 0) {
+          const rowDesc = isObj && typeof rawRow.desc === "string" && rawRow.desc.trim() ? rawRow.desc.trim() : "";
+          if (rowDesc) {
+            return `<td><div class="cmp-row-name">${esc(val)}</div><div class="cmp-row-desc">${esc(rowDesc)}</div></td>`;
+          }
+          return `<td>${esc(val)}</td>`;
+        }
+        const isShortNum = val.length <= 14 && !/\s/.test(val) && !/[\u4e00-\u9fff]/.test(val);
         if (idx === deltaCol && deltaCol > 0) {
           const dTone = classifyDeltaTone(val, tone);
           return `<td class="mono${isShortNum ? " cmp-num" : ""}"><span class="cmp-delta ${dTone}">${esc(val)}</span></td>`;
         }
-        return `<td class="${idx > 0 ? (isShortNum ? "mono cmp-num" : "mono") : ""}">${esc(val)}</td>`;
+        return `<td class="${isShortNum ? "mono cmp-num" : "mono"}">${esc(val)}</td>`;
       }).join("");
 
       return `<tr class="${rowCls}" ${nodeId ? `data-open-node="${esc(nodeId)}" title="${L("点击查看节点详情", "Click to inspect node")}"` : ""}>${tds}</tr>`;
@@ -2275,16 +2282,53 @@
     return bestId ? nodeMap.get(bestId) : null;
   }
 
+  function renderComparisonGuide() {
+    const guide = ui.payload && ui.payload.state && ui.payload.state.comparison_guide;
+    if (!guide || typeof guide !== "object") return "";
+    const cards = Array.isArray(guide.cards) ? guide.cards : [];
+    if (!cards.length) return "";
+    const isOpen = guide.default_open !== false;
+    return `
+      <details class="cmp-guide-panel" ${isOpen ? "open" : ""}>
+        <summary class="cmp-guide-summary">
+          <div class="cmp-guide-head">
+            <span class="cmp-guide-title">${esc(guide.title || L("💡 30 秒看懂表里的方案 / 策略 / 选题", "💡 30-Second Plain-Language Guide"))}</span>
+            ${guide.subtitle ? `<span class="cmp-guide-sub">${esc(guide.subtitle)}</span>` : ""}
+          </div>
+          <span class="cmp-guide-toggle-hint">${L("点击收起 / 展开", "Toggle")}</span>
+        </summary>
+        <div class="cmp-guide-grid">
+          ${cards.map((c) => `
+            <div class="cmp-guide-card">
+              <div class="cmp-guide-card-head">
+                ${c.icon ? `<span class="cmp-guide-icon">${esc(c.icon)}</span>` : ""}
+                <span class="cmp-guide-card-title">${esc(c.title || "")}</span>
+              </div>
+              ${c.summary ? `<div class="cmp-guide-card-summary">${esc(c.summary)}</div>` : ""}
+              ${Array.isArray(c.items) && c.items.length ? `
+                <ul class="cmp-guide-list">
+                  ${c.items.map((it) => `
+                    <li><b>${esc(it.label || "")}</b>：${esc(it.desc || "")}</li>
+                  `).join("")}
+                </ul>` : ""}
+            </div>
+          `).join("")}
+        </div>
+      </details>`;
+  }
+
   function renderCompareMatrices() {
     const slot = $("compare-matrices-slot");
     if (!slot) return;
     const matrices = getComparisonMatrices();
-    if (!matrices.length) {
+    const guideHtml = renderComparisonGuide();
+    if (!matrices.length && !guideHtml) {
       slot.innerHTML = "";
       return;
     }
     slot.innerHTML = `
       <div class="compare-matrices">
+        ${guideHtml}
         ${matrices.map((mx) => `
           <div class="panel">
             <div class="panel-head">
@@ -2295,6 +2339,7 @@
               ${mx.badge ? `<span class="pill pill-muted">${esc(mx.badge)}</span>` : ""}
             </div>
             <div class="compare-matrix-body">
+              ${mx.guide_note ? `<div class="cmp-matrix-intro">${esc(mx.guide_note)}</div>` : ""}
               ${renderComparisonTable(mx, { wide: true, hideTitle: true })}
             </div>
           </div>

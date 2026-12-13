@@ -459,5 +459,7 @@ def migrate_v3_to_v4(
     if "methodology_warnings" in state:
         raw_mw = state.get("methodology_warnings")
         state["methodology_warnings"] = [w for w in raw_mw if isinstance(w, (str, dict))] if isinstance(raw_mw, list) else []
+    if "comparison_guide" in state and state["comparison_guide"] is not None and not isinstance(state["comparison_guide"], dict):
+        state["comparison_guide"] = None
 
     return state

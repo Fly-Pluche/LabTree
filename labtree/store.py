@@ -650,6 +650,7 @@ class CockpitStore:
                 "branches": branches,
                 "beliefs": copy.deepcopy(state.get("beliefs") or []),
                 "comparison_matrices": copy.deepcopy(state.get("comparison_matrices") or []),
+                "comparison_guide": copy.deepcopy(state.get("comparison_guide")),
                 "overview": copy.deepcopy(state.get("overview")),
                 "glossary": copy.deepcopy(state.get("glossary") or []),
                 "cluster_snapshot": copy.deepcopy(state.get("cluster_snapshot")),

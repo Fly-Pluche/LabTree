@@ -1849,17 +1849,198 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 
 /* Tab 2: Master Comparison Matrices & Cohort Filter Bar */
+#compare-matrices-slot {
+  width: 100%;
+  min-width: 0;
+}
 .compare-matrices {
   display: flex;
   flex-direction: column;
   gap: 14px;
   margin-bottom: 14px;
+  width: 100%;
+  min-width: 0;
+}
+.compare-matrices > .panel {
+  width: 100%;
+  min-width: 0;
 }
 .compare-matrix-body {
   padding: 12px 14px 14px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+}
+.cmp-matrix-intro {
+  font-size: 11.8px;
+  line-height: 1.5;
+  color: var(--text-body);
+  padding: 8px 11px;
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.06);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+}
+.cmp-row-name {
+  font-weight: 620;
+  color: var(--text);
+  line-height: 1.32;
+}
+.cmp-row-desc {
+  margin-top: 2px;
+  font-size: 10.8px;
+  font-weight: 400;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+.compare-matrix-body .cmp-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.compare-matrix-body .cmp-table.is-wide {
+  width: 100%;
+  table-layout: auto;
+}
+.compare-matrix-body .cmp-table.is-wide th {
+  white-space: normal;
+  word-break: keep-all;
+  line-height: 1.28;
+  vertical-align: bottom;
+}
+.compare-matrix-body .cmp-table.is-wide td {
+  white-space: normal;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  vertical-align: top;
+}
+.compare-matrix-body .cmp-table.is-wide td.cmp-num {
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: normal;
+}
+.compare-matrix-body .cmp-table.is-wide td:first-child {
+  min-width: 170px;
+  max-width: 360px;
+}
+.cmp-guide-panel {
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  border: 1px solid var(--sky-border);
+  overflow: hidden;
+}
+.cmp-guide-summary {
+  list-style: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 15px;
+  background: rgba(56, 189, 248, 0.06);
+  user-select: none;
+}
+.cmp-guide-summary::-webkit-details-marker { display: none; }
+.cmp-guide-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.cmp-guide-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.cmp-guide-sub {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.cmp-guide-toggle-hint {
+  font-size: 11px;
+  color: var(--sky);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.cmp-guide-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border);
+}
+.cmp-guide-card {
+  border-radius: 8px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.cmp-guide-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.cmp-guide-icon { font-size: 14px; }
+.cmp-guide-card-title {
+  font-size: 12.2px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.cmp-guide-card-summary {
+  font-size: 11.4px;
+  color: var(--text-2);
+  line-height: 1.48;
+}
+.cmp-guide-list {
+  margin: 0;
+  padding-left: 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11.2px;
+  color: var(--text-body);
+  line-height: 1.44;
+}
+.cmp-guide-list b {
+  color: var(--text);
+  font-weight: 640;
+}
+@media (max-width: 1100px) {
+  .cmp-guide-grid {
+    grid-template-columns: 1fr;
+  }
+  .compare-matrix-body {
+    padding: 10px 10px 12px;
+  }
+  .compare-matrix-body .cmp-table.is-wide {
+    font-size: 10.8px;
+  }
+  .compare-matrix-body .cmp-table.is-wide th {
+    font-size: 9.8px;
+    padding: 6px 5px;
+  }
+  .compare-matrix-body .cmp-table.is-wide td {
+    padding: 5.5px 5px;
+  }
+  .compare-matrix-body .cmp-table.is-wide td:first-child {
+    min-width: 128px;
+    max-width: 210px;
+  }
+  .compare-matrix-body .cmp-row-desc {
+    font-size: 10px;
+    line-height: 1.34;
+  }
+  .compare-matrix-body .cmp-delta {
+    font-size: 10px;
+    padding: 1.5px 5px;
+    white-space: normal;
+    line-height: 1.25;
+  }
 }
 .cohort-bar {
   display: flex;
