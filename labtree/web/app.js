@@ -63,6 +63,8 @@
     zoom: 1,
     collapsedBranches: new Set(),
     expandedDetails: new Set(),
+    expandedTables: new Set(),
+    compareCohort: "all",
     scatterX: null,
     scatterShowGrave: false,
     scFilter: "valid", // "valid" | "small" | "all"
@@ -287,6 +289,11 @@
   function getBeliefs() {
     return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.beliefs))
       ? ui.payload.state.beliefs : [];
+  }
+
+  function getComparisonMatrices() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.comparison_matrices))
+      ? ui.payload.state.comparison_matrices : [];
   }
 
   function getBranchBeliefs(branchId) {
@@ -766,7 +773,28 @@
     ];
     for (const nid of (b.node_ids || [])) {
       const n = nodeMap.get(nid);
-      if (n) parts.push(n.id, plainName(n), n.title, n.hypothesis);
+      if (n) {
+        parts.push(n.id, plainName(n), n.title, n.hypothesis, n.cohort);
+        if (Array.isArray(n.failure_modes)) {
+          n.failure_modes.forEach((fm) => parts.push(typeof fm === "string" ? fm : `${fm.label || ""} ${fm.detail || ""}`));
+        }
+      }
+    }
+    const pushTableText = (tbl) => {
+      if (!tbl || typeof tbl !== "object") return;
+      parts.push(tbl.title, tbl.subtitle, tbl.stats_note, tbl.note);
+      if (Array.isArray(tbl.columns)) parts.push(...tbl.columns);
+      if (Array.isArray(tbl.rows)) {
+        tbl.rows.forEach((r) => {
+          const cells = Array.isArray(r) ? r : (Array.isArray(r && r.cells) ? r.cells : []);
+          parts.push(...cells);
+        });
+      }
+    };
+    pushTableText(b.comparison_table);
+    if (Array.isArray(b.extra_tables)) b.extra_tables.forEach(pushTableText);
+    if (b.protocol && typeof b.protocol === "object") {
+      Object.entries(b.protocol).forEach(([k, v]) => parts.push(k, v));
     }
     for (const bel of getBranchBeliefs(b.id)) {
       parts.push(bel.id, bel.claim, bel.status, ...(Array.isArray(bel.tags) ? bel.tags : []));
@@ -1235,6 +1263,15 @@
         renderTreeTab();
       });
     });
+    container.querySelectorAll("[data-toggle-cmp-table]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const key = btn.dataset.toggleCmpTable;
+        if (ui.expandedTables.has(key)) ui.expandedTables.delete(key);
+        else ui.expandedTables.add(key);
+        renderTreeTab();
+      });
+    });
     container.querySelectorAll("[data-adopt-discovered]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
@@ -1312,20 +1349,34 @@
 
     let dataBlockHtml = "";
     let collapsibleDetailsHtml = "";
+    const hasCmpTable = !!(b.comparison_table && typeof b.comparison_table === "object" && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0);
+    const protoChipsHtml = renderProtocolChips(b.protocol, 4);
 
-    if (viewKind === "baseline_bars") {
-      dataBlockHtml = renderBranchBaselineBars(b, nodeMap);
+    if (viewKind === "comparison_table" && hasCmpTable) {
+      dataBlockHtml = [
+        renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }),
+        protoChipsHtml,
+        renderBranchNodePills(b, nodeMap),
+      ].filter(Boolean).join("");
+    } else if (viewKind === "baseline_bars") {
+      dataBlockHtml = renderBranchBaselineBars(b, nodeMap) + (hasCmpTable ? renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }) : "") + protoChipsHtml;
     } else if (viewKind === "smoke_list") {
-      dataBlockHtml = renderBranchSmokeList(b, nodeMap);
+      dataBlockHtml = renderBranchSmokeList(b, nodeMap) + (hasCmpTable ? renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }) : "") + protoChipsHtml;
     } else if (viewKind === "matrix_2x2") {
-      dataBlockHtml = renderBranchMatrix2x2(b, nodeMap);
+      dataBlockHtml = renderBranchMatrix2x2(b, nodeMap) + (hasCmpTable ? renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }) : "") + protoChipsHtml;
     } else if (viewKind === "metric_table") {
-      dataBlockHtml = renderBranchMetricTable(b, nodeMap);
+      dataBlockHtml = renderBranchMetricTable(b, nodeMap) + (hasCmpTable ? renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }) : "") + protoChipsHtml;
+    } else if (hasCmpTable) {
+      dataBlockHtml = [
+        renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }),
+        protoChipsHtml,
+        renderBranchNodePills(b, nodeMap),
+      ].filter(Boolean).join("");
     } else {
-      dataBlockHtml = renderBranchSummary(b, nodeMap, findings);
+      dataBlockHtml = renderBranchSummary(b, nodeMap, findings) + protoChipsHtml;
     }
 
-    if (viewKind !== "summary" && findings.length > 0) {
+    if ((viewKind !== "summary" || hasCmpTable) && findings.length > 0) {
       const open = ui.expandedDetails.has(b.id);
       collapsibleDetailsHtml = `
         <div style="display:flex;flex-direction:column;gap:6px;">
@@ -1341,7 +1392,7 @@
       : "";
 
     return `
-      <article class="branch-card status-${esc(st)} ${depthCls} ${isSearchHit ? "search-match" : ""}" data-branch-id="${esc(b.id)}">
+      <article class="branch-card status-${esc(st)} ${depthCls} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""}" data-branch-id="${esc(b.id)}">
         ${missingParent ? `<div class="parent-ref-chip">↖ 承自：${esc(missingParent.title)}</div>` : ""}
         <div class="bc-head">
           <div class="bc-top-row">
@@ -1609,8 +1660,243 @@
     return `${linkedHtml}${findingsHtml}`;
   }
 
-  /* ---------- TAB 2: 指标对比（Adapter-Driven Scatter & Scorecard） ---------- */
+  function classifyDeltaTone(text, explicitTone) {
+    if (explicitTone === "pos" || explicitTone === "neg" || explicitTone === "warn" || explicitTone === "zero") {
+      return explicitTone;
+    }
+    const s = String(text || "").trim();
+    if (!s || s === "—" || s === "-" || s === "0" || /^([+-]?0(\.0+)?\s*(%|pp|步|次|题|B)?|±0)$/i.test(s)) {
+      return "zero";
+    }
+    if (/^(PASS|✓|✅|突破|通过|达标|持平略优)/i.test(s)) return "pos";
+    if (/^(FAIL|✗|❌|OOM|越红线|阻断|止损|回退)/i.test(s)) return "neg";
+    if (/^(WARN|⚠|高方差|待验)/i.test(s)) return "warn";
+    if (/^\+/.test(s)) return "pos";
+    if (/^[-−]/.test(s)) return "neg";
+    return "zero";
+  }
+
+  function renderComparisonTable(tbl, opts = {}) {
+    if (!tbl || typeof tbl !== "object") return "";
+    const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
+    const allRows = Array.isArray(tbl.rows) ? tbl.rows : [];
+    if (!cols.length || !allRows.length) return "";
+
+    const compact = Boolean(opts.compact);
+    const wide = Boolean(opts.wide);
+    const toggleKey = opts.toggleKey || "";
+    const cardRows = compact && typeof tbl.card_rows === "number" && tbl.card_rows > 0 ? tbl.card_rows : allRows.length;
+    const isExpanded = !compact || !toggleKey || ui.expandedTables.has(toggleKey);
+    const visibleRows = isExpanded ? allRows : allRows.slice(0, cardRows);
+    const hasMore = compact && toggleKey && allRows.length > cardRows;
+
+    const deltaCol = typeof tbl.delta_col === "number"
+      ? tbl.delta_col
+      : cols.findIndex((c) => /Δ|delta|变化|增益|差值|结论/i.test(String(c)));
+
+    const rowsHtml = visibleRows.map((rawRow) => {
+      const isObj = rawRow && !Array.isArray(rawRow) && typeof rawRow === "object";
+      const cells = isObj ? (Array.isArray(rawRow.cells) ? rawRow.cells : []) : (Array.isArray(rawRow) ? rawRow : []);
+      const hl = isObj && Boolean(rawRow.highlight);
+      const sub = isObj && Boolean(rawRow.sub);
+      const tone = isObj ? rawRow.tone : null;
+      const nodeId = isObj && rawRow.node_id ? String(rawRow.node_id) : "";
+      const rowCls = [
+        hl ? "cmp-row-hl" : "",
+        sub ? "cmp-row-sub" : "",
+        tone ? `tone-${esc(tone)}` : "",
+      ].filter(Boolean).join(" ");
+
+      const tds = cols.map((_, idx) => {
+        const val = cells[idx] !== undefined && cells[idx] !== null ? String(cells[idx]) : "—";
+        if (idx === deltaCol && deltaCol > 0) {
+          const dTone = classifyDeltaTone(val, tone);
+          return `<td class="mono"><span class="cmp-delta ${dTone}">${esc(val)}</span></td>`;
+        }
+        return `<td class="${idx > 0 ? "mono" : ""}">${esc(val)}</td>`;
+      }).join("");
+
+      return `<tr class="${rowCls}" ${nodeId ? `data-open-node="${esc(nodeId)}" title="${L("点击查看节点详情", "Click to inspect node")}"` : ""}>${tds}</tr>`;
+    }).join("");
+
+    const headBar = (tbl.title || tbl.subtitle) && !opts.hideTitle
+      ? `<div class="cmp-head-bar">
+          ${tbl.title ? `<span class="cmp-title">${esc(tbl.title)}</span>` : ""}
+          ${tbl.subtitle ? `<span class="cmp-sub">${esc(tbl.subtitle)}</span>` : ""}
+        </div>`
+      : "";
+
+    const statsNote = tbl.stats_note || tbl.note || "";
+    const expandBtn = hasMore
+      ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="${esc(toggleKey)}">
+          ${isExpanded ? L(`▴ 收起对照明细`, `▴ Collapse rows`) : L(`▾ 展开全部 ${allRows.length} 行对照明细`, `▾ Show all ${allRows.length} rows`)}
+        </button>`
+      : "";
+
+    return `
+      <div class="cmp-block">
+        ${headBar}
+        <div class="cmp-table-wrap">
+          <table class="cmp-table${wide ? " is-wide" : ""}">
+            <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+        ${statsNote ? `<div class="cmp-stats-note mono">${esc(statsNote)}</div>` : ""}
+        ${expandBtn}
+      </div>`;
+  }
+
+  function renderProtocolChips(proto, maxItems = 4) {
+    if (!proto || typeof proto !== "object") return "";
+    const entries = Object.entries(proto).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "");
+    if (!entries.length) return "";
+    return `
+      <div class="proto-chips">
+        ${entries.slice(0, maxItems).map(([k, v]) => `
+          <span class="proto-chip"><span>${esc(k)}</span><b class="mono">${esc(v)}</b></span>
+        `).join("")}
+      </div>`;
+  }
+
+  function renderProtocolGrid(proto) {
+    if (!proto || typeof proto !== "object") return "";
+    const entries = Object.entries(proto).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== "");
+    if (!entries.length) return "";
+    return `
+      <div class="kv-grid">
+        ${entries.map(([k, v]) => `
+          <span class="kv-k">${esc(k)}</span>
+          <div class="kv-v mono" style="font-size:11.5px;">${esc(v)}</div>
+        `).join("")}
+      </div>`;
+  }
+
+  function renderBranchNodePills(b, nodeMap) {
+    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
+    const pills = ids.map((id) => {
+      const n = nodeMap.get(id);
+      if (!n) return "";
+      const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.paused;
+      const sc = fmtPrimaryShort(n);
+      return `
+        <button type="button" class="card-node-pill" data-open-node="${esc(n.id)}" title="${esc(n.title || n.id)}">
+          <span class="dot ${sm.dot}" style="width:6px;height:6px;"></span>
+          <span>${esc(plainName(n))}</span>
+          ${sc !== "—" ? `<span class="mono">${esc(sc)}</span>` : ""}
+        </button>`;
+    }).filter(Boolean).join("");
+    return pills ? `<div class="card-node-strip">${pills}</div>` : "";
+  }
+
+  /* ---------- TAB 2: 指标对比（Master Matrices + Cohort Filter + Scatter & Scorecard） ---------- */
+  function getCohortEntries() {
+    const counts = new Map();
+    for (const n of getNodes()) {
+      const c = typeof n.cohort === "string" ? n.cohort.trim() : "";
+      if (!c) continue;
+      counts.set(c, (counts.get(c) || 0) + 1);
+    }
+    return Array.from(counts.entries()).map(([name, count]) => ({ name, count }));
+  }
+
+  function filterNodesByCohort(nodes) {
+    if (!ui.compareCohort || ui.compareCohort === "all") return nodes;
+    return nodes.filter((n) => (n.cohort || "").trim() === ui.compareCohort);
+  }
+
+  function resolveCohortBaseline(nodes) {
+    const globalBase = getBaselineNode();
+    if (!ui.compareCohort || ui.compareCohort === "all") return globalBase;
+    if (globalBase && (globalBase.cohort || "").trim() === ui.compareCohort) return globalBase;
+    const explicit = nodes.find((n) => n.is_baseline);
+    if (explicit) return explicit;
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const refCounts = new Map();
+    for (const n of nodes) {
+      if (n.control_id && nodeMap.has(n.control_id)) {
+        refCounts.set(n.control_id, (refCounts.get(n.control_id) || 0) + 1);
+      }
+    }
+    let bestId = null;
+    let bestCnt = 0;
+    for (const [cid, cnt] of refCounts.entries()) {
+      if (cnt > bestCnt) { bestCnt = cnt; bestId = cid; }
+    }
+    return bestId ? nodeMap.get(bestId) : null;
+  }
+
+  function renderCompareMatrices() {
+    const slot = $("compare-matrices-slot");
+    if (!slot) return;
+    const matrices = getComparisonMatrices();
+    if (!matrices.length) {
+      slot.innerHTML = "";
+      return;
+    }
+    slot.innerHTML = `
+      <div class="compare-matrices">
+        ${matrices.map((mx) => `
+          <div class="panel">
+            <div class="panel-head">
+              <div class="panel-title">
+                <span>${esc(mx.title || L("跨阶段总对比矩阵", "Cross-Milestone Comparison"))}</span>
+                ${mx.subtitle ? `<span class="panel-hint">${esc(mx.subtitle)}</span>` : ""}
+              </div>
+              ${mx.badge ? `<span class="pill pill-muted">${esc(mx.badge)}</span>` : ""}
+            </div>
+            <div class="compare-matrix-body">
+              ${renderComparisonTable(mx, { wide: true, hideTitle: true })}
+            </div>
+          </div>
+        `).join("")}
+      </div>`;
+    slot.querySelectorAll("[data-open-node]").forEach((el) => {
+      el.addEventListener("click", () => openNodeDrawer(el.dataset.openNode));
+    });
+  }
+
+  function renderCohortBar() {
+    const bar = $("compare-cohort-bar");
+    if (!bar) return;
+    const cohorts = getCohortEntries();
+    if (cohorts.length < 2) {
+      ui.compareCohort = "all";
+      bar.style.display = "none";
+      bar.innerHTML = "";
+      return;
+    }
+    if (ui.compareCohort !== "all" && !cohorts.some((c) => c.name === ui.compareCohort)) {
+      ui.compareCohort = "all";
+    }
+    bar.style.display = "flex";
+    const totalN = getNodes().length;
+    bar.innerHTML = `
+      <span class="cohort-bar-label">🧪 ${L("评测口径切片（同口径对齐）", "Benchmark Cohort")}</span>
+      <button type="button" class="cohort-pill ${ui.compareCohort === "all" ? "active" : ""}" data-cohort="all">
+        <span>${L("全部口径", "All Cohorts")}</span>
+        <span class="cnt mono">${totalN}</span>
+      </button>
+      ${cohorts.map((c) => `
+        <button type="button" class="cohort-pill ${ui.compareCohort === c.name ? "active" : ""}" data-cohort="${esc(c.name)}">
+          <span>${esc(c.name)}</span>
+          <span class="cnt mono">${c.count}</span>
+        </button>
+      `).join("")}
+    `;
+    bar.querySelectorAll("[data-cohort]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.compareCohort = btn.dataset.cohort;
+        renderCohortBar();
+        renderScatter();
+        renderScorecard();
+      });
+    });
+  }
+
   function renderCompareControls() {
+    renderCompareMatrices();
+    renderCohortBar();
     const meta = getMeta();
     const secs = meta.secondary_metrics || [];
     if (secs.length && !secs.some((s) => s.key === ui.scatterX)) {
@@ -1686,8 +1972,8 @@
     const pm = meta.primary_metric;
     const secs = meta.secondary_metrics || [];
     const secDef = secs.find((s) => s.key === ui.scatterX) || secs[0] || null;
-    const base = getBaselineNode();
-    const allNodes = getNodes();
+    const allNodes = filterNodesByCohort(getNodes());
+    const base = resolveCohortBaseline(allNodes);
 
     $("btn-scatter-grave").classList.toggle("btn-rose", ui.scatterShowGrave);
     $("btn-scatter-grave").classList.toggle("btn-ghost", !ui.scatterShowGrave);
@@ -1957,14 +2243,19 @@
     const secs = meta.secondary_metrics || [];
     const compKey = pm.completed_key || "completed";
     const totalKey = pm.denominator_key || "total";
-    const base = getBaselineNode();
+    const nodeMap = getNodeMap();
+    const cohortNodes = filterNodesByCohort(getNodes());
+    const base = resolveCohortBaseline(cohortNodes);
     const baseScore = primaryScore(base);
 
-    let list = getNodes().filter((n) => {
+    let list = cohortNodes.filter((n) => {
       if (ui.scFilter === "valid") return !isGraveNode(n) && !isSmallSampleNode(n);
       if (ui.scFilter === "small") return !isGraveNode(n);
       return true;
     });
+    if (!list.length && ui.compareCohort !== "all" && ui.scFilter === "valid") {
+      list = cohortNodes.filter((n) => !isGraveNode(n));
+    }
 
     const sortSec = secs.find((s) => s.key === ui.scSort);
     const allScores = list.map((n) => primaryScore(n)).filter(isNum);
@@ -2000,20 +2291,33 @@
       const partial = isPartialNode(n);
       const badge = getOutcomeBadge(n);
 
+      let refNode = null;
+      if (n.control_id && nodeMap.has(n.control_id) && n.control_id !== n.id) {
+        refNode = nodeMap.get(n.control_id);
+      } else if (base && n.id !== base.id && (!n.cohort || !base.cohort || n.cohort === base.cohort)) {
+        refNode = base;
+      }
+      const refScore = primaryScore(refNode);
+
+      const hasExplicitCtrl = Boolean(n.control_id && refNode && refNode.id === n.control_id);
       let deltaStr = "";
-      if (score !== null && base && n.id !== base.id && baseScore !== null && !grave && !small && !partial) {
-        const d = score - baseScore;
+      if (score !== null && refNode && refScore !== null && !grave && (!small || hasExplicitCtrl) && !partial) {
+        const d = score - refScore;
         const good = pm.higher_is_better === false ? (d < 0) : (d > 0);
         const cls = Math.abs(d) < 0.05 ? "zero" : (good ? "pos" : "neg");
-        const unit = pm.format === "percent" ? "%" : (pm.unit || "");
-        deltaStr = `<span class="metric-delta mono ${cls}">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>`;
+        const unit = pm.format === "percent" ? "pp" : (pm.unit || "");
+        const refTag = (n.control_id && (!base || n.control_id !== base.id))
+          ? `<span class="sc-delta-ref">vs ${esc(n.control_id)}</span>` : "";
+        deltaStr = `<span class="sc-delta-wrap"><span class="metric-delta mono ${cls}">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>${refTag}</span>`;
       } else if (partial && denom && isNum(m[totalKey]) && denom < m[totalKey]) {
         deltaStr = `<span class="metric-delta mono" style="color:var(--sky);">${L("进度", "Run")} ${denom}/${m[totalKey]}</span>`;
       }
 
       const barColor = grave ? "rgba(251,113,133,0.65)" : (n.is_baseline ? "var(--emerald)" : sm.color);
       const pct = score !== null ? Math.min(100, Math.max(0, (score / maxScore) * 100)) : 0;
-      const basePct = baseScore !== null ? Math.min(100, Math.max(0, (baseScore / maxScore) * 100)) : null;
+      const sameCohortAsBase = !n.cohort || !base || !base.cohort || n.cohort === base.cohort;
+      const tickScore = refScore !== null ? refScore : (sameCohortAsBase ? baseScore : null);
+      const basePct = tickScore !== null ? Math.min(100, Math.max(0, (tickScore / maxScore) * 100)) : null;
 
       const scoreMain = fmtPrimaryShort(n);
       const scoreSub = (pm.kind === "ratio" && pm.format === "percent" && score !== null) ? `${score.toFixed(1)}%` : "";
@@ -2027,7 +2331,7 @@
             </div>
             <div class="sc-track">
               <div class="sc-fill" style="width:${pct.toFixed(1)}%;background:${barColor};"></div>
-              ${basePct !== null ? `<div class="sc-base-tick" style="left:${basePct.toFixed(1)}%;" title="${esc(meta.baseline_label)} ${baseScore.toFixed(1)}"></div>` : ""}
+              ${basePct !== null ? `<div class="sc-base-tick" style="left:${basePct.toFixed(1)}%;" title="${esc(refNode ? `vs ${refNode.id}` : meta.baseline_label)} ${tickScore.toFixed(1)}"></div>` : ""}
             </div>
           </div>`
         : `<span style="color:var(--text-3);font-size:11.5px;">${esc(nodeStatusLabel(n.status || "paused"))}${isNum(m[compKey]) && isNum(m[totalKey]) ? ` (${m[compKey]}/${m[totalKey]})` : ""}</span>`;
@@ -2055,6 +2359,7 @@
                 <span class="code-tag">${esc(n.id)}</span>
                 ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">👑</span>` : ""}
                 ${n.priority === "P0" && !grave ? `<span class="pill pill-p0">P0</span>` : ""}
+                ${ui.compareCohort === "all" && n.cohort ? `<span class="cohort-tag">${esc(n.cohort)}</span>` : ""}
               </div>
             </div>
           </td>
@@ -2408,10 +2713,16 @@
       const badge = getOutcomeBadge(n);
       const sc = primaryScore(n);
       let deltaTxt = "—";
-      if (sc !== null && base && baseScore !== null && n.id !== base.id && !isSmallSampleNode(n) && !isPartialNode(n)) {
-        const d = sc - baseScore;
-        const unit = pm.format === "percent" ? "%" : (pm.unit || "");
-        deltaTxt = `${d >= 0 ? "+" : ""}${d.toFixed(1)}${unit}`;
+      const refNode = (n.control_id && nodeMap.has(n.control_id) && n.control_id !== n.id)
+        ? nodeMap.get(n.control_id)
+        : (base && n.id !== base.id && (!n.cohort || !base.cohort || n.cohort === base.cohort) ? base : null);
+      const refScore = primaryScore(refNode);
+      const hasExplicitCtrl = Boolean(n.control_id && refNode && refNode.id === n.control_id);
+      if (sc !== null && refNode && refScore !== null && (!isSmallSampleNode(n) || hasExplicitCtrl) && !isPartialNode(n)) {
+        const d = sc - refScore;
+        const unit = pm.format === "percent" ? "pp" : (pm.unit || "");
+        const vsHint = (n.control_id && (!base || n.control_id !== base.id)) ? ` (${n.control_id})` : "";
+        deltaTxt = `${d >= 0 ? "+" : ""}${d.toFixed(1)}${unit}${vsHint}`;
       } else if (n.is_baseline) {
         deltaTxt = meta.baseline_label;
       }
@@ -2491,8 +2802,21 @@
         </div>
       </div>
 
+      ${(b.comparison_table || (Array.isArray(b.extra_tables) && b.extra_tables.length)) ? `
+        <div class="d-section">
+          <div class="d-sec-title">📊 ${L("实验数据对照表（完整明细）", "Controlled Experimental Results")}</div>
+          ${b.comparison_table ? renderComparisonTable(b.comparison_table, { compact: false }) : ""}
+          ${Array.isArray(b.extra_tables) ? b.extra_tables.map((t) => renderComparisonTable(t, { compact: false })).join("") : ""}
+        </div>` : ""}
+
+      ${b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length ? `
+        <div class="d-section">
+          <div class="d-sec-title">⚙️ ${L("实验协议、超参与算力成本", "Experimental Protocol & Cost")}</div>
+          ${renderProtocolGrid(b.protocol)}
+        </div>` : ""}
+
       <div class="d-section">
-        <div class="d-sec-title">关联实验对比（vs ${esc(meta.baseline_label)}）</div>
+        <div class="d-sec-title">关联实验对比（同口径配对对照）</div>
         ${linkedRowsHtml ? `
           <div class="card-metric-table-wrap">
             <table class="card-metric-table">
@@ -2566,6 +2890,9 @@
 
     $("drawer-content").querySelectorAll("[data-branch-open-node]").forEach((row) => {
       row.addEventListener("click", () => openNodeDrawer(row.dataset.branchOpenNode));
+    });
+    $("drawer-content").querySelectorAll("[data-open-node]").forEach((row) => {
+      row.addEventListener("click", () => openNodeDrawer(row.dataset.openNode));
     });
 
     if (!ui.staticMode) {
@@ -2953,7 +3280,7 @@
           <div class="field full">
             <label>卡片数据视图 (view_kind)</label>
             <select name="view_kind">
-              ${[["summary", "摘要 + 关键发现"], ["baseline_bars", "横向进度柱状对比"], ["smoke_list", "紧凑结果清单"], ["matrix_2x2", "2×2 因子对照矩阵"], ["metric_table", "多指标对比表"]].map(([k, lbl]) => `
+              ${[["comparison_table", "对照数据表 (Control→Treatment)"], ["summary", "摘要 + 关键发现"], ["baseline_bars", "横向进度柱状对比"], ["smoke_list", "紧凑结果清单"], ["matrix_2x2", "2×2 因子对照矩阵"], ["metric_table", "多指标对比表"]].map(([k, lbl]) => `
                 <option value="${k}" ${curViewKind === k ? "selected" : ""}>${lbl} (${k})</option>
               `).join("")}
             </select>
@@ -3285,6 +3612,7 @@
       <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
       ${n.is_baseline ? `<span class="pill pill-base">👑 ${esc(meta.baseline_label)}</span>` : ""}
       ${n.priority === "P0" && !grave ? `<span class="pill pill-p0">🔥 P0</span>` : ""}
+      ${n.cohort ? `<span class="cohort-tag">${esc(n.cohort)}</span>` : ""}
     `;
     $("drawer-subtitle").textContent = n.title || n.id;
 
@@ -3323,8 +3651,34 @@
       </div>
 
       <div class="d-section">
-        <div class="d-sec-title">实测指标与口径说明</div>
+        <div class="d-sec-title">实测指标与统计口径</div>
         <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || "暂无实测指标")}</div>
+        ${n.control_id && nodeMap.has(n.control_id) ? (() => {
+          const ctrl = nodeMap.get(n.control_id);
+          const sc = primaryScore(n);
+          const cs = primaryScore(ctrl);
+          let diffBadge = "";
+          if (sc !== null && cs !== null) {
+            const d = sc - cs;
+            const unit = pm.format === "percent" ? "pp" : (pm.unit || "");
+            const tone = Math.abs(d) < 0.05 ? "zero" : ((pm.higher_is_better === false ? d < 0 : d > 0) ? "pos" : "neg");
+            diffBadge = `<span class="cmp-delta ${tone} mono">${d >= 0 ? "+" : ""}${d.toFixed(2)}${unit}</span>`;
+          }
+          return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--text-2);">
+            <span>配对对照基线：</span>
+            <button type="button" class="parent-link-chip" data-jump-parent="${esc(ctrl.id)}">${esc(plainName(ctrl))} (${esc(ctrl.id)}: ${esc(fmtPrimaryShort(ctrl))})</button>
+            ${diffBadge}
+          </div>`;
+        })() : ""}
+        ${n.stats && typeof n.stats === "object" && Object.keys(n.stats).length ? `
+          <div class="stat-grid">
+            ${Object.entries(n.stats).map(([k, v]) => `
+              <div class="stat-tile">
+                <span class="stat-k">${esc(k)}</span>
+                <span class="stat-v mono">${esc(v)}</span>
+              </div>
+            `).join("")}
+          </div>` : ""}
         ${n.confidence_label ? `<div style="font-size:11.5px;color:var(--text-2);">可信度：<span style="color:var(--text)">${esc(n.confidence_label)}</span></div>` : ""}
         ${grave && n.graveyard_reason ? `<div class="card-grave-reason">🪦 作废原因：${esc(n.graveyard_reason)}</div>` : ""}
         ${(() => {
@@ -3335,6 +3689,75 @@
           </div>` : "";
         })()}
       </div>
+
+      ${Array.isArray(n.breakdowns) && n.breakdowns.length ? `
+        <div class="d-section">
+          <div class="d-sec-title">📊 ${L("分榜单 / 分语言 / 子集拆解", "Per-Suite & Slice Breakdown")}</div>
+          ${n.breakdowns.map((grp) => {
+            const rows = Array.isArray(grp.rows) ? grp.rows : [];
+            if (!rows.length) return "";
+            return `
+              <div class="bd-group">
+                ${grp.title ? `<div class="bd-title">${esc(grp.title)}</div>` : ""}
+                ${rows.map((r) => {
+                  const pct = typeof r.pct === "number" ? Math.max(0, Math.min(100, r.pct)) : null;
+                  const basePct = typeof r.baseline_pct === "number" ? Math.max(0, Math.min(100, r.baseline_pct)) : null;
+                  const tone = classifyDeltaTone(r.delta, r.tone);
+                  return `
+                    <div class="bd-row">
+                      <div class="bd-top">
+                        <span class="bd-label">${esc(r.label || "")}</span>
+                        <span class="bd-nums mono">
+                          <b>${esc(r.value || "")}</b>
+                          ${r.delta ? `<span class="cmp-delta ${tone}">${esc(r.delta)}</span>` : ""}
+                        </span>
+                      </div>
+                      ${r.detail ? `<div class="bd-detail mono">${esc(r.detail)}</div>` : ""}
+                      ${pct !== null ? `
+                        <div class="bd-track">
+                          <div class="bd-fill ${tone === "pos" ? "pos" : (tone === "neg" ? "neg" : "")}" style="width:${pct.toFixed(1)}%;"></div>
+                          ${basePct !== null ? `<div class="bd-base-tick" style="left:${basePct.toFixed(1)}%;" title="基线 ${basePct.toFixed(1)}%"></div>` : ""}
+                        </div>` : ""}
+                    </div>`;
+                }).join("")}
+              </div>`;
+          }).join("")}
+        </div>` : ""}
+
+      ${n.hyperparams && typeof n.hyperparams === "object" && Object.keys(n.hyperparams).length ? `
+        <div class="d-section">
+          <div class="d-sec-title">⚙️ ${L("训练超参、预算与算力详情", "Hyperparameters & Compute")}</div>
+          ${renderProtocolGrid(n.hyperparams)}
+        </div>` : ""}
+
+      ${Array.isArray(n.failure_modes) && n.failure_modes.length ? `
+        <div class="d-section">
+          <div class="d-sec-title">🔍 ${L("失败模式与误差诊断", "Failure Modes & Diagnostics")}</div>
+          <div class="fm-list">
+            ${n.failure_modes.map((fm) => {
+              if (typeof fm === "string") return `<div class="fm-item">${esc(fm)}</div>`;
+              return `<div class="fm-item"><b>${esc(fm.label || "")}</b>${fm.count ? ` <span class="mono">(${esc(fm.count)})</span>` : ""}${fm.detail ? `：${esc(fm.detail)}` : ""}</div>`;
+            }).join("")}
+          </div>
+        </div>` : ""}
+
+      ${Array.isArray(n.artifacts) && n.artifacts.length ? `
+        <div class="d-section">
+          <div class="d-sec-title">📦 ${L("可复现资产与权重路径", "Reproducible Artifacts & Checkpoints")}</div>
+          <div class="art-list">
+            ${n.artifacts.map((art) => {
+              if (typeof art === "string") return `<div class="art-item"><div class="art-path mono">${esc(art)}</div></div>`;
+              return `
+                <div class="art-item">
+                  <div class="art-head">
+                    <span class="art-label">${esc(art.label || "Artifact")}</span>
+                    ${art.note ? `<span class="art-note">${esc(art.note)}</span>` : ""}
+                  </div>
+                  <div class="art-path mono">${esc(art.path || "")}</div>
+                </div>`;
+            }).join("")}
+          </div>
+        </div>` : ""}
 
       <div class="d-section">
         <div class="d-sec-title">远端执行与会话定位</div>

@@ -24,7 +24,7 @@ SESSION_HARNESSES = frozenset({"codex", "antigravity", "claude_code", "cursor", 
 SESSION_STATUSES = frozenset({"active", "idle", "handed_off", "closed"})
 PRIORITY_VALUES = frozenset({"P0", "P1", "baseline", "normal", "low"})
 BRANCH_PRIORITY_VALUES = frozenset({"P0", "P1", "normal", "low"})
-VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_table", "summary"})
+VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_table", "comparison_table", "summary"})
 BELIEF_STATUSES = frozenset({"hypothesis", "supported", "weakened", "refuted", "superseded"})
 BELIEF_EVIDENCE_KINDS = frozenset({"support", "contradict", "note"})
 MEMORY_EVENT_KINDS = frozenset({"action", "observation", "decision", "caveat", "pivot"})
@@ -291,6 +291,14 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
     if "matrix" not in out or (out["matrix"] is not None and not isinstance(out["matrix"], dict)):
         out["matrix"] = None
 
+    if "comparison_table" in out and out["comparison_table"] is not None and not isinstance(out["comparison_table"], dict):
+        out["comparison_table"] = None
+    if "extra_tables" in out:
+        raw_et = out["extra_tables"]
+        out["extra_tables"] = [t for t in raw_et if isinstance(t, dict)] if isinstance(raw_et, list) else []
+    if "protocol" in out and out["protocol"] is not None and not isinstance(out["protocol"], dict):
+        out["protocol"] = None
+
     owner = out.get("owner_session_id")
     out["owner_session_id"] = str(owner).strip() if isinstance(owner, str) and owner.strip() else None
     out["created_at"] = str(out.get("created_at") or default_stamp)
@@ -316,6 +324,25 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
         out["retries"] = 0
     if out.get("is_graveyard"):
         out["status"] = "invalidated"
+    if "cohort" in out:
+        c = out.get("cohort")
+        out["cohort"] = str(c).strip() if isinstance(c, str) and c.strip() else None
+    if "control_id" in out:
+        cid = out.get("control_id")
+        out["control_id"] = str(cid).strip() if isinstance(cid, str) and cid.strip() else None
+    if "stats" in out and out["stats"] is not None and not isinstance(out["stats"], dict):
+        out["stats"] = None
+    if "breakdowns" in out:
+        raw_bd = out["breakdowns"]
+        out["breakdowns"] = [b for b in raw_bd if isinstance(b, dict)] if isinstance(raw_bd, list) else []
+    if "hyperparams" in out and out["hyperparams"] is not None and not isinstance(out["hyperparams"], dict):
+        out["hyperparams"] = None
+    if "failure_modes" in out:
+        raw_fm = out["failure_modes"]
+        out["failure_modes"] = [x for x in raw_fm if isinstance(x, (str, dict))] if isinstance(raw_fm, list) else []
+    if "artifacts" in out:
+        raw_art = out["artifacts"]
+        out["artifacts"] = [x for x in raw_art if isinstance(x, (str, dict))] if isinstance(raw_art, list) else []
     return out
 
 
@@ -401,5 +428,11 @@ def migrate_v3_to_v4(
     state["ignored_ghosts"] = [
         str(x).strip() for x in raw_ignored if isinstance(x, str) and str(x).strip()
     ] if isinstance(raw_ignored, list) else []
+
+    raw_matrices = state.get("comparison_matrices")
+    if isinstance(raw_matrices, list):
+        state["comparison_matrices"] = [m for m in raw_matrices if isinstance(m, dict)]
+    elif "comparison_matrices" in state:
+        state["comparison_matrices"] = []
 
     return state

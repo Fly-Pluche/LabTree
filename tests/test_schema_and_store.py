@@ -217,6 +217,75 @@ class TestSchemaAndStore(unittest.TestCase):
         ]
         self.assertEqual(len(events), 12)
 
+    def test_comparison_tables_cohorts_and_rich_node_details(self) -> None:
+        # 1. Branch-level comparison_table, extra_tables, protocol & view_kind="comparison_table"
+        res_b = self.store.update_branch({
+            "id": "br_root",
+            "view_kind": "comparison_table",
+            "comparison_table": {
+                "title": "Control vs Treatment",
+                "columns": ["Metric", "Control", "Treatment", "Δ"],
+                "delta_col": 3,
+                "card_rows": 2,
+                "rows": [
+                    {"cells": ["Pass Rate", "50.0%", "62.5%", "+12.5 pp"], "highlight": True, "tone": "pos"},
+                    {"cells": ["Calls", "38.2", "35.0", "-8.4%"], "tone": "pos"},
+                ],
+                "stats_note": "n=81x3, p=0.20",
+            },
+            "extra_tables": [
+                {"title": "Ablation", "columns": ["Step", "Score"], "rows": [["u5", "72%"], ["u9", "78%"]]}
+            ],
+            "protocol": {"Optimizer": "Muon", "LR": "5e-6"},
+        })
+        self.assertTrue(res_b["ok"])
+
+        # 2. Node-level cohort, control_id, stats, breakdowns, hyperparams, failure_modes, artifacts
+        res_n = self.store.update_node({
+            "action": "update",
+            "id": "N_BASE",
+            "cohort": "27B · 81x3",
+            "control_id": "N_CTRL",
+            "stats": {"avg@3": "76.1% ± 5.1"},
+            "breakdowns": [
+                {"title": "Per-Lang", "rows": [{"label": "Go", "value": "100%", "pct": 100.0, "delta": "+16.7 pp"}]}
+            ],
+            "hyperparams": {"kl": "0.002"},
+            "failure_modes": [{"label": "Length cap", "count": "6/6", "detail": "8192 truncation"}],
+            "artifacts": [{"label": "LoRA", "path": "checkpoints/iter_9/adapter"}],
+        })
+        self.assertTrue(res_n["ok"])
+
+        # 3. Top-level comparison_matrices roundtrip through migrate & merged payload
+        raw = json.loads(self.store.state_path.read_text(encoding="utf-8"))
+        raw["comparison_matrices"] = [
+            {
+                "title": "Master Matrix",
+                "columns": ["Suite", "Base", "New", "Δ"],
+                "rows": [{"cells": ["Total", "70%", "77%", "+7.0 pp"], "highlight": True}],
+            }
+        ]
+        self.store.state_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        merged = self.store.get_merged_payload()
+        self.assertEqual(len(merged["state"]["comparison_matrices"]), 1)
+        self.assertEqual(merged["state"]["comparison_matrices"][0]["title"], "Master Matrix")
+
+        br = merged["state"]["branches"][0]
+        self.assertEqual(br["view_kind"], "comparison_table")
+        self.assertEqual(br["comparison_table"]["title"], "Control vs Treatment")
+        self.assertEqual(len(br["extra_tables"]), 1)
+        self.assertEqual(br["protocol"]["Optimizer"], "Muon")
+
+        nd = merged["nodes"][0]
+        self.assertEqual(nd["cohort"], "27B · 81x3")
+        self.assertEqual(nd["control_id"], "N_CTRL")
+        self.assertEqual(nd["stats"]["avg@3"], "76.1% ± 5.1")
+        self.assertEqual(len(nd["breakdowns"]), 1)
+        self.assertEqual(nd["hyperparams"]["kl"], "0.002")
+        self.assertEqual(nd["failure_modes"][0]["label"], "Length cap")
+        self.assertEqual(nd["artifacts"][0]["path"], "checkpoints/iter_9/adapter")
+
 
 if __name__ == "__main__":
     unittest.main()

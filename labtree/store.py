@@ -60,6 +60,13 @@ ALLOWED_NODE_FIELDS = frozenset({
     "needs_causality",
     "session_id",
     "metrics",
+    "cohort",
+    "control_id",
+    "stats",
+    "breakdowns",
+    "hyperparams",
+    "failure_modes",
+    "artifacts",
 })
 
 ALLOWED_BRANCH_FIELDS = frozenset({
@@ -80,6 +87,9 @@ ALLOWED_BRANCH_FIELDS = frozenset({
     "highlight_node_id",
     "highlight_note",
     "matrix",
+    "comparison_table",
+    "extra_tables",
+    "protocol",
     "owner_session_id",
 })
 
@@ -636,6 +646,7 @@ class CockpitStore:
                 "story": copy.deepcopy(state.get("story")),
                 "branches": branches,
                 "beliefs": copy.deepcopy(state.get("beliefs") or []),
+                "comparison_matrices": copy.deepcopy(state.get("comparison_matrices") or []),
                 "ignored_ghosts": list(state.get("ignored_ghosts") or []),
             },
             "nodes": merged_nodes,
@@ -908,11 +919,18 @@ class CockpitStore:
                     except ValueError as exc:
                         raise ValidationError(str(exc)) from exc
                     target["node_ids"] = [nid for nid in raw_nids if nid in node_ids_set]
-                elif key == "matrix":
+                elif key in ("matrix", "comparison_table", "protocol"):
                     if val is None or isinstance(val, dict):
-                        target["matrix"] = val
+                        target[key] = val
                     else:
-                        raise ValidationError("matrix 必须是对象或 null")
+                        raise ValidationError(f"{key} 必须是对象或 null")
+                elif key == "extra_tables":
+                    if val is None:
+                        target[key] = []
+                    elif isinstance(val, list) and all(isinstance(t, dict) for t in val):
+                        target[key] = val
+                    else:
+                        raise ValidationError("extra_tables 必须是对象数组或 null")
                 elif key in ("highlight_node_id", "owner_session_id"):
                     if val is None or (isinstance(val, str) and not val.strip()):
                         target[key] = None
@@ -1463,6 +1481,25 @@ class CockpitStore:
                         target["needs_causality"] = bool(val)
                     elif key == "config_diff":
                         target["config_diff"] = val
+                    elif key in ("cohort", "control_id"):
+                        if val is None or (isinstance(val, str) and not val.strip()):
+                            target[key] = None
+                        elif isinstance(val, str):
+                            target[key] = val.strip()
+                        else:
+                            raise ValidationError(f"{key} 必须是字符串或 null")
+                    elif key in ("stats", "hyperparams"):
+                        if val is None or isinstance(val, dict):
+                            target[key] = val
+                        else:
+                            raise ValidationError(f"{key} 必须是对象或 null")
+                    elif key in ("breakdowns", "failure_modes", "artifacts"):
+                        if val is None:
+                            target[key] = []
+                        elif isinstance(val, list):
+                            target[key] = val
+                        else:
+                            raise ValidationError(f"{key} 必须是数组或 null")
                     elif isinstance(val, str):
                         target[key] = val.strip()
                     elif val is None and key == "graveyard_reason":
