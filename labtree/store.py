@@ -14,9 +14,14 @@ from pathlib import Path
 from typing import Any
 
 from .adapter import ProjectAdapter, load_adapter
+from .memory import recall_memory, reflect_memory
+from .redact import redact_inplace, redact_obj, redact_text, scan_secrets
 from .schema import (
+    BELIEF_EVIDENCE_KINDS,
+    BELIEF_STATUSES,
     BRANCH_PRIORITY_VALUES,
     ID_CLEAN_RE,
+    MEMORY_EVENT_KINDS,
     NODE_STATUSES,
     PRIORITY_VALUES,
     SCHEMA_VERSION,
@@ -25,6 +30,8 @@ from .schema import (
     VIEW_KINDS,
     migrate_v3_to_v4,
     norm_path_key,
+    normalize_belief_record,
+    normalize_belief_status,
     normalize_branch_status,
     normalize_node_status,
     normalize_str_list,
@@ -259,16 +266,23 @@ class CockpitStore:
         action: str,
         target_id: str | None,
         summary: str,
-    ) -> None:
-        entry = {
+        extra: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        clean_summary, _ = redact_text(summary.strip())
+        entry: dict[str, Any] = {
             "ts": stamp,
             "rev": rev,
             "session_id": str(session_id or "").strip(),
             "harness": str(harness or "").strip(),
             "action": action,
             "target_id": str(target_id or "").strip(),
-            "summary": summary.strip(),
+            "summary": clean_summary,
         }
+        if isinstance(extra, dict):
+            cleaned_extra, _ = redact_obj(extra)
+            for k, v in cleaned_extra.items():
+                if k not in entry and v is not None and v != "" and v != []:
+                    entry[k] = v
         line = json.dumps(entry, ensure_ascii=False, separators=(",", ":")) + "\n"
         with self.events_path.open("a+b") as fh:
             fh.seek(0, os.SEEK_END)
@@ -281,6 +295,7 @@ class CockpitStore:
             fh.write(line.encode("utf-8"))
             fh.flush()
             os.fsync(fh.fileno())
+        return entry
 
     def _check_expected_rev_unlocked(self, state: dict[str, Any], expected_rev: Any) -> None:
         if expected_rev is None:
@@ -303,12 +318,14 @@ class CockpitStore:
         action: str,
         target_id: str | None = None,
         summary: str = "",
+        event_extra: dict[str, Any] | None = None,
     ) -> int:
         stamp = now_iso()
         state["schema_version"] = SCHEMA_VERSION
         new_rev = int(state.get("rev") or 0) + 1
         state["rev"] = new_rev
         state["updated_at"] = stamp
+        redact_inplace(state)
         atomic_write_json(self.state_path, state)
         self._append_event_unlocked(
             rev=new_rev,
@@ -318,6 +335,7 @@ class CockpitStore:
             action=action,
             target_id=target_id,
             summary=summary,
+            extra=event_extra,
         )
         return new_rev
 
@@ -617,6 +635,7 @@ class CockpitStore:
                 "stages": stages,
                 "story": copy.deepcopy(state.get("story")),
                 "branches": branches,
+                "beliefs": copy.deepcopy(state.get("beliefs") or []),
                 "ignored_ghosts": list(state.get("ignored_ghosts") or []),
             },
             "nodes": merged_nodes,
@@ -1675,6 +1694,411 @@ class CockpitStore:
         result = self._with_state_lock(True, _mutate)
         return {"ok": True, **result, "data": self.get_merged_payload()}
 
+    def list_beliefs(
+        self,
+        *,
+        status: str | None = None,
+        branch_id: str | None = None,
+    ) -> dict[str, Any]:
+        state = self.read_state()
+        beliefs = list(state.get("beliefs") or [])
+        if status:
+            try:
+                norm_st = normalize_belief_status(status)
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+            beliefs = [b for b in beliefs if b.get("status") == norm_st]
+        if branch_id:
+            bid = str(branch_id).strip()
+            beliefs = [b for b in beliefs if bid in (b.get("branch_ids") or [])]
+        return {
+            "ok": True,
+            "rev": int(state.get("rev") or 1),
+            "beliefs": beliefs,
+        }
+
+    def upsert_belief(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Create or evolve an evidence-backed Research Belief with automatic proof_count tracking."""
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+
+            beliefs = state.setdefault("beliefs", [])
+            by_id = {str(b.get("id")): b for b in beliefs if isinstance(b, dict) and b.get("id")}
+            stamp = now_iso()
+
+            raw_id = str(body.get("id") or "").strip()
+            existing = by_id.get(raw_id) if raw_id else None
+            created = existing is None
+
+            if created:
+                claim = body.get("claim")
+                if not isinstance(claim, str) or not claim.strip():
+                    raise ValidationError("新建信念时 claim 必填且不能为空")
+                if raw_id:
+                    bel_id = ID_CLEAN_RE.sub("_", raw_id).strip("._-")[:64]
+                    if not bel_id:
+                        raise ValidationError("非法的信念 id")
+                else:
+                    bel_id = f"bel_{uuid.uuid4().hex[:8]}"
+                    while bel_id in by_id:
+                        bel_id = f"bel_{uuid.uuid4().hex[:8]}"
+
+                try:
+                    status = normalize_belief_status(body.get("status"), default="hypothesis")
+                    b_ids = normalize_str_list(body.get("branch_ids"), "branch_ids") if body.get("branch_ids") is not None else []
+                    s_nodes = normalize_str_list(body.get("supporting_nodes"), "supporting_nodes") if body.get("supporting_nodes") is not None else []
+                    c_nodes = normalize_str_list(body.get("contradicting_nodes"), "contradicting_nodes") if body.get("contradicting_nodes") is not None else []
+                    b_tags = normalize_str_list(body.get("tags"), "tags") if body.get("tags") is not None else []
+                except ValueError as exc:
+                    raise ValidationError(str(exc)) from exc
+
+                target = normalize_belief_record(
+                    {
+                        "id": bel_id,
+                        "claim": claim.strip(),
+                        "status": status,
+                        "confidence": body.get("confidence"),
+                        "branch_ids": b_ids,
+                        "supporting_nodes": s_nodes,
+                        "contradicting_nodes": c_nodes,
+                        "tags": b_tags,
+                        "superseded_by": body.get("superseded_by"),
+                        "evidence_log": [],
+                        "created_at": stamp,
+                        "updated_at": stamp,
+                    },
+                    stamp,
+                )
+                if "status" not in body or body.get("status") is None:
+                    if target["contradicting_nodes"] and target["supporting_nodes"]:
+                        target["status"] = "weakened"
+                    elif target["supporting_nodes"]:
+                        target["status"] = "supported"
+                        target["confidence"] = max(target["confidence"], 0.75)
+                beliefs.append(target)
+            else:
+                target = existing
+                assert target is not None
+                if "claim" in body and body.get("claim") is not None:
+                    if not isinstance(body["claim"], str) or not body["claim"].strip():
+                        raise ValidationError("claim 不能为空")
+                    target["claim"] = body["claim"].strip()
+                if "status" in body and body.get("status") is not None:
+                    try:
+                        target["status"] = normalize_belief_status(body["status"])
+                    except ValueError as exc:
+                        raise ValidationError(str(exc)) from exc
+                if "confidence" in body and body.get("confidence") is not None:
+                    raw_c = body["confidence"]
+                    if isinstance(raw_c, bool) or not isinstance(raw_c, (int, float)):
+                        raise ValidationError("confidence 必须是 0..1 之间的数字")
+                    target["confidence"] = round(max(0.0, min(1.0, float(raw_c))), 3)
+                for list_key in ("branch_ids", "supporting_nodes", "contradicting_nodes", "tags"):
+                    if list_key in body and body.get(list_key) is not None:
+                        try:
+                            vals = normalize_str_list(body[list_key], list_key)
+                        except ValueError as exc:
+                            raise ValidationError(str(exc)) from exc
+                        if body.get("replace_lists", False):
+                            target[list_key] = list(dict.fromkeys(vals))
+                        else:
+                            merged_l = list(target.get(list_key) or [])
+                            for v in vals:
+                                if v not in merged_l:
+                                    merged_l.append(v)
+                            target[list_key] = merged_l
+                if "superseded_by" in body:
+                    sup = body.get("superseded_by")
+                    target["superseded_by"] = str(sup).strip() if isinstance(sup, str) and sup.strip() else None
+                    if target["superseded_by"] and "status" not in body:
+                        target["status"] = "superseded"
+
+            ev_obj = body.get("evidence")
+            if isinstance(ev_obj, dict) or body.get("evidence_kind"):
+                ev_kind_raw = (ev_obj or {}).get("kind") if isinstance(ev_obj, dict) else body.get("evidence_kind")
+                ev_kind = str(ev_kind_raw or "note").strip().lower()
+                if ev_kind not in BELIEF_EVIDENCE_KINDS:
+                    raise ValidationError(f"非法证据类型：{ev_kind}，允许值：{sorted(BELIEF_EVIDENCE_KINDS)}")
+                ev_node = str(
+                    ((ev_obj or {}).get("node_id") if isinstance(ev_obj, dict) else body.get("evidence_node")) or ""
+                ).strip()
+                ev_note = str(
+                    ((ev_obj or {}).get("note") if isinstance(ev_obj, dict) else body.get("evidence_note")) or ""
+                ).strip()
+                ev_entry: dict[str, Any] = {
+                    "ts": stamp,
+                    "kind": ev_kind,
+                    "note": ev_note,
+                }
+                if ev_node:
+                    ev_entry["node_id"] = ev_node
+                if session_id:
+                    ev_entry["session_id"] = session_id
+                target.setdefault("evidence_log", []).append(ev_entry)
+
+                if ev_kind == "support":
+                    if ev_node and ev_node not in target["supporting_nodes"]:
+                        target["supporting_nodes"].append(ev_node)
+                    target["proof_count"] = max(int(target.get("proof_count") or 0) + 1, len(target["supporting_nodes"]))
+                    if "status" not in body or body.get("status") is None:
+                        if target["status"] in ("hypothesis", "weakened"):
+                            target["status"] = "supported"
+                    if "confidence" not in body or body.get("confidence") is None:
+                        target["confidence"] = round(min(0.99, float(target.get("confidence") or 0.5) + 0.12), 3)
+                elif ev_kind == "contradict":
+                    if ev_node and ev_node not in target["contradicting_nodes"]:
+                        target["contradicting_nodes"].append(ev_node)
+                    if "status" not in body or body.get("status") is None:
+                        if target["status"] in ("hypothesis", "supported"):
+                            target["status"] = "weakened"
+                    if "confidence" not in body or body.get("confidence") is None:
+                        target["confidence"] = round(max(0.05, float(target.get("confidence") or 0.5) - 0.2), 3)
+
+            support_ev_n = sum(
+                1 for e in (target.get("evidence_log") or []) if isinstance(e, dict) and e.get("kind") == "support"
+            )
+            target["proof_count"] = max(int(target.get("proof_count") or 0), len(target["supporting_nodes"]), support_ev_n)
+            target["updated_at"] = stamp
+
+            action_name = "belief.create" if created else "belief.update"
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action=action_name,
+                target_id=target["id"],
+                summary=f"[{target['status']}] {target['claim'][:100]}",
+                event_extra={"kind": "observation", "branch_id": (target["branch_ids"][0] if target["branch_ids"] else "")},
+            )
+            return {"rev": new_rev, "created": created, "belief": target}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def delete_belief(self, body: dict[str, Any]) -> dict[str, Any]:
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            bel_id = str(body.get("id") or "").strip()
+            if not bel_id:
+                raise ValidationError("缺少信念 id")
+            beliefs = state.setdefault("beliefs", [])
+            before = len(beliefs)
+            state["beliefs"] = [b for b in beliefs if not (isinstance(b, dict) and str(b.get("id")) == bel_id)]
+            if len(state["beliefs"]) == before:
+                raise NotFoundError(f"未找到信念：{bel_id}")
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="belief.delete",
+                target_id=bel_id,
+                summary=f"删除信念：{bel_id}",
+            )
+            return {"rev": new_rev, "deleted_id": bel_id}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def retain_memory(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Record a low-friction Research Memory experience/action/observation with secret redaction."""
+        summary_raw = body.get("summary")
+        if not isinstance(summary_raw, str) or not summary_raw.strip():
+            raise ValidationError("summary 必填且不能为空")
+
+        kind = str(body.get("kind") or "action").strip().lower()
+        if kind not in MEMORY_EVENT_KINDS:
+            raise ValidationError(f"非法记忆类型 kind：{kind}，允许值：{sorted(MEMORY_EVENT_KINDS)}")
+
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+        branch_id = str(body.get("branch_id") or "").strip() or None
+        node_id = str(body.get("node_id") or "").strip() or None
+        belief_id = str(body.get("belief_id") or "").strip() or None
+        append_finding = bool(body.get("append_finding", False))
+        update_pivot = bool(body.get("update_north_star", False))
+        as_belief = bool(body.get("as_belief", False))
+        evidence_kind = str(body.get("evidence_kind") or "").strip().lower() or None
+
+        try:
+            tags = normalize_str_list(body.get("tags"), "tags")
+        except ValueError as exc:
+            raise ValidationError(str(exc)) from exc
+
+        if evidence_kind and evidence_kind not in BELIEF_EVIDENCE_KINDS:
+            raise ValidationError(f"非法 evidence_kind：{evidence_kind}，允许值：{sorted(BELIEF_EVIDENCE_KINDS)}")
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+
+            clean_summary, redactions = redact_text(summary_raw.strip())
+            stamp = now_iso()
+            mutated_state = False
+            touched_branch: dict[str, Any] | None = None
+            touched_belief: dict[str, Any] | None = None
+
+            if branch_id:
+                target_branch = next(
+                    (b for b in (state.get("branches") or []) if isinstance(b, dict) and str(b.get("id")) == branch_id),
+                    None,
+                )
+                if target_branch is None:
+                    raise NotFoundError(f"未找到分支：{branch_id}")
+                if append_finding:
+                    findings = target_branch.get("findings")
+                    if not isinstance(findings, list):
+                        findings = []
+                    findings.append(clean_summary)
+                    target_branch["findings"] = findings
+                    target_branch["key_details"] = list(findings)
+                    target_branch["updated_at"] = stamp
+                    touched_branch = target_branch
+                    mutated_state = True
+
+            if update_pivot or (kind == "pivot" and body.get("update_north_star", True)):
+                ns = state.setdefault("north_star", {})
+                ns["latest_pivot"] = clean_summary
+                mutated_state = True
+
+            if belief_id or as_belief:
+                beliefs = state.setdefault("beliefs", [])
+                by_id = {str(b.get("id")): b for b in beliefs if isinstance(b, dict) and b.get("id")}
+                if belief_id and belief_id in by_id:
+                    bel = by_id[belief_id]
+                    ev_k = evidence_kind or "note"
+                    ev_entry: dict[str, Any] = {"ts": stamp, "kind": ev_k, "note": clean_summary}
+                    if node_id:
+                        ev_entry["node_id"] = node_id
+                    if session_id:
+                        ev_entry["session_id"] = session_id
+                    bel.setdefault("evidence_log", []).append(ev_entry)
+                    if ev_k == "support":
+                        if node_id and node_id not in bel["supporting_nodes"]:
+                            bel["supporting_nodes"].append(node_id)
+                        bel["proof_count"] = max(int(bel.get("proof_count") or 0) + 1, len(bel["supporting_nodes"]))
+                        if bel["status"] in ("hypothesis", "weakened"):
+                            bel["status"] = "supported"
+                    elif ev_k == "contradict":
+                        if node_id and node_id not in bel["contradicting_nodes"]:
+                            bel["contradicting_nodes"].append(node_id)
+                        if bel["status"] in ("hypothesis", "supported"):
+                            bel["status"] = "weakened"
+                    if branch_id and branch_id not in bel["branch_ids"]:
+                        bel["branch_ids"].append(branch_id)
+                    bel["updated_at"] = stamp
+                    touched_belief = bel
+                    mutated_state = True
+                else:
+                    new_bid = (
+                        ID_CLEAN_RE.sub("_", belief_id).strip("._-")[:64]
+                        if belief_id
+                        else f"bel_{uuid.uuid4().hex[:8]}"
+                    )
+                    while new_bid in by_id:
+                        new_bid = f"bel_{uuid.uuid4().hex[:8]}"
+                    ev_k = evidence_kind or ("support" if node_id else "note")
+                    bel = normalize_belief_record(
+                        {
+                            "id": new_bid,
+                            "claim": clean_summary,
+                            "status": "supported" if ev_k == "support" and node_id else "hypothesis",
+                            "branch_ids": [branch_id] if branch_id else [],
+                            "supporting_nodes": [node_id] if (node_id and ev_k == "support") else [],
+                            "contradicting_nodes": [node_id] if (node_id and ev_k == "contradict") else [],
+                            "tags": tags,
+                            "evidence_log": [
+                                {
+                                    "ts": stamp,
+                                    "kind": ev_k,
+                                    "note": clean_summary,
+                                    **({"node_id": node_id} if node_id else {}),
+                                    **({"session_id": session_id} if session_id else {}),
+                                }
+                            ],
+                            "created_at": stamp,
+                            "updated_at": stamp,
+                        },
+                        stamp,
+                    )
+                    beliefs.append(bel)
+                    touched_belief = bel
+                    mutated_state = True
+
+            extra = {
+                "kind": kind,
+                "branch_id": branch_id or "",
+                "node_id": node_id or "",
+                "tags": tags,
+            }
+            if mutated_state:
+                new_rev = self._commit_unlocked(
+                    state,
+                    session_id=session_id,
+                    harness=harness,
+                    action=f"memory.{kind}",
+                    target_id=branch_id or node_id or (touched_belief["id"] if touched_belief else "memory"),
+                    summary=clean_summary,
+                    event_extra=extra,
+                )
+                event_entry = self._read_events_unlocked(limit=1)[-1]
+            else:
+                new_rev = int(state.get("rev") or 1)
+                event_entry = self._append_event_unlocked(
+                    rev=new_rev,
+                    stamp=stamp,
+                    session_id=session_id,
+                    harness=harness,
+                    action=f"memory.{kind}",
+                    target_id=branch_id or node_id or "memory",
+                    summary=clean_summary,
+                    extra=extra,
+                )
+
+            return {
+                "rev": new_rev,
+                "mutated_state": mutated_state,
+                "redactions": redactions,
+                "event": event_entry,
+                "branch": touched_branch,
+                "belief": touched_belief,
+            }
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result}
+
+    def recall(
+        self,
+        query: str = "",
+        *,
+        branch_id: str | None = None,
+        include_graveyard: bool = True,
+        max_chars: int = 2400,
+        top_k: int = 8,
+    ) -> dict[str, Any]:
+        """Run multi-signal BM25 + DAG graph + Graveyard warning recall over Research Memory."""
+        payload = self.get_merged_payload(event_limit=120)
+        return recall_memory(
+            payload,
+            query=query,
+            branch_id=branch_id,
+            include_graveyard=include_graveyard,
+            max_chars=max_chars,
+            top_k=top_k,
+        )
+
+    def reflect(self, *, max_chars: int = 3200) -> dict[str, Any]:
+        """Generate a zero-LLM structured reflection packet of contradictions, risks, and stale frontiers."""
+        payload = self.get_merged_payload(event_limit=80)
+        return reflect_memory(payload, max_chars=max_chars)
+
     def brief(self, max_chars: int = 1600) -> str:
         """Render a compact <=500-token structured summary for agent & human alignment."""
         payload = self.get_merged_payload(event_limit=5)
@@ -1682,6 +2106,7 @@ class CockpitStore:
         ns = st.get("north_star") or {}
         live = payload.get("live") or {}
         branches = st.get("branches") or []
+        beliefs = st.get("beliefs") or []
         queues = payload.get("queues") or []
         sessions = payload.get("sessions") or []
         discovered = payload.get("discovered_nodes") or []
@@ -1700,6 +2125,13 @@ class CockpitStore:
             lines.append(
                 f"- {b.get('id')} [{b.get('status')}/{b.get('priority')}] {b.get('title')}{owner}"
             )
+
+        if beliefs:
+            lines.append("Beliefs:")
+            for bel in beliefs[:4]:
+                lines.append(
+                    f"- {bel.get('id')} [{bel.get('status')}|proof={bel.get('proof_count', 0)}] {str(bel.get('claim') or '')[:110]}"
+                )
 
         if queues:
             lines.append("Queues:")
@@ -1770,6 +2202,7 @@ class CockpitStore:
 
         snapshot = self.get_merged_payload(static_mode=True)
         snapshot["exported_at"] = now_iso()
+        snapshot, _ = redact_obj(snapshot)
         safe_json = (
             json.dumps(snapshot, ensure_ascii=False)
             .replace("<", "\\u003c")
@@ -1901,6 +2334,41 @@ class CockpitStore:
         else:
             active_n = sum(1 for s in sessions if s.get("status") == "active")
             _add("sessions", "ok", f"{active_n} active, 0 stale")
+
+        # Beliefs & graveyard contamination check
+        beliefs = state.get("beliefs") or []
+        belief_ids = [str(b.get("id")) for b in beliefs if isinstance(b, dict) and b.get("id")]
+        grave_ids = {
+            str(n.get("id"))
+            for n in nodes
+            if isinstance(n, dict) and n.get("id") and (n.get("is_graveyard") or n.get("status") == "invalidated")
+        }
+        contaminated = [
+            str(b.get("id"))
+            for b in beliefs
+            if isinstance(b, dict)
+            and b.get("status") not in ("refuted", "superseded")
+            and any(str(nid) in grave_ids for nid in (b.get("supporting_nodes") or []))
+        ]
+        if len(belief_ids) != len(set(belief_ids)):
+            _add("belief_integrity", "error", "Duplicate belief IDs detected")
+        elif contaminated:
+            _add("belief_integrity", "warn", f"Active belief(s) cite graveyard nodes: {', '.join(contaminated[:4])}")
+        else:
+            _add("belief_integrity", "ok", f"{len(belief_ids)} belief(s), 0 graveyard leaks")
+
+        # Memory Defense secret hygiene scan
+        secret_hits = scan_secrets(state, prefix="state")
+        if project_file.is_file():
+            try:
+                secret_hits.extend(scan_secrets(json.loads(project_file.read_text(encoding="utf-8")), prefix="project"))
+            except (OSError, json.JSONDecodeError):
+                pass
+        if secret_hits:
+            sample = ", ".join(f"{h['path']}({h['rule']})" for h in secret_hits[:4])
+            _add("secret_hygiene", "warn", f"Potential unredacted secret(s) detected: {sample}")
+        else:
+            _add("secret_hygiene", "ok", "0 unredacted secrets detected")
 
         # Zero .md inside .experiments/
         md_files = sorted(str(p.relative_to(self.base_dir)) for p in self.base_dir.rglob("*.md")) if self.base_dir.is_dir() else []

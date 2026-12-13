@@ -13,9 +13,13 @@ from typing import Any
 
 from . import __version__
 from .adapter import BUILTIN_ADAPTERS, load_adapter
+from .mcp_server import run_mcp_stdio
 from .schema import (
+    BELIEF_EVIDENCE_KINDS,
+    BELIEF_STATUSES,
     BRANCH_PRIORITY_VALUES,
     BRANCH_STATUSES,
+    MEMORY_EVENT_KINDS,
     NODE_STATUSES,
     PRIORITY_VALUES,
     SESSION_HARNESSES,
@@ -334,6 +338,64 @@ def build_parser() -> argparse.ArgumentParser:
     p_brief = sub.add_parser("brief", parents=[sub_common], help="Print <=500-token alignment brief for agents/humans")
     p_brief.add_argument("--max-chars", type=int, default=1600, help="Max character budget")
 
+    # retain (Research Memory low-friction write path)
+    p_retain = sub.add_parser("retain", parents=[sub_common], help="Retain a research action, observation, decision, caveat, or pivot")
+    p_retain.add_argument("summary", help="Concise description of the action, observation, or pivot")
+    p_retain.add_argument("--kind", default="action", choices=sorted(MEMORY_EVENT_KINDS), help="Memory event kind (default: action)")
+    p_retain.add_argument("--branch-id", default=None, help="Associated branch ID")
+    p_retain.add_argument("--node-id", default=None, help="Associated run/node ID")
+    p_retain.add_argument("--belief-id", default=None, help="Attach to / create belief with this ID")
+    p_retain.add_argument("--as-belief", action="store_true", help="Also promote/record this memory as a structured belief")
+    p_retain.add_argument("--evidence", dest="evidence_kind", default=None, choices=sorted(BELIEF_EVIDENCE_KINDS), help="Evidence relation when attaching to a belief")
+    p_retain.add_argument("--append-finding", action="store_true", help="Also append summary to branch findings")
+    p_retain.add_argument("--update-north-star", action="store_true", help="Also update north_star.latest_pivot")
+    p_retain.add_argument("--tag", dest="tags", action="append", default=None, help="Tag (repeatable)")
+    p_retain.add_argument("--session-id", default=None, help="Operator session ID")
+    p_retain.add_argument("--harness", default="cli", choices=sorted(SESSION_HARNESSES), help="Agent/human harness")
+    p_retain.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
+    # recall (Multi-signal BM25 + DAG graph + Graveyard warnings)
+    p_recall = sub.add_parser("recall", parents=[sub_common], help="Recall relevant beliefs, branches, runs & graveyard warnings")
+    p_recall.add_argument("query", nargs="?", default="", help="Search query (EN or Chinese)")
+    p_recall.add_argument("--branch-id", default=None, help="Anchor graph expansion on a specific branch ID")
+    p_recall.add_argument("--no-graveyard", action="store_true", help="Omit graveyard safety warnings")
+    p_recall.add_argument("--top-k", type=int, default=8, help="Max ranked hits to inspect (1..25)")
+    p_recall.add_argument("--max-chars", type=int, default=2400, help="Max rendered character budget")
+
+    # reflect (Zero-LLM structured reflection packet)
+    p_reflect = sub.add_parser("reflect", parents=[sub_common], help="Surface contradictions, graveyard leaks, caveats & stale frontiers")
+    p_reflect.add_argument("--max-chars", type=int, default=3200, help="Max rendered character budget")
+
+    # belief ...
+    p_bel = sub.add_parser("belief", parents=[sub_common], help="Evidence-backed Research Beliefs CRUD")
+    bel_sub = p_bel.add_subparsers(dest="belief_cmd", required=True)
+
+    p_bel_list = bel_sub.add_parser("list", parents=[sub_common], help="List research beliefs")
+    p_bel_list.add_argument("--status", default=None, choices=sorted(BELIEF_STATUSES), help="Filter by belief status")
+    p_bel_list.add_argument("--branch-id", default=None, help="Filter by linked branch ID")
+
+    p_bel_up = bel_sub.add_parser("upsert", parents=[sub_common], help="Create or update an evidence-backed belief")
+    p_bel_up.add_argument("--id", default=None, help="Existing belief ID to update, or custom ID for new belief")
+    p_bel_up.add_argument("--claim", default=None, help="Belief statement (required when creating)")
+    p_bel_up.add_argument("--status", default=None, choices=sorted(BELIEF_STATUSES), help="Explicit belief status")
+    p_bel_up.add_argument("--confidence", type=float, default=None, help="Confidence score in [0.0, 1.0]")
+    p_bel_up.add_argument("--branch-id", dest="branch_ids", action="append", default=None, help="Linked branch ID (repeatable)")
+    p_bel_up.add_argument("--supporting-node", dest="supporting_nodes", action="append", default=None, help="Supporting node ID (repeatable)")
+    p_bel_up.add_argument("--contradicting-node", dest="contradicting_nodes", action="append", default=None, help="Contradicting node ID (repeatable)")
+    p_bel_up.add_argument("--evidence-kind", default=None, choices=sorted(BELIEF_EVIDENCE_KINDS), help="Log new evidence (support|contradict|note)")
+    p_bel_up.add_argument("--evidence-node", default=None, help="Node ID for logged evidence")
+    p_bel_up.add_argument("--evidence-note", default=None, help="Explanation for logged evidence")
+    p_bel_up.add_argument("--superseded-by", default=None, help="Replacement belief ID when superseding")
+    p_bel_up.add_argument("--tag", dest="tags", action="append", default=None, help="Tag (repeatable)")
+    p_bel_up.add_argument("--session-id", default=None, help="Operator session ID")
+    p_bel_up.add_argument("--harness", default="cli", choices=sorted(SESSION_HARNESSES), help="Agent/human harness")
+    p_bel_up.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
+    p_bel_del = bel_sub.add_parser("delete", parents=[sub_common], help="Delete a belief")
+    p_bel_del.add_argument("--id", required=True, help="Belief ID")
+    p_bel_del.add_argument("--session-id", default=None, help="Operator session ID")
+    p_bel_del.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
     # pull (alias: refresh)
     sub.add_parser("pull", aliases=["refresh"], parents=[sub_common], help="Run read-only adapter sync (locked)")
 
@@ -343,6 +405,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # doctor
     sub.add_parser("doctor", parents=[sub_common], help="Validate project.json, state.json DAG integrity, adapter & hygiene")
+
+    # mcp (zero-dependency stdio MCP server)
+    sub.add_parser("mcp", parents=[sub_common], help="Start zero-dependency stdio MCP server for Codex / Antigravity / Claude Code / Cursor")
 
     # session ...
     p_sess = sub.add_parser("session", parents=[sub_common], help="Multi-session claim / handoff / release / list")
@@ -495,6 +560,109 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
         else:
             print(store.brief(max_chars=args.max_chars))
         return 0
+
+    if args.command == "retain":
+        body = {
+            "summary": args.summary,
+            "kind": args.kind,
+            "branch_id": args.branch_id,
+            "node_id": args.node_id,
+            "belief_id": args.belief_id,
+            "as_belief": args.as_belief,
+            "evidence_kind": args.evidence_kind,
+            "append_finding": args.append_finding,
+            "update_north_star": args.update_north_star,
+            "tags": args.tags or [],
+            "session_id": args.session_id,
+            "harness": args.harness,
+            "expected_rev": args.expected_rev,
+        }
+        res = store.retain_memory(body)
+        if as_json:
+            _print_json(res)
+        else:
+            red = f" (redacted={res['redactions']})" if res.get("redactions") else ""
+            bel_note = f" | belief={res['belief']['id']}[{res['belief']['status']}]" if res.get("belief") else ""
+            print(f"[ok] Retained {args.kind} (rev={res['rev']}){bel_note}{red}: {res['event']['summary']}")
+        return 0
+
+    if args.command == "recall":
+        res = store.recall(
+            args.query,
+            branch_id=args.branch_id,
+            include_graveyard=not args.no_graveyard,
+            max_chars=args.max_chars,
+            top_k=args.top_k,
+        )
+        if as_json:
+            _print_json(res)
+        else:
+            print(res["rendered"])
+        return 0
+
+    if args.command == "reflect":
+        res = store.reflect(max_chars=args.max_chars)
+        if as_json:
+            _print_json(res)
+        else:
+            print(res["rendered"])
+        return 0
+
+    if args.command == "belief":
+        if args.belief_cmd == "list":
+            res = store.list_beliefs(status=args.status, branch_id=args.branch_id)
+            if as_json:
+                _print_json(res)
+            else:
+                print(f"rev={res['rev']} | beliefs={len(res['beliefs'])}")
+                for b in res["beliefs"]:
+                    sup_n = len(b.get("supporting_nodes") or [])
+                    con_n = len(b.get("contradicting_nodes") or [])
+                    print(
+                        f"- {b.get('id')} [{b.get('status')} | proof={b.get('proof_count', 0)} +{sup_n}/-{con_n} | conf={b.get('confidence')}] {b.get('claim')}"
+                    )
+            return 0
+
+        if args.belief_cmd == "upsert":
+            body = {
+                "id": args.id,
+                "claim": args.claim,
+                "status": args.status,
+                "confidence": args.confidence,
+                "branch_ids": args.branch_ids,
+                "supporting_nodes": args.supporting_nodes,
+                "contradicting_nodes": args.contradicting_nodes,
+                "evidence_kind": args.evidence_kind,
+                "evidence_node": args.evidence_node,
+                "evidence_note": args.evidence_note,
+                "superseded_by": args.superseded_by,
+                "tags": args.tags,
+                "session_id": args.session_id,
+                "harness": args.harness,
+                "expected_rev": args.expected_rev,
+            }
+            # Strip None optional fields so updates don't overwrite unless passed
+            clean_body = {k: v for k, v in body.items() if v is not None}
+            res = store.upsert_belief(clean_body)
+            if as_json:
+                _print_json(res)
+            else:
+                verb = "Created" if res.get("created") else "Updated"
+                b = res["belief"]
+                print(f"[ok] {verb} belief {b['id']} [{b['status']} | proof={b.get('proof_count', 0)}] (rev={res['rev']})")
+            return 0
+
+        if args.belief_cmd == "delete":
+            res = store.delete_belief({
+                "id": args.id,
+                "session_id": args.session_id,
+                "expected_rev": args.expected_rev,
+            })
+            if as_json:
+                _print_json(res)
+            else:
+                print(f"[ok] Deleted belief {res['deleted_id']} (rev={res['rev']})")
+            return 0
 
     if args.command in ("pull", "refresh"):
         res = store.refresh_remote()
@@ -778,6 +946,9 @@ def main(argv: list[str] | None = None) -> int:
                 port_fallback=not args.no_port_fallback,
                 open_browser=not args.no_browser,
             )
+
+        if args.command == "mcp":
+            return run_mcp_stdio(data_dir)
 
         store = CockpitStore(data_dir)
         return _handle_store_command(args, store)

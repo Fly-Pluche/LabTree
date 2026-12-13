@@ -20,11 +20,14 @@ NODE_STATUSES = frozenset({
     "failed",
     "invalidated",
 })
-SESSION_HARNESSES = frozenset({"codex", "antigravity", "human", "cli"})
+SESSION_HARNESSES = frozenset({"codex", "antigravity", "claude_code", "cursor", "human", "cli", "mcp"})
 SESSION_STATUSES = frozenset({"active", "idle", "handed_off", "closed"})
 PRIORITY_VALUES = frozenset({"P0", "P1", "baseline", "normal", "low"})
 BRANCH_PRIORITY_VALUES = frozenset({"P0", "P1", "normal", "low"})
 VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_table", "summary"})
+BELIEF_STATUSES = frozenset({"hypothesis", "supported", "weakened", "refuted", "superseded"})
+BELIEF_EVIDENCE_KINDS = frozenset({"support", "contradict", "note"})
+MEMORY_EVENT_KINDS = frozenset({"action", "observation", "decision", "caveat", "pivot"})
 
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -94,6 +97,96 @@ def normalize_node_status(status: Any, *, default: str = "planned") -> str:
     if s not in NODE_STATUSES:
         raise ValueError(f"非法节点状态：{status!r}")
     return s
+
+
+def normalize_belief_status(status: Any, *, default: str = "hypothesis") -> str:
+    if status is None:
+        return default
+    if not isinstance(status, str):
+        raise ValueError(f"非法信念状态：{status!r}")
+    s = status.strip().lower()
+    if not s:
+        return default
+    if s not in BELIEF_STATUSES:
+        raise ValueError(f"非法信念状态：{status!r}，允许值：{sorted(BELIEF_STATUSES)}")
+    return s
+
+
+def normalize_belief_record(belief: dict[str, Any], default_stamp: str) -> dict[str, Any]:
+    """Normalize a Research Belief record while preserving unknown forward-compatible fields."""
+    out = copy.deepcopy(belief)
+    out["id"] = str(out.get("id") or "").strip()
+    out["claim"] = str(out.get("claim") or "").strip()
+    try:
+        out["status"] = normalize_belief_status(out.get("status"), default="hypothesis")
+    except ValueError:
+        out["status"] = "hypothesis"
+
+    raw_conf = out.get("confidence")
+    if isinstance(raw_conf, (int, float)) and not isinstance(raw_conf, bool):
+        out["confidence"] = round(max(0.0, min(1.0, float(raw_conf))), 3)
+    else:
+        default_conf = {
+            "hypothesis": 0.5,
+            "supported": 0.8,
+            "weakened": 0.4,
+            "refuted": 0.1,
+            "superseded": 0.2,
+        }.get(out["status"], 0.5)
+        out["confidence"] = default_conf
+
+    def _clean_ids(val: Any) -> list[str]:
+        if not isinstance(val, list):
+            return []
+        seen: set[str] = set()
+        res: list[str] = []
+        for item in val:
+            if isinstance(item, str):
+                s = item.strip()
+                if s and s not in seen:
+                    seen.add(s)
+                    res.append(s)
+        return res
+
+    out["branch_ids"] = _clean_ids(out.get("branch_ids"))
+    out["supporting_nodes"] = _clean_ids(out.get("supporting_nodes"))
+    out["contradicting_nodes"] = _clean_ids(out.get("contradicting_nodes"))
+    out["tags"] = _clean_ids(out.get("tags"))
+
+    raw_ev = out.get("evidence_log")
+    ev_clean: list[dict[str, Any]] = []
+    if isinstance(raw_ev, list):
+        for item in raw_ev:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "note").strip().lower()
+            if kind not in BELIEF_EVIDENCE_KINDS:
+                kind = "note"
+            entry: dict[str, Any] = {
+                "ts": str(item.get("ts") or default_stamp),
+                "kind": kind,
+                "note": str(item.get("note") or "").strip(),
+            }
+            if isinstance(item.get("node_id"), str) and item["node_id"].strip():
+                entry["node_id"] = item["node_id"].strip()
+            if isinstance(item.get("session_id"), str) and item["session_id"].strip():
+                entry["session_id"] = item["session_id"].strip()
+            ev_clean.append(entry)
+    out["evidence_log"] = ev_clean
+
+    raw_proof = out.get("proof_count")
+    support_ev_n = sum(1 for e in ev_clean if e.get("kind") == "support")
+    min_proof = max(len(out["supporting_nodes"]), support_ev_n)
+    if isinstance(raw_proof, int) and not isinstance(raw_proof, bool) and raw_proof >= 0:
+        out["proof_count"] = max(raw_proof, min_proof)
+    else:
+        out["proof_count"] = min_proof
+
+    sup = out.get("superseded_by")
+    out["superseded_by"] = str(sup).strip() if isinstance(sup, str) and sup.strip() else None
+    out["created_at"] = str(out.get("created_at") or default_stamp)
+    out["updated_at"] = str(out.get("updated_at") or default_stamp)
+    return out
 
 
 def would_create_cycle(
@@ -293,6 +386,16 @@ def migrate_v3_to_v4(
 
     raw_sessions = state.get("sessions")
     state["sessions"] = raw_sessions if isinstance(raw_sessions, list) else []
+
+    raw_beliefs = state.get("beliefs")
+    if isinstance(raw_beliefs, list):
+        state["beliefs"] = [
+            normalize_belief_record(b, stamp)
+            for b in raw_beliefs
+            if isinstance(b, dict) and str(b.get("claim") or "").strip()
+        ]
+    else:
+        state["beliefs"] = []
 
     raw_ignored = state.get("ignored_ghosts")
     state["ignored_ghosts"] = [

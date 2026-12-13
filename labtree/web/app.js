@@ -284,6 +284,27 @@
       ? ui.payload.state.branches : [];
   }
 
+  function getBeliefs() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.beliefs))
+      ? ui.payload.state.beliefs : [];
+  }
+
+  function getBranchBeliefs(branchId) {
+    return getBeliefs().filter((bel) => Array.isArray(bel.branch_ids) && bel.branch_ids.includes(branchId));
+  }
+
+  function beliefStatusBadge(status) {
+    const map = {
+      supported:  { zh: "✓ 已支持", en: "✓ Supported",  cls: "pill-done" },
+      weakened:   { zh: "⚠ 证据动摇", en: "⚠ Weakened", cls: "pill-queued" },
+      refuted:    { zh: "✗ 已证伪", en: "✗ Refuted",    cls: "pill-failed" },
+      superseded: { zh: "↪ 已替代", en: "↪ Superseded", cls: "pill-paused" },
+      hypothesis: { zh: "🔬 待验证", en: "🔬 Hypothesis", cls: "pill-planned" },
+    };
+    const info = map[status] || map.hypothesis;
+    return { label: L(info.zh, info.en), cls: info.cls };
+  }
+
   function getSessions() {
     return (ui.payload && Array.isArray(ui.payload.sessions)) ? ui.payload.sessions : [];
   }
@@ -747,6 +768,9 @@
       const n = nodeMap.get(nid);
       if (n) parts.push(n.id, plainName(n), n.title, n.hypothesis);
     }
+    for (const bel of getBranchBeliefs(b.id)) {
+      parts.push(bel.id, bel.claim, bel.status, ...(Array.isArray(bel.tags) ? bel.tags : []));
+    }
     return parts.some((p) => p && String(p).toLowerCase().includes(low));
   }
 
@@ -880,6 +904,14 @@
       for (const q of activeQueues.slice(0, 4)) {
         const prog = q.progress_total ? ` (${q.progress_done ?? 0}/${q.progress_total})` : "";
         lines.push(`- ${q.queue_id} [${q.status}]: ${q.current_task || "-"}${prog}`);
+      }
+    }
+
+    const beliefs = getBeliefs();
+    if (beliefs.length) {
+      lines.push("Beliefs:");
+      for (const bel of beliefs.slice(0, 3)) {
+        lines.push(`- ${bel.id} [${bel.status}|proof=${bel.proof_count || 0}] ${String(bel.claim || "").slice(0, 110)}`);
       }
     }
 
@@ -1250,6 +1282,11 @@
       const ownerName = (sess && sess.label) ? sess.label : b.owner_session_id;
       const staleCls = (sess && sess.is_stale) ? " stale" : "";
       badges.push(`<span class="owner-chip${staleCls}" title="${L("当前认领会话：", "Claimed by: ")}${esc(b.owner_session_id)}">👤 ${esc(ownerName)}</span>`);
+    }
+    const branchBeliefs = getBranchBeliefs(b.id);
+    if (branchBeliefs.length > 0) {
+      const hasTension = branchBeliefs.some((bel) => bel.status === "weakened" || bel.status === "refuted");
+      badges.push(`<span class="belief-pill-chip${hasTension ? " has-tension" : ""}" title="${L("关联研究信念（点击详情查看证据谱系）", "Linked research beliefs (click Details to inspect)")}">🧠 ${branchBeliefs.length} ${L("信念", branchBeliefs.length === 1 ? "belief" : "beliefs")}</span>`);
     }
 
     const actionsHtml = `
@@ -2398,9 +2435,39 @@
       `;
     }).join("");
 
-    const relatedTargets = new Set([b.id, ...linkedIds]);
+    const branchBeliefs = getBranchBeliefs(b.id);
+    const beliefsHtml = branchBeliefs.length
+      ? `<div class="belief-list">
+          ${branchBeliefs.map((bel) => {
+            const bdg = beliefStatusBadge(bel.status);
+            const supNodes = Array.isArray(bel.supporting_nodes) ? bel.supporting_nodes : [];
+            const conNodes = Array.isArray(bel.contradicting_nodes) ? bel.contradicting_nodes : [];
+            const proofN = typeof bel.proof_count === "number" ? bel.proof_count : supNodes.length;
+            return `
+              <div class="belief-card status-${esc(bel.status || "hypothesis")}">
+                <div class="belief-head">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="pill ${bdg.cls}">${bdg.label}</span>
+                    <span class="code-tag mono">proof ×${esc(proofN)}</span>
+                    <span class="code-tag mono">${esc(bel.id)}</span>
+                  </div>
+                  ${typeof bel.confidence === "number" ? `<span class="mono" style="font-size:10.5px;color:var(--text-3);">conf ${Math.round(bel.confidence * 100)}%</span>` : ""}
+                </div>
+                <div class="belief-claim">${esc(bel.claim)}</div>
+                ${(supNodes.length || conNodes.length) ? `
+                  <div class="belief-evidence-row">
+                    ${supNodes.map((nid) => `<button type="button" class="belief-node-chip is-sup" data-branch-open-node="${esc(nid)}" title="${L("支持证据节点", "Supporting evidence node")}">+ ${esc(nid)}</button>`).join("")}
+                    ${conNodes.map((nid) => `<button type="button" class="belief-node-chip is-con" data-branch-open-node="${esc(nid)}" title="${L("反驳证据节点", "Contradicting evidence node")}">− ${esc(nid)}</button>`).join("")}
+                  </div>
+                ` : ""}
+              </div>`;
+          }).join("")}
+        </div>`
+      : `<div style="font-size:12px;color:var(--text-3);">${L("暂无结构化研究信念（可通过下方快速记录或 CLI/MCP 沉淀）", "No structured research beliefs yet")}</div>`;
+
+    const relatedTargets = new Set([b.id, ...linkedIds, ...branchBeliefs.map((bel) => bel.id)]);
     const branchEvents = getEvents()
-      .filter((ev) => relatedTargets.has(ev.target_id))
+      .filter((ev) => relatedTargets.has(ev.target_id) || ev.branch_id === b.id)
       .slice(-15)
       .reverse();
 
@@ -2441,6 +2508,23 @@
             </table>
           </div>
         ` : `<div style="font-size:12px;color:var(--text-3);">该分支暂未关联实验节点</div>`}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">${L(`研究信念 / 演化观察 (${branchBeliefs.length})`, `Research Beliefs (${branchBeliefs.length})`)}</div>
+        ${beliefsHtml}
+        ${!ui.staticMode ? `
+          <form id="branch-quick-belief-form" style="display:flex;gap:7px;margin-top:4px;">
+            <input name="claim" placeholder="${L("沉淀一条带证据谱系的研究信念...", "Record an evidence-backed research belief...")}" style="flex:1;background:var(--input-bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 9px;font-size:12px;" />
+            <select name="status" style="background:var(--input-bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 7px;font-size:11.5px;">
+              <option value="hypothesis">${L("待验证", "Hypothesis")}</option>
+              <option value="supported">${L("已支持", "Supported")}</option>
+              <option value="weakened">${L("证据动摇", "Weakened")}</option>
+              <option value="refuted">${L("已证伪", "Refuted")}</option>
+            </select>
+            <button type="submit" class="btn btn-sm btn-primary">${L("+ 记录信念", "+ Belief")}</button>
+          </form>
+        ` : ""}
       </div>
 
       <div class="d-section">
@@ -2515,6 +2599,36 @@
             if (res && res.ok) openBranchDrawer(b.id);
           };
           await submitFinding(expectedRev);
+        };
+      }
+
+      const qbForm = $("branch-quick-belief-form");
+      if (qbForm) {
+        qbForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const claimInput = qbForm.querySelector('input[name="claim"]');
+          const statusSel = qbForm.querySelector('select[name="status"]');
+          const claim = (claimInput.value || "").trim();
+          if (!claim) return;
+          const status = (statusSel && statusSel.value) || "hypothesis";
+          const submitBelief = async (revToUse) => {
+            const res = await postJson(
+              "/api/belief/upsert",
+              { claim, status, branch_ids: [b.id], expected_rev: revToUse },
+              {
+                okMsg: L("已记录研究信念", "Research belief recorded"),
+                onConflict: (cRes) => {
+                  showDrawerConflictBanner(
+                    cRes,
+                    (newRev) => { expectedRev = newRev; submitBelief(newRev); },
+                    () => openBranchDrawer(b.id)
+                  );
+                },
+              }
+            );
+            if (res && res.ok) openBranchDrawer(b.id);
+          };
+          await submitBelief(expectedRev);
         };
       }
     }

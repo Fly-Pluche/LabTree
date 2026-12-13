@@ -1,0 +1,756 @@
+"""Zero-dependency Research Memory retrieval (recall) & analytical reflection (reflect).
+
+Combines four complementary signals without any external database, vector index,
+or LLM API key:
+1. Lexical BM25 over English/alphanumeric tokens + CJK unigrams & bigrams.
+2. Experiment DAG graph expansion (ancestor pivot rationale, child forks, linked nodes & beliefs).
+3. Priority & recency weighting (P0/running branches, evolving beliefs, recent actions).
+4. Mandatory Graveyard safety warnings so agents never compare against invalidated numbers.
+"""
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from typing import Any
+
+_ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+_ASCII_SUB_RE = re.compile(r"[A-Za-z0-9]+")
+_CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+_BELIEF_ICON = {
+    "supported": "✓",
+    "weakened": "⚠",
+    "refuted": "✗",
+    "superseded": "↪",
+    "hypothesis": "?",
+}
+
+
+def tokenize(text: str) -> list[str]:
+    """Tokenize mixed English/code identifiers and CJK text with zero external dependencies."""
+    if not isinstance(text, str) or not text:
+        return []
+    tokens: list[str] = []
+    for m in _ASCII_TOKEN_RE.finditer(text):
+        tok = m.group(0).lower().strip("._/-")
+        if not tok:
+            continue
+        tokens.append(tok)
+        sub_parts = _ASCII_SUB_RE.findall(tok)
+        if len(sub_parts) > 1:
+            for sp in sub_parts:
+                if len(sp) >= 2 or sp.isdigit():
+                    tokens.append(sp)
+    for m in _CJK_RUN_RE.finditer(text):
+        run = m.group(0)
+        for ch in run:
+            tokens.append(ch)
+        if len(run) >= 2:
+            for i in range(len(run) - 1):
+                tokens.append(run[i : i + 2])
+    return tokens
+
+
+def _bm25_scores(
+    docs_tokens: list[list[str]],
+    query_tokens: list[str],
+    *,
+    k1: float = 1.5,
+    b: float = 0.75,
+) -> list[float]:
+    n_docs = len(docs_tokens)
+    if n_docs == 0 or not query_tokens:
+        return [0.0] * n_docs
+
+    q_unique = list(dict.fromkeys(query_tokens))
+    doc_lens = [len(dt) for dt in docs_tokens]
+    avgdl = (sum(doc_lens) / n_docs) if n_docs else 1.0
+    if avgdl <= 0:
+        avgdl = 1.0
+
+    df: Counter[str] = Counter()
+    tfs: list[Counter[str]] = []
+    for dt in docs_tokens:
+        c = Counter(dt)
+        tfs.append(c)
+        for term in q_unique:
+            if c.get(term, 0) > 0:
+                df[term] += 1
+
+    scores: list[float] = []
+    for idx, c in enumerate(tfs):
+        dl = doc_lens[idx]
+        s = 0.0
+        for term in q_unique:
+            freq = c.get(term, 0)
+            if freq <= 0:
+                continue
+            term_df = df.get(term, 0)
+            idf = math.log(1.0 + (n_docs - term_df + 0.5) / (term_df + 0.5))
+            denom = freq + k1 * (1.0 - b + b * (dl / avgdl))
+            s += idf * ((freq * (k1 + 1.0)) / denom)
+        scores.append(s)
+    return scores
+
+
+def _format_node_metric(node: dict[str, Any], meta: dict[str, Any]) -> str:
+    metrics = node.get("metrics") if isinstance(node.get("metrics"), dict) else {}
+    pm = meta.get("primary_metric") if isinstance(meta.get("primary_metric"), dict) else {}
+    num_k = str(pm.get("numerator_key") or "passed")
+    den_k = str(pm.get("denominator_key") or "total")
+    comp_k = str(pm.get("completed_key") or "completed")
+    num = metrics.get(num_k)
+    den = metrics.get(den_k)
+    comp = metrics.get(comp_k)
+    if isinstance(num, (int, float)) and isinstance(den, (int, float)) and den > 0:
+        denom_eff = comp if isinstance(comp, (int, float)) and comp > 0 and comp < den else den
+        pct = (float(num) / float(denom_eff)) * 100.0
+        prog = f" (done {int(comp)}/{int(den)})" if isinstance(comp, (int, float)) and comp < den else ""
+        return f"{int(num) if float(num).is_integer() else num}/{int(denom_eff) if float(denom_eff).is_integer() else denom_eff} ({pct:.1f}%){prog}"
+    if isinstance(num, (int, float)):
+        return str(num)
+    return str(node.get("status") or "-")
+
+
+def _branch_ancestors(by_id: dict[str, dict[str, Any]], branch_id: str) -> list[str]:
+    chain: list[str] = []
+    seen: set[str] = {branch_id}
+    cur = (by_id.get(branch_id) or {}).get("parent_id")
+    while isinstance(cur, str) and cur.strip():
+        pid = cur.strip()
+        if pid in seen or pid not in by_id:
+            break
+        seen.add(pid)
+        chain.append(pid)
+        cur = (by_id.get(pid) or {}).get("parent_id")
+    chain.reverse()
+    return chain
+
+
+def _branch_children(branches: list[dict[str, Any]], branch_id: str) -> list[str]:
+    return [
+        str(b.get("id"))
+        for b in branches
+        if isinstance(b, dict) and b.get("id") and str(b.get("parent_id") or "") == branch_id
+    ]
+
+
+def recall_memory(
+    payload: dict[str, Any],
+    *,
+    query: str = "",
+    branch_id: str | None = None,
+    include_graveyard: bool = True,
+    max_chars: int = 2400,
+    top_k: int = 8,
+) -> dict[str, Any]:
+    """Query-focused multi-signal Research Memory recall (BM25 + DAG graph + Graveyard warnings)."""
+    state = payload.get("state") or {}
+    meta = payload.get("adapter_meta") or {}
+    ns = state.get("north_star") or {}
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    nodes = [n for n in (payload.get("nodes") or []) if isinstance(n, dict)]
+    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    events = [e for e in (payload.get("recent_events") or []) if isinstance(e, dict)]
+    queues = [q for q in (payload.get("queues") or []) if isinstance(q, dict)]
+    discovered = [d for d in (payload.get("discovered_nodes") or []) if isinstance(d, dict)]
+
+    branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
+    node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
+
+    q_clean = str(query or "").strip()
+    q_tokens = tokenize(q_clean)
+    target_bid = str(branch_id).strip() if isinstance(branch_id, str) and branch_id.strip() else None
+
+    # Build unified searchable corpus.
+    docs: list[dict[str, Any]] = []
+
+    for b in beliefs:
+        bid = str(b.get("id") or "")
+        ev_notes = " ".join(str(e.get("note") or "") for e in (b.get("evidence_log") or []) if isinstance(e, dict))
+        text = " ".join(
+            [
+                bid,
+                str(b.get("claim") or ""),
+                str(b.get("status") or ""),
+                " ".join(b.get("tags") or []),
+                " ".join(b.get("branch_ids") or []),
+                " ".join(b.get("supporting_nodes") or []),
+                " ".join(b.get("contradicting_nodes") or []),
+                ev_notes,
+            ]
+        )
+        prior = {"refuted": 1.35, "weakened": 1.3, "supported": 1.2, "hypothesis": 1.0, "superseded": 0.7}.get(
+            str(b.get("status") or ""), 1.0
+        )
+        docs.append({
+            "kind": "belief",
+            "id": bid,
+            "item": b,
+            "tokens": tokenize(text),
+            "prior": prior + min(0.4, 0.1 * int(b.get("proof_count") or 0)),
+        })
+
+    for br in branches:
+        bid = str(br.get("id") or "")
+        text = " ".join(
+            [
+                bid,
+                str(br.get("title") or ""),
+                str(br.get("subtitle") or ""),
+                str(br.get("rationale") or ""),
+                str(br.get("changes") or ""),
+                " ".join(br.get("findings") or []),
+                str(br.get("decision_gate") or ""),
+                " ".join(br.get("node_ids") or []),
+            ]
+        )
+        prior = 1.0
+        if br.get("status") == "running":
+            prior += 0.35
+        if br.get("priority") == "P0":
+            prior += 0.3
+        elif br.get("priority") == "P1":
+            prior += 0.15
+        if br.get("status") in ("abandoned", "failed"):
+            prior += 0.1  # Negative memory has high recall value.
+        docs.append({"kind": "branch", "id": bid, "item": br, "tokens": tokenize(text), "prior": prior})
+
+    for nd in nodes:
+        nid = str(nd.get("id") or "")
+        ovt = nd.get("old_vs_truth") if isinstance(nd.get("old_vs_truth"), dict) else {}
+        text = " ".join(
+            [
+                nid,
+                str(nd.get("plain_name") or ""),
+                str(nd.get("title") or ""),
+                str(nd.get("hypothesis") or ""),
+                str(nd.get("config_diff") or ""),
+                str(nd.get("pivot_badge") or ""),
+                str(nd.get("notes") or ""),
+                " ".join(str(c) for c in (nd.get("caveats") or [])),
+                str(nd.get("graveyard_reason") or ""),
+                str(ovt.get("misleading") or ""),
+                str(ovt.get("truth") or ""),
+            ]
+        )
+        prior = 0.9
+        if nd.get("is_graveyard"):
+            prior = 1.25
+        elif nd.get("status") == "running":
+            prior = 1.2
+        elif nd.get("is_baseline"):
+            prior = 1.1
+        docs.append({"kind": "node", "id": nid, "item": nd, "tokens": tokenize(text), "prior": prior})
+
+    for idx, ev in enumerate(events[-60:]):
+        text = " ".join(
+            [
+                str(ev.get("action") or ""),
+                str(ev.get("kind") or ""),
+                str(ev.get("target_id") or ""),
+                str(ev.get("branch_id") or ""),
+                str(ev.get("node_id") or ""),
+                str(ev.get("session_id") or ""),
+                str(ev.get("summary") or ""),
+                " ".join(ev.get("tags") or []) if isinstance(ev.get("tags"), list) else "",
+            ]
+        )
+        recency_boost = 0.7 + 0.4 * ((idx + 1) / max(1, min(len(events), 60)))
+        docs.append({
+            "kind": "event",
+            "id": f"r{ev.get('rev', '?')}_{idx}",
+            "item": ev,
+            "tokens": tokenize(text),
+            "prior": recency_boost,
+        })
+
+    bm25 = _bm25_scores([d["tokens"] for d in docs], q_tokens) if q_tokens else [0.0] * len(docs)
+
+    # Identify seed branches for DAG graph expansion.
+    graph_branches: dict[str, float] = {}
+    graph_nodes: dict[str, float] = {}
+    graph_ancestors: list[str] = []
+    graph_children: list[str] = []
+
+    if target_bid and target_bid in branch_by_id:
+        graph_branches[target_bid] = 3.0
+        graph_ancestors = _branch_ancestors(branch_by_id, target_bid)
+        graph_children = _branch_children(branches, target_bid)
+        for anc in graph_ancestors:
+            graph_branches[anc] = max(graph_branches.get(anc, 0.0), 1.6)
+        for ch in graph_children:
+            graph_branches[ch] = max(graph_branches.get(ch, 0.0), 1.4)
+    elif q_tokens:
+        # Expand around the top lexical branch hit(s) so parent pivot context comes along.
+        ranked_br = sorted(
+            ((bm25[i], d["id"]) for i, d in enumerate(docs) if d["kind"] == "branch" and bm25[i] > 0),
+            reverse=True,
+        )
+        for score, bid in ranked_br[:2]:
+            graph_branches[bid] = max(graph_branches.get(bid, 0.0), 0.9)
+            for anc in _branch_ancestors(branch_by_id, bid):
+                graph_branches[anc] = max(graph_branches.get(anc, 0.0), 0.65)
+            for ch in _branch_children(branches, bid):
+                graph_branches[ch] = max(graph_branches.get(ch, 0.0), 0.45)
+
+    for bid, boost in graph_branches.items():
+        br = branch_by_id.get(bid)
+        if not br:
+            continue
+        for nid in br.get("node_ids") or []:
+            graph_nodes[str(nid)] = max(graph_nodes.get(str(nid), 0.0), boost * 0.6)
+
+    scored: list[dict[str, Any]] = []
+    for idx, d in enumerate(docs):
+        lex = bm25[idx]
+        gboost = 0.0
+        kind = d["kind"]
+        item = d["item"]
+
+        if kind == "branch":
+            gboost = graph_branches.get(d["id"], 0.0)
+        elif kind == "node":
+            gboost = graph_nodes.get(d["id"], 0.0)
+        elif kind == "belief":
+            b_branches = [str(x) for x in (item.get("branch_ids") or [])]
+            b_nodes = [str(x) for x in (item.get("supporting_nodes") or [])] + [
+                str(x) for x in (item.get("contradicting_nodes") or [])
+            ]
+            for bb in b_branches:
+                gboost = max(gboost, graph_branches.get(bb, 0.0) * 0.95)
+            for bn in b_nodes:
+                gboost = max(gboost, graph_nodes.get(bn, 0.0) * 0.9)
+        elif kind == "event":
+            ev_br = str(item.get("branch_id") or item.get("target_id") or "")
+            if ev_br in graph_branches:
+                gboost = graph_branches[ev_br] * 0.6
+
+        if q_tokens:
+            total = lex * 1.4 + gboost + (0.15 * d["prior"] if (lex > 0 or gboost > 0) else 0.0)
+        elif target_bid:
+            total = gboost + (0.2 * d["prior"] if gboost > 0 else 0.0)
+        else:
+            total = d["prior"]
+
+        if total > 0:
+            scored.append({
+                "kind": kind,
+                "id": d["id"],
+                "score": round(total, 4),
+                "lexical": round(lex, 4),
+                "graph_boost": round(gboost, 4),
+                "item": item,
+            })
+
+    scored.sort(key=lambda x: x["score"], reverse=True)
+    clamped_k = max(1, min(int(top_k), 25))
+
+    sel_beliefs = [x for x in scored if x["kind"] == "belief"][: max(3, min(5, clamped_k // 2 + 1))]
+    sel_branches = [x for x in scored if x["kind"] == "branch"][: max(3, min(4, clamped_k // 2))]
+    sel_nodes = [x for x in scored if x["kind"] == "node" and not x["item"].get("is_graveyard")][: max(3, min(4, clamped_k // 2))]
+    sel_events = [x for x in scored if x["kind"] == "event"][:3]
+
+    # Graveyard safety warnings: always include matching graveyard traps (or top traps if graveyard safety enabled).
+    graveyard_warnings: list[dict[str, Any]] = []
+    if include_graveyard:
+        grave_scored = [x for x in scored if x["kind"] == "node" and x["item"].get("is_graveyard")]
+        if grave_scored:
+            graveyard_warnings = grave_scored[:3]
+        else:
+            for nd in nodes:
+                if nd.get("is_graveyard"):
+                    graveyard_warnings.append({
+                        "kind": "node",
+                        "id": str(nd.get("id") or ""),
+                        "score": 0.1,
+                        "lexical": 0.0,
+                        "graph_boost": 0.0,
+                        "item": nd,
+                    })
+                    if len(graveyard_warnings) >= 2:
+                        break
+
+    # Render compact agent-ready text within max_chars budget (highest-leverage safety info first).
+    lines: list[str] = [
+        f"[LabTree Recall · {state.get('project') or 'project'}] rev={payload.get('rev', 1)}"
+        + (f" | q={q_clean!r}" if q_clean else "")
+        + (f" | branch={target_bid}" if target_bid else ""),
+    ]
+    if ns.get("p0_question"):
+        lines.append(f"P0: {ns['p0_question']}")
+    if ns.get("latest_pivot"):
+        lines.append(f"Latest Pivot: {ns['latest_pivot']}")
+
+    if target_bid and (graph_ancestors or graph_children):
+        anc_str = " -> ".join(graph_ancestors + [target_bid]) if graph_ancestors else target_bid
+        ch_str = f" | children={', '.join(graph_children)}" if graph_children else ""
+        lines.append(f"DAG Path: {anc_str}{ch_str}")
+
+    if sel_beliefs:
+        lines.append("Beliefs (Evolving Observations):")
+        for hit in sel_beliefs:
+            b = hit["item"]
+            ic = _BELIEF_ICON.get(str(b.get("status") or ""), "?")
+            sup_n = len(b.get("supporting_nodes") or [])
+            con_n = len(b.get("contradicting_nodes") or [])
+            proof = int(b.get("proof_count") or 0)
+            ev_str = f"proof={proof}, +{sup_n}/-{con_n}"
+            lines.append(f"- [{ic} {b.get('status')} | {ev_str}] ({b.get('id')}) {str(b.get('claim') or '')[:160]}")
+
+    if graveyard_warnings:
+        lines.append("Graveyard Warnings (DO NOT compare against invalidated runs):")
+        for hit in graveyard_warnings:
+            nd = hit["item"]
+            ovt = nd.get("old_vs_truth") if isinstance(nd.get("old_vs_truth"), dict) else {}
+            reason = ovt.get("truth") or nd.get("graveyard_reason") or "Invalidated"
+            lines.append(f"- [INVALIDATED] {nd.get('id')} ({nd.get('plain_name') or nd.get('title')}): {str(reason)[:150]}")
+
+    if sel_branches:
+        lines.append("Relevant Branches:")
+        for hit in sel_branches:
+            br = hit["item"]
+            parent = br.get("parent_id") or "ROOT"
+            lines.append(
+                f"- {br.get('id')} (parent={parent}) [{br.get('status')}/{br.get('priority')}] {br.get('title')}"
+            )
+            if br.get("rationale"):
+                lines.append(f"  why: {str(br['rationale'])[:130]}")
+            if br.get("findings"):
+                lines.append(f"  finding: {str(br['findings'][-1])[:130]}")
+            if br.get("decision_gate"):
+                lines.append(f"  gate: {str(br['decision_gate'])[:120]}")
+
+    if sel_nodes:
+        lines.append("Relevant Runs/Nodes:")
+        for hit in sel_nodes:
+            nd = hit["item"]
+            m_str = _format_node_metric(nd, meta)
+            cav = f" | caveat: {nd['caveats'][0]}" if nd.get("caveats") else ""
+            lines.append(f"- {nd.get('id')} [{nd.get('status')}] {nd.get('plain_name') or nd.get('title')}: {m_str}{cav}")
+
+    if sel_events:
+        lines.append("Recent Actions/Events:")
+        for hit in sel_events:
+            ev = hit["item"]
+            lines.append(f"- r{ev.get('rev', '?')} {ev.get('action')} {ev.get('target_id') or ''}: {str(ev.get('summary') or '')[:120]}")
+
+    if queues:
+        active_q = [q for q in queues if q.get("status") in ("running", "paused")]
+        if active_q:
+            q_parts = [f"{q.get('queue_id')}[{q.get('status')}]" for q in active_q[:4]]
+            lines.append("Live Queues: " + ", ".join(q_parts))
+
+    if discovered:
+        lines.append("Unadopted Runs: " + ", ".join(str(d.get("id")) for d in discovered[:5]))
+
+    rendered = "\n".join(lines)
+    budget = max(256, int(max_chars))
+    if len(rendered) > budget:
+        rendered = rendered[: budget - 16].rstrip() + "\n... (truncated)"
+
+    return {
+        "ok": True,
+        "query": q_clean,
+        "branch_id": target_bid,
+        "rev": int(payload.get("rev") or 1),
+        "project": state.get("project") or "project",
+        "north_star": ns,
+        "graph_context": {
+            "branch_id": target_bid,
+            "ancestors": graph_ancestors,
+            "children": graph_children,
+        },
+        "hits": [
+            {
+                "kind": h["kind"],
+                "id": h["id"],
+                "score": h["score"],
+                "lexical": h["lexical"],
+                "graph_boost": h["graph_boost"],
+            }
+            for h in scored[:clamped_k]
+        ],
+        "beliefs": [h["item"] for h in sel_beliefs],
+        "branches": [h["item"] for h in sel_branches],
+        "nodes": [h["item"] for h in sel_nodes],
+        "graveyard_warnings": [h["item"] for h in graveyard_warnings],
+        "recent_actions": [h["item"] for h in sel_events],
+        "rendered": rendered,
+    }
+
+
+def reflect_memory(
+    payload: dict[str, Any],
+    *,
+    max_chars: int = 3200,
+) -> dict[str, Any]:
+    """Generate a zero-LLM structured reflection packet surfacing contradictions, risks, and stale frontiers."""
+    state = payload.get("state") or {}
+    meta = payload.get("adapter_meta") or {}
+    rev = int(payload.get("rev") or 1)
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    nodes = [n for n in (payload.get("nodes") or []) if isinstance(n, dict)]
+    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    sessions = [s for s in (payload.get("sessions") or []) if isinstance(s, dict)]
+    discovered = [d for d in (payload.get("discovered_nodes") or []) if isinstance(d, dict)]
+    ghost_queues = [g for g in (payload.get("ghost_queues") or []) if isinstance(g, dict)]
+    orphans = [o for o in (payload.get("orphan_nodes") or []) if isinstance(o, dict)]
+
+    branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
+    node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
+    graveyard_ids = {
+        str(n.get("id"))
+        for n in nodes
+        if n.get("id") and (n.get("is_graveyard") or n.get("status") == "invalidated")
+    }
+
+    # 1. Beliefs citing invalidated graveyard nodes as supporting evidence!
+    graveyard_contaminated_beliefs: list[dict[str, Any]] = []
+    # 2. Contradicted / weakened beliefs needing synthesis.
+    contradicted_beliefs: list[dict[str, Any]] = []
+    # 3. Unresolved hypotheses with finished linked nodes.
+    unresolved_hypotheses: list[dict[str, Any]] = []
+
+    branches_with_beliefs: set[str] = set()
+    for bel in beliefs:
+        bid = str(bel.get("id") or "")
+        st = str(bel.get("status") or "hypothesis")
+        for b_ref in bel.get("branch_ids") or []:
+            branches_with_beliefs.add(str(b_ref))
+
+        sup = [str(x) for x in (bel.get("supporting_nodes") or [])]
+        con = [str(x) for x in (bel.get("contradicting_nodes") or [])]
+        bad_sup = [nid for nid in sup if nid in graveyard_ids]
+        if bad_sup and st not in ("refuted", "superseded"):
+            graveyard_contaminated_beliefs.append({
+                "belief_id": bid,
+                "status": st,
+                "claim": bel.get("claim"),
+                "invalidated_supporting_nodes": bad_sup,
+            })
+
+        if st == "weakened" or (sup and con and st not in ("refuted", "superseded")):
+            contradicted_beliefs.append({
+                "belief_id": bid,
+                "status": st,
+                "claim": bel.get("claim"),
+                "supporting_nodes": sup,
+                "contradicting_nodes": con,
+            })
+
+        if st == "hypothesis":
+            done_nodes: list[str] = []
+            for b_ref in bel.get("branch_ids") or []:
+                br = branch_by_id.get(str(b_ref))
+                if not br:
+                    continue
+                for nid in br.get("node_ids") or []:
+                    nd = node_by_id.get(str(nid))
+                    if nd and nd.get("status") in ("completed", "done", "failed") and not nd.get("is_graveyard"):
+                        done_nodes.append(str(nid))
+            if done_nodes or sup or con:
+                unresolved_hypotheses.append({
+                    "belief_id": bid,
+                    "claim": bel.get("claim"),
+                    "completed_nodes": sorted(set(done_nodes)),
+                })
+
+    # 4. Active branches still linking graveyard nodes
+    graveyard_in_active_branches: list[dict[str, Any]] = []
+    for br in branches:
+        if br.get("status") in ("abandoned", "failed"):
+            continue
+        bad = [str(nid) for nid in (br.get("node_ids") or []) if str(nid) in graveyard_ids]
+        if bad:
+            graveyard_in_active_branches.append({
+                "branch_id": br.get("id"),
+                "title": br.get("title"),
+                "graveyard_nodes": bad,
+            })
+
+    # 5. Small-sample & caveat warnings
+    pm = meta.get("primary_metric") if isinstance(meta.get("primary_metric"), dict) else {}
+    den_k = str(pm.get("denominator_key") or "total")
+    small_thresh = int(meta.get("small_sample_threshold") or 0)
+    small_sample_caveats: list[dict[str, Any]] = []
+    for nd in nodes:
+        if nd.get("is_graveyard"):
+            continue
+        metrics = nd.get("metrics") if isinstance(nd.get("metrics"), dict) else {}
+        den = metrics.get(den_k)
+        reasons: list[str] = []
+        if small_thresh > 0 and isinstance(den, (int, float)) and 0 < den < small_thresh:
+            reasons.append(f"small sample ({int(den)} < {small_thresh})")
+        for cav in nd.get("caveats") or []:
+            if isinstance(cav, str) and cav.strip():
+                reasons.append(cav.strip())
+        if reasons:
+            small_sample_caveats.append({
+                "node_id": nd.get("id"),
+                "status": nd.get("status"),
+                "reasons": reasons[:3],
+            })
+
+    # 6. Ready planned branches (parent already completed)
+    ready_planned_branches: list[dict[str, Any]] = []
+    for br in branches:
+        if br.get("status") != "planned":
+            continue
+        pid = br.get("parent_id")
+        parent = branch_by_id.get(str(pid)) if pid else None
+        if parent and parent.get("status") == "completed":
+            ready_planned_branches.append({
+                "branch_id": br.get("id"),
+                "title": br.get("title"),
+                "parent_id": pid,
+                "decision_gate": br.get("decision_gate") or "",
+            })
+
+    # 7. Unpromoted findings (branches with findings but zero structured beliefs)
+    unpromoted_findings: list[dict[str, Any]] = []
+    for br in branches:
+        bid = str(br.get("id") or "")
+        findings = br.get("findings") or []
+        if findings and bid not in branches_with_beliefs:
+            unpromoted_findings.append({
+                "branch_id": bid,
+                "title": br.get("title"),
+                "findings_count": len(findings),
+                "sample_finding": str(findings[-1])[:140],
+            })
+
+    # 8. Stale sessions
+    stale_sessions = [
+        {
+            "session_id": s.get("session_id"),
+            "harness": s.get("harness"),
+            "intent": s.get("intent") or "",
+        }
+        for s in sessions
+        if s.get("is_stale")
+    ]
+
+    # Actionable suggested commands
+    suggested_actions: list[str] = []
+    for item in graveyard_contaminated_beliefs[:3]:
+        suggested_actions.append(
+            f"Re-evaluate belief `{item['belief_id']}` (cites invalidated node {', '.join(item['invalidated_supporting_nodes'])}): "
+            f"`labtree belief upsert --id {item['belief_id']} --status weakened --expected-rev {rev}`"
+        )
+    for item in contradicted_beliefs[:3]:
+        suggested_actions.append(
+            f"Resolve tension on belief `{item['belief_id']}` (+{len(item['supporting_nodes'])}/-{len(item['contradicting_nodes'])}) "
+            f"by updating status or superseding it (`--expected-rev {rev}`)."
+        )
+    for d in discovered[:3]:
+        b_hint = f" --branch-id {d['suggested_branch_id']}" if d.get("suggested_branch_id") else ""
+        suggested_actions.append(
+            f"Adopt unadopted run `{d.get('id')}`: `labtree node adopt --id {d.get('id')}{b_hint} --expected-rev {rev}`"
+        )
+    for item in ready_planned_branches[:2]:
+        suggested_actions.append(
+            f"Parent `{item['parent_id']}` completed — evaluate Go/No-Go for planned branch `{item['branch_id']}` ({item['title']})."
+        )
+    for item in unpromoted_findings[:2]:
+        suggested_actions.append(
+            f"Graduate findings from `{item['branch_id']}` into an evidence-backed belief: "
+            f"`labtree belief upsert --branch-id {item['branch_id']} --claim \"...\" --expected-rev {rev}`"
+        )
+
+    attention_count = (
+        len(graveyard_contaminated_beliefs) * 2
+        + len(contradicted_beliefs)
+        + len(unresolved_hypotheses)
+        + len(graveyard_in_active_branches)
+        + len(orphans)
+        + len(discovered)
+        + len(ghost_queues)
+        + len(stale_sessions)
+    )
+
+    # Render concise packet
+    lines: list[str] = [
+        f"[LabTree Reflect · {state.get('project') or 'project'}] rev={rev} | beliefs={len(beliefs)} | branches={len(branches)} | nodes={len(nodes)} | attention={attention_count}",
+    ]
+    if graveyard_contaminated_beliefs:
+        lines.append("CRITICAL · Beliefs citing Graveyard (invalidated) nodes:")
+        for x in graveyard_contaminated_beliefs:
+            lines.append(f"- {x['belief_id']} [{x['status']}] cites {', '.join(x['invalidated_supporting_nodes'])}: {x['claim']}")
+    if contradicted_beliefs:
+        lines.append("Tensions · Contradicted / Weakened Beliefs:")
+        for x in contradicted_beliefs:
+            lines.append(
+                f"- {x['belief_id']} [{x['status']}] (+{len(x['supporting_nodes'])}/-{len(x['contradicting_nodes'])}): {x['claim']}"
+            )
+    if unresolved_hypotheses:
+        lines.append("Hypotheses Ready to Judge:")
+        for x in unresolved_hypotheses[:4]:
+            lines.append(f"- {x['belief_id']} (done nodes: {', '.join(x['completed_nodes']) or 'evidence logged'}): {x['claim']}")
+    if graveyard_in_active_branches:
+        lines.append("Graveyard Nodes Linked in Active Branches:")
+        for x in graveyard_in_active_branches[:4]:
+            lines.append(f"- {x['branch_id']} ({x['title']}): {', '.join(x['graveyard_nodes'])}")
+    if discovered or ghost_queues:
+        parts = []
+        if discovered:
+            parts.append(f"unadopted_nodes={', '.join(str(d.get('id')) for d in discovered[:5])}")
+        if ghost_queues:
+            parts.append(f"ghost_queues={', '.join(str(g.get('id')) for g in ghost_queues[:5])}")
+        lines.append("Pending Adoption: " + " | ".join(parts))
+    if ready_planned_branches:
+        lines.append("Planned Branches Ready for Go/No-Go:")
+        for x in ready_planned_branches[:4]:
+            lines.append(f"- {x['branch_id']} (after {x['parent_id']}): {x['title']}")
+    if small_sample_caveats:
+        lines.append(f"Small-Sample / Caveat Reminders ({len(small_sample_caveats)} nodes):")
+        for x in small_sample_caveats[:5]:
+            lines.append(f"- {x['node_id']} [{x['status']}]: {'; '.join(x['reasons'])}")
+    if orphans:
+        lines.append("Orphan Causal Nodes (missing parent/pivot_badge): " + ", ".join(str(o.get("id")) for o in orphans[:6]))
+    if stale_sessions:
+        lines.append("Stale Sessions: " + ", ".join(str(s.get("session_id")) for s in stale_sessions[:5]))
+    if unpromoted_findings:
+        lines.append(f"Unpromoted Branch Findings ({len(unpromoted_findings)} branches without structured beliefs):")
+        for x in unpromoted_findings[:4]:
+            lines.append(f"- {x['branch_id']} ({x['findings_count']} findings): {x['sample_finding']}")
+    if suggested_actions:
+        lines.append("Suggested Next Actions:")
+        for act in suggested_actions[:6]:
+            lines.append(f"- {act}")
+    else:
+        lines.append("Status: Clean — no contradictions, graveyard leaks, or pending adoptions detected.")
+
+    rendered = "\n".join(lines)
+    budget = max(256, int(max_chars))
+    if len(rendered) > budget:
+        rendered = rendered[: budget - 16].rstrip() + "\n... (truncated)"
+
+    return {
+        "ok": True,
+        "rev": rev,
+        "project": state.get("project") or "project",
+        "attention_count": attention_count,
+        "counts": {
+            "beliefs": len(beliefs),
+            "branches": len(branches),
+            "nodes": len(nodes),
+            "graveyard_nodes": len(graveyard_ids),
+            "discovered_nodes": len(discovered),
+            "ghost_queues": len(ghost_queues),
+        },
+        "graveyard_contaminated_beliefs": graveyard_contaminated_beliefs,
+        "contradicted_beliefs": contradicted_beliefs,
+        "unresolved_hypotheses": unresolved_hypotheses,
+        "graveyard_in_active_branches": graveyard_in_active_branches,
+        "small_sample_caveats": small_sample_caveats,
+        "orphan_causal_nodes": orphans,
+        "unadopted_runs": discovered,
+        "ghost_queues": ghost_queues,
+        "ready_planned_branches": ready_planned_branches,
+        "unpromoted_findings": unpromoted_findings,
+        "stale_sessions": stale_sessions,
+        "suggested_actions": suggested_actions,
+        "rendered": rendered,
+    }

@@ -202,6 +202,45 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/beliefs":
+                status_filter = (query.get("status") or [None])[0]
+                branch_filter = (query.get("branch_id") or [None])[0]
+                res = self.server.store.list_beliefs(status=status_filter, branch_id=branch_filter)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/recall":
+                q_str = (query.get("q") or query.get("query") or [""])[0]
+                branch_filter = (query.get("branch_id") or [None])[0]
+                raw_max = (query.get("max_chars") or ["2400"])[0]
+                raw_topk = (query.get("top_k") or ["8"])[0]
+                raw_grave = (query.get("include_graveyard") or ["true"])[0].strip().lower()
+                try:
+                    max_chars = max(256, min(int(raw_max), 20000))
+                    top_k = max(1, min(int(raw_topk), 25))
+                except ValueError as exc:
+                    raise ValidationError("max_chars / top_k 必须是整数") from exc
+                include_graveyard = raw_grave not in ("0", "false", "no", "off")
+                res = self.server.store.recall(
+                    q_str,
+                    branch_id=branch_filter,
+                    include_graveyard=include_graveyard,
+                    max_chars=max_chars,
+                    top_k=top_k,
+                )
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/reflect":
+                raw_max = (query.get("max_chars") or ["3200"])[0]
+                try:
+                    max_chars = max(256, min(int(raw_max), 20000))
+                except ValueError as exc:
+                    raise ValidationError("max_chars 必须是整数") from exc
+                res = self.server.store.reflect(max_chars=max_chars)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/export":
                 out_html, filename = self.server.store.export_static_html()
                 self._send_bytes(
@@ -271,6 +310,24 @@ class CockpitHandler(BaseHTTPRequestHandler):
             if path == "/api/node/update":
                 body = self._read_json_body()
                 res = self.server.store.update_node(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/belief/upsert":
+                body = self._read_json_body()
+                res = self.server.store.upsert_belief(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/belief/delete":
+                body = self._read_json_body()
+                res = self.server.store.delete_belief(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/retain":
+                body = self._read_json_body()
+                res = self.server.store.retain_memory(body)
                 self._send_json(HTTPStatus.OK, res)
                 return
 

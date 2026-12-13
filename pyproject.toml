@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "labtree"
-version = "0.1.0"
-description = "Zero-dependency visual experiment branch tree & multi-agent research cockpit"
+version = "0.2.0"
+description = "Zero-dependency Research Memory, visual experiment branch tree & multi-agent cockpit (CLI + stdio MCP)"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"

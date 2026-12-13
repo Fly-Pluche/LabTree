@@ -2,12 +2,13 @@
 
 # 🌳 LabTree
 
-**Zero-dependency visual experiment branch tree & multi-agent research cockpit.**
+**Zero-dependency Research Memory, visual experiment branch tree & multi-agent cockpit.**
 
-*MLflow and W&B plot curves — LabTree shows **why** you pivoted, **which** divergent hypotheses are running/paused/unstarted, **who** owns which queue, and **which** old numbers belong in the graveyard.*
+*MLflow and W&B plot curves — LabTree is both an interactive **divergent experiment branch tree** (why you pivoted, what is running/paused/unstarted, which old numbers belong in the graveyard) and a **zero-dependency Research Memory** (tracking phenomena, outcomes, agent actions, and evolving evidence-backed beliefs via CLI, native stdio MCP, and Codex lifecycle hooks).*
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776ab?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-10b981?style=flat-square)](#why-labtree)
+[![Stdio MCP Built-in](https://img.shields.io/badge/MCP-zero--dep%20stdio-6366f1?style=flat-square)](#native-stdio-mcp-server--codex-write-path-hook)
 [![License: MIT](https://img.shields.io/badge/license-MIT-38bdf8?style=flat-square)](LICENSE)
 [![Read-Only Remote Safe](https://img.shields.io/badge/remote%20SSH-100%25%20read--only-f59e0b?style=flat-square)](#security--concurrency-guarantees)
 
@@ -38,7 +39,7 @@ Existing tools leave a glaring gap:
 | **Divergent Hypothesis Tree** | Flat run table + scalar curves | Linear walls of text, stale fast | **Interactive horizontal branch tree** (rationale, changes, findings, decision gates) |
 | **Paused / Unstarted Ideas** | Only logs executed runs | Buried in chat history or TODOs | **First-class `planned` / `paused` / `abandoned` branches** with inline CRUD |
 | **Invalidated Trap Isolation** | Mixed into leaderboard unless manually deleted | Forgotten in old commits | **Dedicated Graveyard myth-busters** ("Old Misleading Claim vs Verified Truth") |
-| **Multi-Agent Alignment** | Heavy SDKs, no session handoff | Pollutes repo with `.md` files | **`labtree brief` (≤500 tokens)** + `session claim/handoff` + atomic `flock` + CAS |
+| **Multi-Agent Research Memory** | Heavy SDKs, no session handoff | Pollutes repo with `.md` files | **`retain / recall / reflect` + evolving Beliefs + `labtree mcp` + Codex Hook** |
 | **Setup & Dependencies** | Servers, DBs, cloud accounts, Node builds | None | **0 runtime dependencies** (Python stdlib + vanilla SPA, runs in <1s) |
 | **Remote Cluster Safety** | Agents run inside training jobs | Manual SSH copy-paste | **100% read-only SSH probe** (AST-audited, zero writes/signals) |
 
@@ -107,22 +108,45 @@ Monitor live queues (PID, ports, progress), one-click adopt newly discovered run
 
 ---
 
+## 🧠 Research Memory (v0.2): Beyond Dashboards
+
+While keeping **zero external dependencies, zero databases, and zero background LLM costs**, LabTree v0.2 adds a full research-oriented memory loop (`Retain / Recall / Reflect`):
+
+1. **Evidence-Backed Research Beliefs**: Evolve hypotheses as evidence arrives (`hypothesis` → `supported` → `weakened` → `refuted` / `superseded`) with automatic `proof_count`, `supporting_nodes`, `contradicting_nodes`, and inline UI inspection inside the Branch Drawer.
+2. **Multi-Signal Recall (`labtree recall`)**: Zero-dependency **EN + CJK bigram BM25 + branch DAG ancestor/child graph expansion + priority/recency weighting + guaranteed Graveyard safety warnings** within a strict character/token budget.
+3. **Zero-LLM Reflection Packet (`labtree reflect`)**: Deterministically flags **beliefs citing invalidated Graveyard runs**, **contradicted/weakened beliefs**, **small-sample caveats**, **orphan causal nodes**, **ready planned branches**, and **unadopted discovered runs** for the active agent or researcher to resolve.
+4. **Memory Defense (Write-Path Redaction)**: Automatically scrubs API keys (`sk-`, `ghp_`, `AIzaSy`, `hf_`, `AKIA`), `Bearer` tokens, PEM private keys, and URL passwords before writing `state.json`, `session_events.jsonl`, offline HTML exports, or hook trackers — verified by `labtree doctor`.
+
+---
+
 ## 🤖 Built for Multi-Session Agentic Research
 
-When multiple AI coding sessions (Codex, Antigravity, Claude Code) work on the same research repo, LabTree acts as the shared visual control plane:
+When multiple AI coding sessions (Codex, Antigravity, Claude Code, Cursor) work on the same research repo, LabTree acts as both the visual control plane and shared Research Memory:
 
 ```bash
-# 1. Start of any agent session: load the full research picture in <=500 tokens
+# 1. Start of any agent session: load brief (<=500 tokens) or query-focused recall
 labtree brief
+labtree recall "4K cap" --branch-id br_budget
 
-# 2. Claim ownership of a branch so sibling sessions don't collide
+# 2. Low-friction action/observation/pivot capture (with automatic secret redaction)
+labtree retain "Paused guided_smoke via SIGSTOP to free 4 GPUs for P0 2x2 matrix" \
+  --kind action --branch-id br_guided --session-id "Codex:budget-runner"
+
+# 3. Create or evolve evidence-backed Research Beliefs
+labtree belief upsert \
+  --id bel_4k_cap_bottleneck \
+  --claim "Removing the 4K thinking cap significantly lifts local 27B pass rate" \
+  --branch-id br_budget \
+  --evidence-kind support --evidence-node B1_UNLIM_30M \
+  --evidence-note "Unlimited·30m reached 46.2% (12/26) vs 28% anchor"
+
+# 4. Claim ownership & record divergent branches / findings (CAS-protected via --expected-rev)
 labtree session claim \
   --session-id "Codex:budget-runner" \
   --harness codex \
   --branch br_budget \
   --intent "Running 2x2 local thinking budget calibration"
 
-# 3. Record divergent branches & concrete findings (CAS-protected via --expected-rev)
 labtree branch create \
   --title "8K Intermediate Thinking Cap" \
   --parent-id br_budget \
@@ -133,43 +157,64 @@ labtree branch add-finding \
   --id br_budget \
   --finding "Unlimited 30m reached 46.2% (12/26) vs 28% 4K baseline at $0 cloud cost"
 
-# 4. Sync read-only metrics & adopt newly discovered runs
+# 5. Sync read-only metrics, run zero-LLM reflection & hand off cleanly
 labtree pull
 labtree node adopt --id B1_8K_PILOT --branch-id br_budget
+labtree reflect
 
-# 5. Structured handoff when wrapping up a session
 labtree session handoff \
   --session-id "Codex:budget-runner" \
   --branch-id br_budget \
   --summary "26/50 complete, strong positive signal (+18pp)" \
   --next-step "Wait for 50/50 completion, then unlock B2/B3"
 
-# 6. Validate project.json, DAG acyclicity, node refs & zero-.md hygiene
+# 6. Validate DAG integrity, graveyard belief leaks, secret hygiene & export offline HTML
 labtree doctor
-
-# 7. Export self-contained offline HTML report
 labtree export --out report.html
 ```
 
-### 🧠 Official Agent Skill (`skills/labtree-cockpit/`)
+---
 
-LabTree ships with a ready-to-use Agent Skill under [`skills/labtree-cockpit/`](skills/labtree-cockpit) so **Codex, Antigravity, and Claude Code** can triage any messy existing experiment repository in one shot (zero manual form-filling, zero `.md` pollution) and stay synchronized across parallel sessions:
+## 🔌 Native Stdio MCP Server & Codex Write-Path Hook
+
+### 1. Zero-Dependency Stdio MCP (`labtree mcp`)
+
+LabTree includes a stdlib-only JSON-RPC 2.0 stdio MCP server exposing **16 native tools** (`labtree_brief`, `labtree_recall`, `labtree_reflect`, `labtree_retain`, `labtree_belief_*`, `labtree_branch_*`, `labtree_node_adopt`, `labtree_session_*`, `labtree_pull`, `labtree_doctor`) and 3 read-only resources (`labtree://brief`, `labtree://reflect`, `labtree://state`). Every tool accepts an optional `dir` override so one global MCP entry works across all research repos:
+
+```json
+{
+  "mcpServers": {
+    "labtree": {
+      "command": "labtree",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### 2. Official Agent Skill & Codex Write-Path Hook (`skills/labtree-cockpit/`)
+
+LabTree ships with a ready-to-use Agent Skill ([`skills/labtree-cockpit/`](skills/labtree-cockpit)) plus a zero-repo-pollution global **Codex lifecycle hook** ([`skills/labtree-cockpit/hooks/`](skills/labtree-cockpit/hooks)):
 
 ```bash
-# Install for Antigravity
+# Install Agent Skill for Antigravity / Codex / Claude Code
 cp -R skills/labtree-cockpit ~/.gemini/config/skills/
-
-# Install for Codex / Claude Code (or link into repo `.agents/skills/`)
 cp -R skills/labtree-cockpit ~/.codex/skills/
+
+# Idempotently install the global Codex write-path hook (preserves existing hooks.json)
+python3 skills/labtree-cockpit/hooks/install_codex_hook.py
+# Then run `/hooks` once inside interactive Codex to review and trust the hooks
 ```
 
 What's inside the skill:
-- [`SKILL.md`](skills/labtree-cockpit/SKILL.md): End-to-end onboarding workflow, multi-session CLI sync protocol (`brief` → `session claim` → `branch` → `handoff`), read-only SSH safety rules, and clean division of responsibility alongside forensic audit ledgers (`experiment-ledger`).
-- [`scripts/triage_scan.py`](skills/labtree-cockpit/scripts/triage_scan.py): Zero-dependency read-only scanner that discovers run summaries, numeric metric keys, training/eval scripts, and external ledger events in any chaotic repo:
+- [`SKILL.md`](skills/labtree-cockpit/SKILL.md): End-to-end onboarding workflow, Research Memory multi-session protocol, read-only SSH safety rules, and clean division of responsibility alongside forensic audit ledgers (`experiment-ledger`).
+- [`hooks/labtree_writepath_hook.py`](skills/labtree-cockpit/hooks/labtree_writepath_hook.py): Stdlib-only `<30ms` global hook — injects a compact Research Memory brief on `SessionStart`, tracks real experiment actions silently on `PostToolUse` (recognizing both CLI & MCP syncs, redacting secrets), and reminds at most once on `Stop` with dual anti-loop guards (silent `{}` on non-LabTree repos).
+- [`hooks/install_codex_hook.py`](skills/labtree-cockpit/hooks/install_codex_hook.py): Safe idempotent installer (plus [`codex-hooks.example.json`](skills/labtree-cockpit/hooks/codex-hooks.example.json)).
+- [`scripts/triage_scan.py`](skills/labtree-cockpit/scripts/triage_scan.py): Zero-dependency read-only scanner for chaotic repos:
   ```bash
   python3 skills/labtree-cockpit/scripts/triage_scan.py --repo /path/to/your-repo
   ```
-- [`references/adapter-and-sync-guide.md`](skills/labtree-cockpit/references/adapter-and-sync-guide.md): Declarative `project.json` templates (`local_json`, `ssh_readonly`, `scalar`), custom `ProjectAdapter` skeleton, and conditional `AGENTS.md` sync rules (activates only when `.experiments/state.json` exists).
+- [`references/adapter-and-sync-guide.md`](skills/labtree-cockpit/references/adapter-and-sync-guide.md): Declarative `project.json` templates, custom `ProjectAdapter` skeleton, and conditional `AGENTS.md` sync rules.
 
 ---
 
@@ -218,6 +263,7 @@ Configure your adapter declaratively in `.experiments/project.json`:
 2. **100% Read-Only Remote Probes**: `SshReadOnlyAdapter` never uses `shell=True`, strictly validates `ssh_host` against `^[A-Za-z0-9._@-]{1,128}$`, and executes a fixed `READONLY_SSH_PROBE` verified by an AST unit test (`tests/test_adapters.py`) to import only `{json, sys, time, pathlib}` with zero write/signal/exec calls.
 3. **Zero Lost Updates Under Concurrency**: Cross-process `flock` + optimistic CAS `expected_rev` (HTTP `409` / CLI exit code `2`) prevents silent overwrites when humans and multiple AI agents edit simultaneously.
 4. **DAG Cycle Prevention**: Reparenting a branch onto itself or any descendant is rejected atomically.
+5. **Memory Defense (Write-Path Redaction)**: API keys, tokens, private keys, and URL credentials are automatically redacted before writing `state.json`, `session_events.jsonl`, offline HTML exports, or hook trackers, with a dedicated `secret_hygiene` audit in `labtree doctor`.
 
 ---
 

@@ -1,0 +1,237 @@
+"""Unit & real-subprocess stdio E2E tests for the zero-dependency LabTree MCP server."""
+from __future__ import annotations
+
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from labtree.adapters.demo import DemoAdapter
+from labtree.mcp_server import LabTreeMCPServer, run_mcp_stdio
+from labtree.store import CockpitStore, atomic_write_json
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+class TestLabTreeMCPServer(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="labtree-test-mcp-"))
+        atomic_write_json(self.tmp / "project.json", {"project": "CodeAgent-Bench", "adapter": "demo"})
+        store = CockpitStore(self.tmp)
+        atomic_write_json(store.state_path, DemoAdapter().default_state())
+        store.refresh_remote()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_mcp_protocol_tools_resources_cas_and_dir_override(self) -> None:
+        srv = LabTreeMCPServer(self.tmp)
+
+        init_resp = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+        })
+        assert init_resp is not None
+        self.assertEqual(init_resp["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "labtree")
+
+        # Notification yields None
+        self.assertIsNone(srv.handle_request({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+        # Ping
+        ping_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        assert ping_resp is not None
+        self.assertEqual(ping_resp["result"], {})
+
+        # Tools list
+        tl = srv.handle_request({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+        assert tl is not None
+        tool_names = {t["name"] for t in tl["result"]["tools"]}
+        self.assertTrue({
+            "labtree_brief",
+            "labtree_recall",
+            "labtree_reflect",
+            "labtree_retain",
+            "labtree_belief_list",
+            "labtree_belief_upsert",
+            "labtree_belief_delete",
+            "labtree_branch_list",
+            "labtree_branch_create",
+            "labtree_branch_update",
+            "labtree_branch_add_finding",
+            "labtree_node_adopt",
+            "labtree_session_claim",
+            "labtree_session_handoff",
+            "labtree_pull",
+            "labtree_doctor",
+        }.issubset(tool_names))
+
+        # Recall with Graveyard safety
+        rec = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "labtree_recall", "arguments": {"query": "4K cap", "max_chars": 1600}},
+        })
+        assert rec is not None
+        self.assertFalse(rec["result"]["isError"])
+        self.assertIn("Graveyard Warnings", rec["result"]["content"][0]["text"])
+
+        # Reflect
+        ref = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {"name": "labtree_reflect", "arguments": {}},
+        })
+        assert ref is not None
+        self.assertFalse(ref["result"]["isError"])
+        self.assertIn("B1_8K_PILOT", ref["result"]["content"][0]["text"])
+
+        # Retain with secret redaction
+        ret = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "tools/call",
+            "params": {
+                "name": "labtree_retain",
+                "arguments": {
+                    "summary": "Checked API sk-proj-SecretToken123456789012345 and paused queue",
+                    "kind": "action",
+                    "branch_id": "br_budget",
+                    "session_id": "MCP:agent-1",
+                },
+            },
+        })
+        assert ret is not None
+        self.assertFalse(ret["result"]["isError"])
+        self.assertNotIn("SecretToken123456789012345", ret["result"]["content"][0]["text"])
+        self.assertEqual(ret["result"]["structuredContent"]["redactions"], 1)
+
+        # Upsert belief + CAS conflict handling
+        b1 = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "tools/call",
+            "params": {
+                "name": "labtree_belief_upsert",
+                "arguments": {
+                    "id": "bel_mcp_test",
+                    "claim": "MCP tool write path stays CAS-safe.",
+                    "branch_ids": ["br_budget"],
+                    "expected_rev": 1,
+                },
+            },
+        })
+        assert b1 is not None
+        self.assertFalse(b1["result"]["isError"])
+        new_rev = b1["result"]["structuredContent"]["rev"]
+        self.assertEqual(new_rev, 2)
+
+        b_conflict = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {
+                "name": "labtree_belief_upsert",
+                "arguments": {"id": "bel_mcp_test", "evidence_kind": "support", "expected_rev": 1},
+            },
+        })
+        assert b_conflict is not None
+        self.assertTrue(b_conflict["result"]["isError"])
+        self.assertTrue(b_conflict["result"]["structuredContent"]["conflict"])
+        self.assertEqual(b_conflict["result"]["structuredContent"]["current_rev"], 2)
+
+        # Resources list & read
+        rl = srv.handle_request({"jsonrpc": "2.0", "id": 9, "method": "resources/list"})
+        assert rl is not None
+        uris = {r["uri"] for r in rl["result"]["resources"]}
+        self.assertEqual(uris, {"labtree://brief", "labtree://reflect", "labtree://state"})
+
+        rr = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "resources/read",
+            "params": {"uri": "labtree://brief"},
+        })
+        assert rr is not None
+        self.assertIn("CodeAgent-Bench", rr["result"]["contents"][0]["text"])
+
+        # Dynamic `dir` override pointing to a second isolated cockpit
+        other = Path(tempfile.mkdtemp(prefix="labtree-test-mcp-other-"))
+        try:
+            atomic_write_json(other / "project.json", {"project": "SecondLab", "adapter": "generic"})
+            other_store = CockpitStore(other)
+            atomic_write_json(other_store.state_path, other_store.adapter.default_state())
+            ov = srv.handle_request({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "labtree_brief", "arguments": {"dir": str(other)}},
+            })
+            assert ov is not None
+            self.assertFalse(ov["result"]["isError"])
+            self.assertIn("[SecondLab]", ov["result"]["content"][0]["text"])
+        finally:
+            shutil.rmtree(other, ignore_errors=True)
+
+    def test_mcp_lsp_content_length_framing(self) -> None:
+        req = json.dumps({"jsonrpc": "2.0", "id": 42, "method": "ping"}).encode("utf-8")
+        in_buf = io.BytesIO(f"Content-Length: {len(req)}\r\n\r\n".encode("ascii") + req)
+        out_buf = io.BytesIO()
+        rc = run_mcp_stdio(self.tmp, in_stream=in_buf, out_stream=out_buf)
+        self.assertEqual(rc, 0)
+        raw = out_buf.getvalue().decode("utf-8")
+        self.assertTrue(raw.startswith("Content-Length:"))
+        body = raw.split("\r\n\r\n", 1)[1]
+        parsed = json.loads(body)
+        self.assertEqual(parsed["id"], 42)
+        self.assertEqual(parsed["result"], {})
+
+    def test_mcp_real_subprocess_stdio_e2e(self) -> None:
+        requests = [
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}},
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "labtree_doctor", "arguments": {}}},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "labtree_branch_create",
+                    "arguments": {"id": "br_mcp_fork", "title": "MCP Fork", "parent_id": "br_baseline"},
+                },
+            },
+        ]
+        stdin_payload = "\n".join(json.dumps(r) for r in requests) + "\n"
+        proc = subprocess.run(
+            [sys.executable, "-m", "labtree", "mcp", "--dir", str(self.tmp)],
+            input=stdin_payload,
+            capture_output=True,
+            text=True,
+            cwd=str(REPO_ROOT),
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr}")
+        out_lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(out_lines), 3, msg=f"Unexpected stdout: {proc.stdout}")
+        r1, r2, r3 = [json.loads(ln) for ln in out_lines]
+        self.assertEqual(r1["id"], 1)
+        self.assertEqual(r1["result"]["serverInfo"]["name"], "labtree")
+        self.assertEqual(r2["id"], 2)
+        self.assertFalse(r2["result"]["isError"])
+        self.assertTrue(r2["result"]["structuredContent"]["ok"])
+        self.assertEqual(r3["id"], 3)
+        self.assertFalse(r3["result"]["isError"])
+        self.assertEqual(r3["result"]["structuredContent"]["branch"]["id"], "br_mcp_fork")
+
+
+if __name__ == "__main__":
+    unittest.main()

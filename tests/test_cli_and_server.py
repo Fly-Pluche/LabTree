@@ -197,6 +197,64 @@ class TestCliAndServer(unittest.TestCase):
                 ref = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(ref["ok"])
                 self.assertGreaterEqual(len(ref["data"]["queues"]), 2)
+
+            # Research Memory REST endpoints: beliefs, retain, recall, reflect
+            with urlopen(f"{base}/api/beliefs") as resp:
+                bels = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(bels["ok"])
+                self.assertGreaterEqual(len(bels["beliefs"]), 3)
+
+            req_bel = Request(
+                f"{base}/api/belief/upsert",
+                data=json.dumps({
+                    "id": "bel_rest_smoke",
+                    "claim": "REST API belief upsert works cleanly.",
+                    "branch_ids": ["br_budget"],
+                }).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_bel) as resp:
+                up_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(up_res["ok"])
+                self.assertEqual(up_res["belief"]["id"], "bel_rest_smoke")
+
+            req_ret = Request(
+                f"{base}/api/retain",
+                data=json.dumps({
+                    "summary": "Retained action via REST with secret sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz",
+                    "kind": "action",
+                    "branch_id": "br_budget",
+                }).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_ret) as resp:
+                ret_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ret_res["ok"])
+                self.assertEqual(ret_res["redactions"], 1)
+                self.assertNotIn("AbCdEfGhIjKlMnOpQrStUvWxYz", ret_res["event"]["summary"])
+
+            with urlopen(f"{base}/api/recall?q=4K+cap&max_chars=1800") as resp:
+                rec = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(rec["ok"])
+                self.assertIn("Graveyard Warnings", rec["rendered"])
+
+            with urlopen(f"{base}/api/reflect") as resp:
+                rfl = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(rfl["ok"])
+                self.assertIn("LabTree Reflect", rfl["rendered"])
+
+            req_del = Request(
+                f"{base}/api/belief/delete",
+                data=json.dumps({"id": "bel_rest_smoke"}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_del) as resp:
+                del_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(del_res["ok"])
+                self.assertEqual(del_res["deleted_id"], "bel_rest_smoke")
         finally:
             srv.shutdown()
             srv.server_close()

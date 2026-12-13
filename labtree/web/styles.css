@@ -1454,6 +1454,73 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   color: var(--text-3);
 }
 
+/* Research Beliefs cards inside Branch Drawer */
+.belief-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.belief-card {
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.belief-card.status-supported { border-left: 3px solid var(--emerald); }
+.belief-card.status-weakened { border-left: 3px solid var(--amber); }
+.belief-card.status-refuted { border-left: 3px solid var(--rose); }
+.belief-card.status-hypothesis { border-left: 3px solid var(--sky); }
+.belief-card.status-superseded { border-left: 3px solid var(--text-3); opacity: 0.8; }
+.belief-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.belief-claim {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-strong);
+}
+.belief-evidence-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+.belief-node-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--input-bg);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.belief-node-chip.is-sup { border-color: var(--emerald); color: var(--emerald); }
+.belief-node-chip.is-con { border-color: var(--rose); color: var(--rose); }
+.belief-pill-chip {
+  font-size: 10.5px;
+  padding: 1.5px 7px;
+  border-radius: 999px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-weight: 600;
+}
+.belief-pill-chip.has-tension {
+  border-color: var(--amber-border);
+  color: var(--pill-p0-text);
+  background: var(--amber-bg);
+}
+
 .form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
 .field { display: flex; flex-direction: column; gap: 4px; }
 .field.full { grid-column: 1 / -1; }

@@ -66,31 +66,46 @@ labtree open --dir /path/to/repo/.experiments --port 8765 --no-browser
 
 ---
 
-## 场景 B：多会话协同（Codex / Antigravity / Claude Code）
+## 场景 B：多会话协同与 Research Memory（Codex / Antigravity / Claude Code）
 
-只要目标工作区存在 `.experiments/state.json`，任意新开会话只需执行 **4 条超轻量 CLI 命令**（零手动维护成本）：
+只要目标工作区存在 `.experiments/state.json`，任意新开会话都可以把 LabTree 当作**科研向长期记忆（Research Memory）**，通过 **CLI** 或 **零依赖原生 MCP（`labtree mcp`）** 读写现象、行为、演化信念与分支状态：
 
-1. **开场对齐（≤500 tokens）**：
+1. **开场对齐 & 多信号召回（≤500 tokens）**：
    ```bash
    labtree brief --dir <repo>
+   # 按主题/分支定向召回（BM25 + 分支树祖先/后代图谱 + 强制注入 Graveyard 避坑警告）
+   labtree recall "4K cap" --branch-id <bid> --dir <repo>
    ```
 2. **开工认领（防撞车）**：
    ```bash
    labtree session claim --dir <repo> \
-     --session-id "<Harness>:<id>" --harness <codex|antigravity|claude_code|cli> \
+     --session-id "<Harness>:<id>" --harness <codex|antigravity|claude_code|cursor|cli|mcp> \
      --branch <branch_id> --intent "简述本会话目标"
    ```
-3. **关键转折沉淀（带 CAS 防覆盖）**：
-   - 新开假设分支：`labtree branch create --dir <repo> --parent-id <pid> --title "..." --status planned --rationale "..." --expected-rev <rev>`
-   - 追加实测发现：`labtree branch add-finding --dir <repo> --id <bid> --finding "..." --expected-rev <rev>`
+3. **关键动作、演化信念与分支沉淀（自动脱敏 + CAS 防覆盖）**：
+   - 记录科研行为/观察/变轨：`labtree retain "暂停队列让路给 P0 矩阵" --kind action --branch-id <bid> --session-id "<Harness>:<id>"`
+   - 创建或演化带证据谱系的信念：`labtree belief upsert --id <bel_id> --claim "..." --evidence-kind support --evidence-node <nid> --expected-rev <rev>`
+   - 新开假设分支 / 追加发现：`labtree branch create|add-finding --dir <repo> ... --expected-rev <rev>`
    - 拉取只读实测 / 纳管新发现：`labtree pull --dir <repo>` / `labtree node adopt --dir <repo> --id <nid> --branch-id <bid>`
    - 若遇到退出码 `2`（CAS `rev` 冲突），先重新 `labtree brief --json` 拿最新 `rev`，确认无语义冲突后重试。
-4. **收尾交接**：
+4. **阶段复盘（零 LLM 反思包）与收尾交接**：
    ```bash
+   # 检查引用了作废墓地节点的污染信念、证据动摇的信念、小样本风险与未纳管实验
+   labtree reflect --dir <repo>
+
    labtree session handoff --dir <repo> \
      --session-id "<Harness>:<id>" --branch-id <branch_id> \
      --summary "本轮结论" --next-step "下一步判定" --close
    ```
+
+### 附：零仓库污染的 Codex 自动提醒 Hook 与原生 MCP
+
+- **Codex 写路径 Hook（[`hooks/labtree_writepath_hook.py`](hooks/labtree_writepath_hook.py)）**：装在全局 `~/.codex/hooks/` 下，不向任何业务仓库写文件；对非 LabTree 仓库静默退出 `{}`；在 LabTree 仓库中自动于 `SessionStart` 注入精炼简报、`PostToolUse` 静默追踪实质实验改动、`Stop` 仅在漏同步时精确提醒一次（双重防死循环保护）。一键合并安装：
+  ```bash
+  python3 hooks/install_codex_hook.py
+  # 然后在交互式 Codex 中运行一次 /hooks 确认信任启用
+  ```
+- **零依赖原生 MCP（`labtree mcp`）**：在任意支持 stdio MCP 的客户端（Codex / Antigravity / Claude Code / Cursor）配置命令 `labtree mcp`，即可直接调用 `labtree_recall`、`labtree_reflect`、`labtree_retain`、`labtree_belief_upsert`、`labtree_branch_*`、`labtree_session_*`、`labtree_pull` 等 16 个原生工具。
 
 ---
 
