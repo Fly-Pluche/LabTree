@@ -10,6 +10,7 @@ jobs:
   test:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.10", "3.11", "3.12", "3.13"]
 
@@ -21,8 +22,8 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install LabTree (zero external dependencies)
-        run: pip install --no-build-isolation --no-deps -e .
+      - name: Install LabTree (zero external runtime dependencies)
+        run: pip install -e .
 
       - name: Run unit, concurrency, AST security & API test suite
         run: python -m unittest discover -s tests -p "test_*.py" -v

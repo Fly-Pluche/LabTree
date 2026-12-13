@@ -51,7 +51,7 @@
 ```bash
 git clone https://github.com/Fly-Pluche/LabTree.git
 cd LabTree
-pip install --no-build-isolation --no-deps -e .
+pip install -e .
 ```
 
 ### 2. 一键体验内置交互 Demo

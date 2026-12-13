@@ -15,7 +15,7 @@ Thank you for your interest in contributing to **LabTree**! LabTree is designed 
 ```bash
 git clone https://github.com/Fly-Pluche/LabTree.git
 cd LabTree
-pip install --no-build-isolation --no-deps -e .
+pip install -e .
 ```
 
 Try the built-in interactive demo:
