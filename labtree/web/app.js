@@ -2548,13 +2548,30 @@
         const yy = sy(by);
         const byStr = isPercentY ? `${by.toFixed(0)}%` : `${by.toFixed(1)}${pm.unit || ""}`;
         const bText = `${meta.baseline_label} ${plainName(base)} ${byStr}`;
+        const bw = estTextW(bText, 6.4);
+        const bh = 14;
         const labelOnLeft = !isNum(bx) || sx(bx) > pad.l + pw * 0.45;
-        const tx = labelOnLeft ? (pad.l + 6) : (W - pad.r - 6);
-        const anchor = labelOnLeft ? "start" : "end";
-        const ty = Math.max(pad.t + 11, yy - 6);
+        const tyAbove = Math.max(pad.t + 11, yy - 6);
+        const tyBelow = Math.min(H - pad.b - 5, yy + 13);
+        const baseCands = [
+          { tx: labelOnLeft ? (pad.l + 6) : (W - pad.r - 6), ty: tyAbove, anchor: labelOnLeft ? "start" : "end", pen: 0 },
+          { tx: labelOnLeft ? (pad.l + 6) : (W - pad.r - 6), ty: tyBelow, anchor: labelOnLeft ? "start" : "end", pen: 1 },
+          { tx: labelOnLeft ? (W - pad.r - 6) : (pad.l + 6), ty: tyBelow, anchor: labelOnLeft ? "end" : "start", pen: 2 },
+          { tx: labelOnLeft ? (W - pad.r - 6) : (pad.l + 6), ty: tyAbove, anchor: labelOnLeft ? "end" : "start", pen: 3 },
+        ];
+        let chosen = baseCands[0], bestS = Infinity;
+        for (const c of baseCands) {
+          const box = boxFromLabel(c.tx, c.ty, c.anchor, bw, bh);
+          let sc = c.pen;
+          for (const p of pts) {
+            const px = sx(p.x), py = sy(p.y);
+            if (px + 11 > box.left && px - 11 < box.right && py + 11 > box.top && py - 11 < box.bottom) sc += 1000;
+          }
+          if (sc < bestS) { bestS = sc; chosen = c; }
+        }
         baseHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--emerald)" stroke-opacity="0.45" stroke-dasharray="4 4" stroke-width="1.2" />`;
-        baseHtml += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="var(--emerald)" font-size="10" font-weight="600" class="mono">${esc(bText)}</text>`;
-        placedBoxes.push(boxFromLabel(tx, ty, anchor, estTextW(bText, 6.4), 14));
+        baseHtml += `<text x="${chosen.tx}" y="${chosen.ty}" text-anchor="${chosen.anchor}" fill="var(--emerald)" font-size="10" font-weight="600" class="mono">${esc(bText)}</text>`;
+        placedBoxes.push(boxFromLabel(chosen.tx, chosen.ty, chosen.anchor, bw, bh));
       }
       if (isNum(bx)) {
         const xx = sx(bx);
