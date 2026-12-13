@@ -27,12 +27,13 @@ class DemoAdapter(GenericAdapter):
         meta = {
             "project": "CodeAgent-Bench",
             "title": "LabTree Demo · CodeAgent Reasoning & Routing Study",
+            "ui_lang": "en",
             "remote_label": "Demo Cluster (Read-Only)",
             "refresh_button_label": "Simulate Sync",
             "tab_labels": {
-                "tree": "🌳 实验分支树",
-                "compare": "📊 指标对比",
-                "ops": "🖥️ 远端队列 & 墓地",
+                "tree": "🌳 Branch Tree",
+                "compare": "📊 Metric Compare",
+                "ops": "🖥️ Queues & Graveyard",
             },
             "primary_metric": {
                 "kind": "ratio",
@@ -45,13 +46,13 @@ class DemoAdapter(GenericAdapter):
                 "higher_is_better": True,
             },
             "secondary_metrics": [
-                {"key": "cloud_usd", "label": "云费 USD", "axis_label": "云费 (USD, 越低越好)", "prefix": "$", "suffix": "", "decimals": 2, "higher_is_better": False},
-                {"key": "avg_min", "label": "耗时 min", "axis_label": "平均耗时 (min, 越低越好)", "prefix": "", "suffix": "m", "decimals": 1, "higher_is_better": False},
+                {"key": "cloud_usd", "label": "Cloud USD", "axis_label": "Cloud Spend (USD, lower is better)", "prefix": "$", "suffix": "", "decimals": 2, "higher_is_better": False},
+                {"key": "avg_min", "label": "Avg min", "axis_label": "Mean Latency (min, lower is better)", "prefix": "", "suffix": "m", "decimals": 1, "higher_is_better": False},
             ],
             "small_sample_threshold": 20,
-            "small_sample_label": "烟测",
-            "baseline_label": "基线",
-            "matrix_default_corner": "预算\\时限",
+            "small_sample_label": "Smoke",
+            "baseline_label": "Baseline",
+            "matrix_default_corner": "Cap\\Time",
         }
         if isinstance(self.config, dict):
             for k in ("project", "title", "remote_label", "refresh_button_label"):
@@ -242,7 +243,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "100% Frontier cloud model, offline sandbox, 30m limit",
                     "metrics": {"clean_pass": 36, "total": 50, "completed": 50, "cloud_usd": 7.80, "avg_min": 14.2},
                     "confidence": "verified",
-                    "confidence_label": "实测 50/50",
+                    "confidence_label": "Verified 50/50",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "path": "/cluster/runs/base_large_50"},
                     "session_id": "Codex:main-01",
@@ -261,7 +262,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "Rule-based escalation + 4K local thinking cap",
                     "metrics": {"clean_pass": 31, "total": 50, "completed": 50, "cloud_usd": 4.10, "avg_min": 19.6},
                     "confidence": "verified",
-                    "confidence_label": "实测 50/50",
+                    "confidence_label": "Verified 50/50",
                     "caveats": ["16/50 tasks escalated due to 4K thinking alarm"],
                     "remote": {"host": "demo-cluster", "path": "/cluster/runs/route_rule_50"},
                     "session_id": "Codex:main-01",
@@ -280,7 +281,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "4B router classifier on first 1000 chars of prompt",
                     "metrics": {"clean_pass": 28, "total": 50, "completed": 50, "cloud_usd": 4.45, "avg_min": 17.8},
                     "confidence": "caveat",
-                    "confidence_label": "实测 50/50 · 口径注意",
+                    "confidence_label": "Verified 50/50 · Caveat",
                     "caveats": ["Higher $/pass than Frontier Large due to misrouted easy tasks"],
                     "remote": {"host": "demo-cluster", "path": "/cluster/runs/route_4b_50"},
                     "session_id": "Codex:main-01",
@@ -299,7 +300,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "100% Local 27B, thinking_budget=4096, 30m",
                     "metrics": {"clean_pass": 14, "total": 50, "completed": 50, "cloud_usd": 0.0, "avg_min": 24.8},
                     "confidence": "verified",
-                    "confidence_label": "实测 50/50",
+                    "confidence_label": "Verified 50/50",
                     "caveats": ["44/50 runs triggered 4K thinking budget truncation"],
                     "remote": {"host": "demo-cluster", "path": "/cluster/runs/base_local_4k"},
                     "session_id": "Codex:main-01",
@@ -319,7 +320,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "thinking_budget=0 (unlimited), deadline=30m, $0 local",
                     "metrics": {"clean_pass": 10, "total": 50, "completed": 22, "cloud_usd": 0.0, "avg_min": 22.1},
                     "confidence": "live",
-                    "confidence_label": "实时运行 22/50",
+                    "confidence_label": "Live 22/50",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "path": "/cluster/experiments/p0_budget/b1_unlim_30m", "queue_dir": "/cluster/experiments/p0_budget", "pid": 48210, "ports": "12160-12162"},
                     "session_id": "Codex:budget-runner",
@@ -338,7 +339,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "thinking_budget=4096, deadline=60m, $0 local",
                     "metrics": {"clean_pass": None, "total": 50, "completed": 0, "cloud_usd": 0.0, "avg_min": None},
                     "confidence": "live",
-                    "confidence_label": "排队中",
+                    "confidence_label": "Queued",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "queue_dir": "/cluster/experiments/p0_budget"},
                     "session_id": "Codex:budget-runner",
@@ -357,7 +358,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "thinking_budget=0, deadline=60m, $0 local",
                     "metrics": {"clean_pass": None, "total": 50, "completed": 0, "cloud_usd": 0.0, "avg_min": None},
                     "confidence": "live",
-                    "confidence_label": "排队中",
+                    "confidence_label": "Queued",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "queue_dir": "/cluster/experiments/p0_budget"},
                     "session_id": "Codex:budget-runner",
@@ -376,7 +377,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "Random coin-flip routing on 10-task smoke subset",
                     "metrics": {"clean_pass": 5, "total": 10, "completed": 10, "cloud_usd": 0.95, "avg_min": 18.4},
                     "confidence": "smoke",
-                    "confidence_label": "烟测完成 10/10",
+                    "confidence_label": "Smoke 10/10",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "path": "/cluster/experiments/smoke_delegation/rand"},
                     "session_id": "AGY:red-team",
@@ -395,7 +396,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "Subagent tool exposed without forced prompt",
                     "metrics": {"clean_pass": 8, "total": 10, "completed": 10, "cloud_usd": 1.48, "avg_min": 13.5},
                     "confidence": "smoke",
-                    "confidence_label": "0 次子代理触发",
+                    "confidence_label": "0 subagent calls",
                     "caveats": ["0/10 verified subagent calls — gate blocked scale-up"],
                     "remote": {"host": "demo-cluster", "path": "/cluster/experiments/smoke_delegation/l2s"},
                     "session_id": "AGY:red-team",
@@ -414,7 +415,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "Subagent tool exposed without forced prompt",
                     "metrics": {"clean_pass": 3, "total": 10, "completed": 10, "cloud_usd": 0.36, "avg_min": 26.1},
                     "confidence": "smoke",
-                    "confidence_label": "仅 2/10 触发",
+                    "confidence_label": "Only 2/10 triggered",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "path": "/cluster/experiments/smoke_delegation/s2l"},
                     "session_id": "AGY:red-team",
@@ -433,7 +434,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "System prompt delegation rubric + 10-task smoke",
                     "metrics": {"clean_pass": None, "total": 10, "completed": 0, "cloud_usd": None, "avg_min": None},
                     "confidence": "live",
-                    "confidence_label": "已暂停 · 0/10",
+                    "confidence_label": "Paused · 0/10",
                     "caveats": [],
                     "remote": {"host": "demo-cluster", "queue_dir": "/cluster/experiments/guided_smoke", "pid": 49102, "ports": "12180-12182"},
                     "session_id": "Codex:side-chat-09",
@@ -452,7 +453,7 @@ class DemoAdapter(GenericAdapter):
                     "config_diff": "4B summarizer on tool outputs > 2K tokens",
                     "metrics": {"clean_pass": 9, "total": 20, "completed": 20, "cloud_usd": 1.60, "avg_min": 21.4},
                     "confidence": "smoke",
-                    "confidence_label": "证伪放弃 (-11%)",
+                    "confidence_label": "Disproved (-11%)",
                     "caveats": ["Dropped exact traceback line numbers"],
                     "remote": {"host": "demo-cluster", "path": "/cluster/runs/comp_pilot_20"},
                     "session_id": "AGY:context-exp",
@@ -474,7 +475,7 @@ class DemoAdapter(GenericAdapter):
                     "parents": [],
                     "metrics": {"clean_pass": 42, "total": 50, "completed": 50, "cloud_usd": 6.10, "avg_min": 10.5},
                     "confidence": "invalidated",
-                    "confidence_label": "已作废 · 联网泄露",
+                    "confidence_label": "Invalidated · Web Leak",
                     "caveats": [],
                     "session_id": "Legacy",
                 },
@@ -495,7 +496,7 @@ class DemoAdapter(GenericAdapter):
                     "parents": [],
                     "metrics": {"clean_pass": 29, "total": 50, "completed": 50, "cloud_usd": 0.0, "avg_min": 52.0},
                     "confidence": "invalidated",
-                    "confidence_label": "已作废 · 双轮拼凑",
+                    "confidence_label": "Invalidated · 2-Pass Stitched",
                     "caveats": [],
                     "session_id": "Legacy",
                 },
@@ -547,7 +548,7 @@ class DemoAdapter(GenericAdapter):
                 "status": "completed",
                 "metrics": {"clean_pass": 5, "total": 10, "completed": 10, "cloud_usd": 0.0, "avg_min": 19.4},
                 "confidence": "smoke",
-                "confidence_label": "远端新发现 10/10",
+                "confidence_label": "Discovered 10/10",
                 "suggested_branch_id": "br_budget",
                 "config_diff": "thinking_budget=8192, deadline=30m",
                 "remote": {"host": "demo-cluster", "path": "/cluster/experiments/p0_budget/pilot_8k"},
@@ -605,7 +606,7 @@ class DemoAdapter(GenericAdapter):
                         "avg_min": round(22.1 - min(1.5, self._tick * 0.2), 1),
                     },
                     "confidence": "verified" if status == "completed" else "live",
-                    "confidence_label": f"实时同步 {completed}/50",
+                    "confidence_label": f"Live sync {completed}/50",
                     "live_detail": f"demo-cluster: {clean_pass}/{completed} clean pass (tick #{self._tick})",
                     "remote_updated_at": now,
                 }
@@ -636,9 +637,9 @@ class DemoAdapter(GenericAdapter):
 
     def classify_node_outcome(self, node: dict[str, Any]) -> dict[str, str] | None:
         if node.get("id") == "SMOKE_L2S":
-            return {"text": "0 触发阻断", "tone": "blocked"}
+            return {"text": "0 calls · Blocked", "tone": "blocked"}
         if node.get("id") == "SMOKE_S2L":
-            return {"text": "2/10 触发", "tone": "done"}
+            return {"text": "2/10 triggered", "tone": "done"}
         if node.get("id") == "COMP_PILOT":
-            return {"text": "-11% 证伪", "tone": "failed"}
+            return {"text": "-11% disproved", "tone": "failed"}
         return None

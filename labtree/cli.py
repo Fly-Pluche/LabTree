@@ -341,6 +341,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_export = sub.add_parser("export", parents=[sub_common], help="Export self-contained offline interactive HTML snapshot")
     p_export.add_argument("--out", "-o", type=Path, default=None, help="Output HTML path (defaults to generated filename in cwd)")
 
+    # doctor
+    sub.add_parser("doctor", parents=[sub_common], help="Validate project.json, state.json DAG integrity, adapter & hygiene")
+
     # session ...
     p_sess = sub.add_parser("session", parents=[sub_common], help="Multi-session claim / handoff / release / list")
     sess_sub = p_sess.add_subparsers(dest="session_cmd", required=True)
@@ -520,6 +523,20 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
         else:
             print(f"[ok] Exported offline snapshot -> {out_path} ({len(html_str.encode('utf-8')):,} bytes)")
         return 0
+
+    if args.command == "doctor":
+        diag = store.diagnose()
+        if as_json:
+            _print_json(diag)
+        else:
+            icons = {"ok": "✓", "warn": "!", "error": "✗"}
+            print(f"LabTree Doctor · {diag['data_dir']}")
+            for c in diag["checks"]:
+                ic = icons.get(c["status"], "?")
+                print(f"  [{ic}] {c['name']:<18} {c['detail']}")
+            summary = f"{len(diag['checks'])} checks · {diag['errors']} errors · {diag['warnings']} warnings"
+            print(f"Summary: {summary}")
+        return 0 if diag["ok"] else 1
 
     if args.command == "session":
         if args.session_cmd == "list":

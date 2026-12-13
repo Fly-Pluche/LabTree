@@ -143,6 +143,12 @@ labtree session handoff \
   --branch-id br_budget \
   --summary "26/50 complete, strong positive signal (+18pp)" \
   --next-step "Wait for 50/50 completion, then unlock B2/B3"
+
+# 6. Validate project.json, DAG acyclicity, node refs & zero-.md hygiene
+labtree doctor
+
+# 7. Export self-contained offline HTML report
+labtree export --out report.html
 ```
 
 ---
@@ -178,7 +184,9 @@ Configure your adapter declaratively in `.experiments/project.json`:
 | `n` | Create a new branch |
 | `r` | Trigger read-only live refresh |
 | `t` | Toggle Dark / Light theme |
-| `-` `+` `0` | Zoom canvas out / in / reset 100% |
+| `l` | Toggle English / 中文 UI language |
+| `c` | Copy `<=500`-token structured research brief to clipboard |
+| `-` `+` `0` | Zoom canvas out / in / reset 100% (plus `⌘/Ctrl + Wheel` & drag-to-pan) |
 | `Esc` | Close drawer / modal or clear search |
 | `?` | Show keyboard shortcut cheat sheet |
 

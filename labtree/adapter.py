@@ -17,6 +17,7 @@ from typing import Any
 META_OVERRIDE_KEYS = (
     "project",
     "title",
+    "ui_lang",
     "remote_label",
     "refresh_button_label",
     "tab_labels",

@@ -49,8 +49,10 @@
       <span id="refresh-icon">🔄</span>
       <span id="refresh-label">刷新远端</span>
     </button>
+    <button class="btn btn-ghost btn-icon" id="btn-lang" type="button" title="Switch EN / 中文 (l)" aria-label="Language" style="font-size:11px;font-weight:700;">中</button>
     <button class="btn btn-ghost btn-icon" id="btn-theme" type="button" title="切换深色 / 浅色主题 (t)" aria-label="切换主题">☀️</button>
     <button class="btn btn-ghost btn-icon" id="btn-shortcuts" type="button" title="快捷键说明 (?)" aria-label="快捷键">?</button>
+    <button class="btn btn-ghost" id="btn-copy-brief" type="button" title="复制 ≤500-token 研究简报到剪贴板 (c)">📋 简报</button>
     <button class="btn btn-ghost" id="btn-export" type="button" title="导出离线只读交互 HTML">导出</button>
   </div>
 </header>
@@ -67,7 +69,7 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>帕累托权衡散点</span>
+            <span id="scatter-title">帕累托权衡散点</span>
             <span class="panel-hint" id="scatter-hint">越优越显著 · 点击点位下钻</span>
           </div>
           <div class="panel-controls">
@@ -92,8 +94,8 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>视觉记分卡</span>
-            <span class="panel-hint">竖线为基线标尺 · 点击行下钻详情</span>
+            <span id="scorecard-title">视觉记分卡</span>
+            <span class="panel-hint" id="scorecard-hint">竖线为基线标尺 · 点击行下钻详情</span>
           </div>
           <div class="panel-controls">
             <div class="seg" id="sc-filter"></div>
@@ -150,7 +152,8 @@
       <div class="kbd-row"><span>新建实验分支</span><kbd class="kbd-key">n</kbd></div>
       <div class="kbd-row"><span>刷新远端实时状态</span><kbd class="kbd-key">r</kbd></div>
       <div class="kbd-row"><span>切换深色 / 浅色主题</span><kbd class="kbd-key">t</kbd></div>
-      <div class="kbd-row"><span>画布缩放 / 重置 100%</span><span><kbd class="kbd-key">-</kbd> <kbd class="kbd-key">+</kbd> <kbd class="kbd-key">0</kbd></span></div>
+      <div class="kbd-row"><span>复制 ≤500-token 研究简报</span><kbd class="kbd-key">c</kbd></div>
+      <div class="kbd-row"><span>画布缩放 / 重置 100%（支持 ⌘/Ctrl+滚轮、拖空白平移）</span><span><kbd class="kbd-key">-</kbd> <kbd class="kbd-key">+</kbd> <kbd class="kbd-key">0</kbd></span></div>
       <div class="kbd-row"><span>关闭抽屉 / 清空搜索</span><kbd class="kbd-key">Esc</kbd></div>
       <div class="kbd-row"><span>打开 / 关闭此帮助</span><kbd class="kbd-key">?</kbd></div>
     </div>

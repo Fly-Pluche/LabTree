@@ -124,6 +124,25 @@ class TestCliAndServer(unittest.TestCase):
         self.assertNotIn('href="/static/styles.css"', exported_text)
         self.assertNotIn('src="/static/app.js"', exported_text)
 
+        # Doctor validates healthy repo cleanly
+        rc, out, _ = _run_cli(["doctor", "--dir", str(repo), "--json"])
+        self.assertEqual(rc, 0)
+        diag = json.loads(out)
+        self.assertTrue(diag["ok"])
+        self.assertEqual(diag["errors"], 0)
+        self.assertEqual(diag["warnings"], 0)
+
+        # Doctor catches dangling parent_id as an error
+        state_file = exp_dir / "state.json"
+        corrupted = json.loads(state_file.read_text(encoding="utf-8"))
+        corrupted["branches"].append({"id": "br_broken", "parent_id": "nonexistent_parent", "title": "Broken"})
+        state_file.write_text(json.dumps(corrupted), encoding="utf-8")
+        rc, out, _ = _run_cli(["doctor", "--dir", str(repo), "--json"])
+        self.assertEqual(rc, 1)
+        diag_bad = json.loads(out)
+        self.assertFalse(diag_bad["ok"])
+        self.assertGreaterEqual(diag_bad["errors"], 1)
+
     def test_server_loopback_csrf_and_rest_api(self) -> None:
         exp_dir = self.tmp / "srv_demo"
         rc, _, _ = _run_cli(["init", "--dir", str(exp_dir), "--in-place", "--adapter", "demo", "--json"])

@@ -143,6 +143,12 @@ labtree session handoff \
   --branch-id br_budget \
   --summary "已完成 26/50，正向信号显著 (+18pp)" \
   --next-step "等待 50/50 跑完后自动推进 B2/B3"
+
+# 6. 诊断校验 project.json、分支树防环、节点引用与零 .md 规范
+labtree doctor
+
+# 7. 导出自包含离线 HTML 报告
+labtree export --out report.html
 ```
 
 ---
@@ -178,7 +184,9 @@ labtree session handoff \
 | `n` | 新建实验分支 |
 | `r` | 触发只读实测刷新 |
 | `t` | 切换深色 / 浅色主题 |
-| `-` `+` `0` | 画布缩放 / 重置 100% |
+| `l` | 切换英文 / 中文界面语言 |
+| `c` | 复制 ≤500-token 研究简报到剪贴板 |
+| `-` `+` `0` | 画布缩放 / 重置 100%（支持 `⌘/Ctrl + 滚轮` 与拖拽空白平移） |
 | `Esc` | 关闭抽屉 / 弹窗或清空搜索 |
 | `?` | 打开快捷键面板 |
 

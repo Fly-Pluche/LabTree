@@ -62,10 +62,13 @@ class TestBrowserE2E(unittest.TestCase):
             page.goto(self.url, wait_until="networkidle")
             page.wait_for_selector(".branch-card")
 
-            # Above-the-fold tree visibility
+            # Above-the-fold tree visibility & zero topbar overlap
             box = page.locator(".branch-card").first.bounding_box()
             self.assertIsNotNone(box)
             self.assertLess(box["y"], 430, f"First branch card pushed too low: y={box['y']}")
+            nav_box = page.locator(".nav-tabs").bounding_box()
+            tb_box = page.locator(".toolbar").bounding_box()
+            self.assertLessEqual(nav_box["x"] + nav_box["width"], tb_box["x"] + 0.5, f"Topbar overlap: {nav_box} vs {tb_box}")
 
             # Dual theme toggle + reload persistence
             page.click("#btn-theme")
@@ -81,11 +84,27 @@ class TestBrowserE2E(unittest.TestCase):
             page.click("#btn-search-clear")
             self.assertEqual(page.locator(".branch-card.search-match").count(), 0)
 
-            # Zoom controls
+            # Zoom controls & collapse/expand all subtrees
             page.click("#btn-zoom-out")
             self.assertIn("90%", page.locator("#zoom-readout").inner_text())
             page.click("#zoom-readout")
             self.assertIn("100%", page.locator("#zoom-readout").inner_text())
+            before_cards = page.locator(".branch-card").count()
+            page.click("#btn-toggle-all-subtrees")
+            self.assertLess(page.locator(".branch-card").count(), before_cards)
+            page.click("#btn-toggle-all-subtrees")
+            self.assertEqual(page.locator(".branch-card").count(), before_cards)
+
+            # Bilingual EN / 中文 toggle
+            self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
+            page.click("#btn-lang")
+            self.assertEqual(page.evaluate("document.documentElement.lang"), "zh-CN")
+            page.click("#btn-lang")
+            self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
+
+            # Copy Brief button works cleanly without errors
+            page.click("#btn-copy-brief")
+            page.wait_for_timeout(150)
 
             # Simulated Sync advances progress cleanly
             page.click("#btn-refresh")

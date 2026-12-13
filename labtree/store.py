@@ -1787,3 +1787,134 @@ class CockpitStore:
         proj = ID_CLEAN_RE.sub("-", str(snapshot["state"].get("project") or "experiment")).strip("-") or "experiment"
         filename = f"{proj}-cockpit-{stamp}.html"
         return out_html, filename
+
+    def diagnose(self) -> dict[str, Any]:
+        """Run non-destructive health & integrity checks on .experiments/ state & config."""
+        checks: list[dict[str, Any]] = []
+
+        def _add(name: str, status: str, detail: str) -> None:
+            checks.append({"name": name, "status": status, "detail": detail})
+
+        # 1. project.json
+        project_file = self.base_dir / "project.json"
+        if project_file.is_file():
+            try:
+                cfg = json.loads(project_file.read_text(encoding="utf-8"))
+                if isinstance(cfg, dict):
+                    _add("project_json", "ok", f"Loaded {project_file.name} (adapter={cfg.get('adapter') or 'generic'})")
+                else:
+                    _add("project_json", "error", "project.json must be a JSON object")
+            except (OSError, json.JSONDecodeError) as exc:
+                _add("project_json", "error", f"Failed to parse project.json: {exc}")
+        else:
+            _add("project_json", "warn", "No project.json found (using GenericAdapter fallback)")
+
+        # 2. Adapter loadability & metadata
+        try:
+            meta = self.adapter.get_meta()
+            _add("adapter", "ok", f"{type(self.adapter).__name__} (project={meta.get('project')})")
+        except Exception as exc:
+            _add("adapter", "error", f"Adapter get_meta() failed: {exc}")
+
+        # 3. state.json existence & load
+        if self.state_path.is_file():
+            try:
+                raw_state = json.loads(self.state_path.read_text(encoding="utf-8"))
+                if not isinstance(raw_state, dict):
+                    _add("state_json", "error", "state.json root is not a JSON object")
+                else:
+                    _add("state_json", "ok", f"rev={raw_state.get('rev', 1)}, schema_version={raw_state.get('schema_version', 1)}")
+            except (OSError, json.JSONDecodeError) as exc:
+                _add("state_json", "error", f"Failed to parse state.json: {exc}")
+        else:
+            _add("state_json", "warn", "state.json does not exist yet (will seed default_state on first load)")
+
+        # 4. Graph & reference integrity
+        state = self.read_state()
+        branches = state.get("branches") or []
+        nodes = state.get("nodes") or []
+        branch_ids = [str(b.get("id")) for b in branches if isinstance(b, dict) and b.get("id")]
+        node_ids = [str(n.get("id")) for n in nodes if isinstance(n, dict) and n.get("id")]
+        branch_id_set = set(branch_ids)
+        node_id_set = set(node_ids)
+
+        if len(branch_ids) != len(branch_id_set):
+            _add("branch_ids_unique", "error", "Duplicate branch IDs detected")
+        else:
+            _add("branch_ids_unique", "ok", f"{len(branch_ids)} unique branches")
+
+        if len(node_ids) != len(node_id_set):
+            _add("node_ids_unique", "error", "Duplicate node IDs detected")
+        else:
+            _add("node_ids_unique", "ok", f"{len(node_ids)} unique nodes")
+
+        # Parent pointers & DAG cycles
+        dangling_parents: list[str] = []
+        cycles: list[str] = []
+        for b in branches:
+            if not isinstance(b, dict) or not b.get("id"):
+                continue
+            bid = str(b["id"])
+            pid = b.get("parent_id")
+            if pid:
+                if str(pid) not in branch_id_set:
+                    dangling_parents.append(f"{bid}->{pid}")
+                elif would_create_cycle(branches, bid, str(pid)):
+                    # Check true cycle by walking ancestors from pid
+                    seen: set[str] = {bid}
+                    cur = str(pid)
+                    by_id = {str(x["id"]): x for x in branches if isinstance(x, dict) and x.get("id")}
+                    while cur:
+                        if cur in seen:
+                            cycles.append(bid)
+                            break
+                        seen.add(cur)
+                        cur = str((by_id.get(cur) or {}).get("parent_id") or "")
+        if dangling_parents or cycles:
+            parts = []
+            if dangling_parents:
+                parts.append(f"dangling parent_id: {', '.join(dangling_parents[:5])}")
+            if cycles:
+                parts.append(f"cycles involving: {', '.join(cycles[:5])}")
+            _add("branch_dag", "error", "; ".join(parts))
+        else:
+            _add("branch_dag", "ok", "Acyclic tree with valid parent links")
+
+        # Dangling node refs in branches
+        dangling_nodes: list[str] = []
+        for b in branches:
+            if not isinstance(b, dict):
+                continue
+            for nid in (b.get("node_ids") or []):
+                if str(nid) not in node_id_set:
+                    dangling_nodes.append(f"{b.get('id')}:{nid}")
+        if dangling_nodes:
+            _add("branch_node_refs", "warn", f"Unmatched node_ids in branches: {', '.join(dangling_nodes[:6])}")
+        else:
+            _add("branch_node_refs", "ok", "All branch node_ids resolve cleanly")
+
+        # Sessions & stale heartbeat check
+        sessions = self._compute_sessions_status(state.get("sessions") or [])
+        stale_sessions = [s.get("session_id") for s in sessions if s.get("is_stale")]
+        if stale_sessions:
+            _add("sessions", "warn", f"{len(stale_sessions)} stale active session(s): {', '.join(str(x) for x in stale_sessions[:4])}")
+        else:
+            active_n = sum(1 for s in sessions if s.get("status") == "active")
+            _add("sessions", "ok", f"{active_n} active, 0 stale")
+
+        # Zero .md inside .experiments/
+        md_files = sorted(str(p.relative_to(self.base_dir)) for p in self.base_dir.rglob("*.md")) if self.base_dir.is_dir() else []
+        if md_files:
+            _add("zero_md_hygiene", "warn", f"Found {len(md_files)} .md file(s) inside {self.base_dir.name}: {', '.join(md_files[:4])}")
+        else:
+            _add("zero_md_hygiene", "ok", f"0 markdown files inside {self.base_dir.name}")
+
+        error_count = sum(1 for c in checks if c["status"] == "error")
+        warn_count = sum(1 for c in checks if c["status"] == "warn")
+        return {
+            "ok": error_count == 0,
+            "data_dir": str(self.base_dir),
+            "errors": error_count,
+            "warnings": warn_count,
+            "checks": checks,
+        }
