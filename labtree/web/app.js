@@ -989,11 +989,20 @@
     ui.zoom = 1;
     applyTreeZoom();
     const natW = forest.scrollWidth;
+    const natH = forest.scrollHeight;
     const availW = Math.max(320, vp.clientWidth - 8);
-    if (natW > availW) {
-      setTreeZoom(Math.max(0.55, Math.min(1, availW / natW)));
-    } else if (prev !== 1) {
+    const vpTop = vp.getBoundingClientRect().top;
+    const availH = Math.max(320, window.innerHeight - vpTop - 44);
+    const scaleW = natW > availW ? (availW / natW) : 1;
+    const scaleH = natH > availH ? (availH / natH) : 1;
+    const wFit = scaleW < 0.97 ? Math.max(0.55, Math.min(1, scaleW)) : 1;
+    const hFit = scaleH < 0.95 ? Math.max(0.65, Math.min(1, scaleH)) : 1;
+    const target = wFit < 1 ? wFit : hFit;
+    const roundedTarget = Math.max(0.55, Math.min(1.35, Math.round(target * 20) / 20));
+    if (Math.abs(roundedTarget - prev) < 0.01 && prev < 0.99) {
       setTreeZoom(1);
+    } else {
+      setTreeZoom(roundedTarget);
     }
   }
 
@@ -2857,8 +2866,13 @@
     const allScores = list.map((n) => primaryScore(n)).filter(isNum);
     const maxScore = (pm.kind === "ratio" && pm.format === "percent") ? 100 : Math.max(1, ...allScores, baseScore || 0);
 
+    const isAuxDomain = (n) => Boolean(n && typeof n.metric_kind === "string" && n.metric_kind.trim());
+
     list.sort((a, b) => {
       if (isGraveNode(a) !== isGraveNode(b)) return isGraveNode(a) ? 1 : -1;
+      if (ui.compareCohort === "all" && isAuxDomain(a) !== isAuxDomain(b)) {
+        return isAuxDomain(a) ? 1 : -1;
+      }
       if (sortSec) {
         const va = isNum(a.metrics?.[sortSec.key]) ? a.metrics[sortSec.key] : (sortSec.higher_is_better === false ? Infinity : -Infinity);
         const vb = isNum(b.metrics?.[sortSec.key]) ? b.metrics[sortSec.key] : (sortSec.higher_is_better === false ? Infinity : -Infinity);
@@ -2902,8 +2916,9 @@
         const good = pm.higher_is_better === false ? (d < 0) : (d > 0);
         const cls = Math.abs(d) < 0.05 ? "zero" : (good ? "pos" : "neg");
         const unit = pm.format === "percent" ? "pp" : (pm.unit || "");
+        const ctrlShort = (refNode && (refNode.short_label || refNode.name)) ? plainName(refNode) : n.control_id;
         const refTag = (n.control_id && (!base || n.control_id !== base.id))
-          ? `<span class="sc-delta-ref">vs ${esc(n.control_id)}</span>` : "";
+          ? `<span class="sc-delta-ref" title="对照基准：${esc(n.control_id)}">vs ${esc(ctrlShort.length > 16 ? n.control_id : ctrlShort)}</span>` : "";
         deltaStr = `<span class="sc-delta-wrap"><span class="metric-delta mono ${cls}">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>${refTag}</span>`;
       } else if (partial && denom && isNum(m[totalKey]) && denom < m[totalKey]) {
         deltaStr = `<span class="metric-delta mono" style="color:var(--sky);">${L("进度", "Run")} ${denom}/${m[totalKey]}</span>`;
@@ -2935,6 +2950,9 @@
       const secSummary = secs.slice(0, 2).map((s) => fmtSecondaryVal(n, s)).join(" · ") || "—";
 
       const badges = [];
+      if (isAuxDomain(n)) {
+        badges.push(`<span class="pill pill-plan" title="${L("非主解题榜口径", "Auxiliary pipeline metric")}">🏷️ ${esc(n.metric_kind)}</span>`);
+      }
       badges.push(`<span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>`);
       const nodeCaveats = activeCaveats(n);
       const confLabel = n.confidence_label || "";
