@@ -125,10 +125,12 @@ class TestBrowserE2E(unittest.TestCase):
             page.wait_for_selector(".branch-card")
             self.assertIn("E2E Temporary Branch", page.content())
 
-            # Tab 2 Compare (Pareto + Scorecard)
+            # Tab 2 Compare (Pareto + Scorecard: valid excludes 0-completed queued/paused placeholders; all shows full set)
             page.click("#tab-btn-compare")
             page.wait_for_selector("#scatter-svg circle")
-            self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 6)
+            self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 5)
+            page.click('#sc-filter button[data-filter="all"]')
+            self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 10)
 
             # Tab 3 Ops & Graveyard + External Hints
             page.click("#tab-btn-ops")

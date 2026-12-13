@@ -1684,8 +1684,15 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .branch-card .cmp-table td {
   padding: 4.5px 5.5px;
   white-space: normal;
-  word-break: break-word;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   line-height: 1.32;
+}
+.branch-card .cmp-table td.cmp-num,
+.drawer .cmp-table td.cmp-num {
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: normal;
 }
 .branch-card .cmp-table th {
   font-size: 9.8px;
@@ -1697,7 +1704,8 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .drawer .cmp-table td {
   padding: 5.5px 7px;
   white-space: normal;
-  word-break: break-word;
+  word-break: keep-all;
+  overflow-wrap: break-word;
   line-height: 1.35;
 }
 .cmp-table tr.cmp-row-sub td:first-child {
@@ -2375,11 +2383,16 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .ov-card-body .cmp-table.is-wide th,
 .ov-card-body .cmp-table.is-wide td {
   white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: keep-all;
   text-align: left;
   line-height: 1.48;
   vertical-align: top;
+}
+.ov-card-body .cmp-table.is-wide td.cmp-num {
+  white-space: nowrap;
+  word-break: keep-all;
+  overflow-wrap: normal;
 }
 .ov-card-body .cmp-table.is-wide th {
   white-space: nowrap;

@@ -850,8 +850,10 @@
       const q = spot.queue;
       const n = spot.node;
       const m = (n && n.metrics) || {};
-      const qDone = isNum(m[compKey]) ? m[compKey] : (isNum(q.progress_done) ? q.progress_done : null);
-      const qTotal = isNum(m[totalKey]) ? m[totalKey] : (isNum(q.progress_total) ? q.progress_total : null);
+      const hasNodeComp = isNum(m[compKey]) && m[compKey] > 0;
+      const useQueueProg = !hasNodeComp && isNum(q.progress_done) && q.progress_done > 0;
+      const qDone = useQueueProg ? q.progress_done : (isNum(m[compKey]) ? m[compKey] : (isNum(q.progress_done) ? q.progress_done : null));
+      const qTotal = useQueueProg && isNum(q.progress_total) ? q.progress_total : (isNum(m[totalKey]) ? m[totalKey] : (isNum(q.progress_total) ? q.progress_total : null));
       const qPct = (qDone !== null && qTotal && qTotal > 0) ? Math.min(100, Math.round((qDone / qTotal) * 100)) : 0;
       const scoreTxt = n && primaryScore(n) !== null
         ? fmtPrimaryLabel(n)
@@ -1330,7 +1332,7 @@
         <div class="hero-left">
           <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
             <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
-            ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 零背景接手必读（架构 / Reward / 决策 / 术语）→</button>` : ""}
+            ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 ${L("零背景接手必读（架构 / 口径 / 决策 / 术语）→", "Onboarding Brief (Architecture / Metrics / Terms) →")}</button>` : ""}
           </div>
           <h1 class="hero-question">${esc(heroQuestion)}</h1>
           ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
@@ -1746,7 +1748,8 @@
 
     if (b.owner_session_id) {
       const sess = sessionMap.get(b.owner_session_id);
-      const ownerName = (sess && sess.label) ? sess.label : b.owner_session_id;
+      const rawOwner = (sess && sess.label) ? String(sess.label) : String(b.owner_session_id);
+      const ownerName = rawOwner.replace(/^([a-z0-9_-]+:[0-9a-f]{8})-[0-9a-f-]{12,}$/i, "$1");
       const staleCls = (sess && sess.is_stale) ? " stale" : "";
       badges.push(`<span class="owner-chip${staleCls}" title="${L("当前认领会话：", "Claimed by: ")}${esc(b.owner_session_id)}">👤 ${esc(ownerName)}</span>`);
     }
@@ -2154,11 +2157,12 @@
 
       const tds = cols.map((_, idx) => {
         const val = cells[idx] !== undefined && cells[idx] !== null ? String(cells[idx]) : "—";
+        const isShortNum = idx > 0 && val.length <= 14 && !/\s/.test(val) && !/[\u4e00-\u9fff]/.test(val);
         if (idx === deltaCol && deltaCol > 0) {
           const dTone = classifyDeltaTone(val, tone);
-          return `<td class="mono"><span class="cmp-delta ${dTone}">${esc(val)}</span></td>`;
+          return `<td class="mono${isShortNum ? " cmp-num" : ""}"><span class="cmp-delta ${dTone}">${esc(val)}</span></td>`;
         }
-        return `<td class="${idx > 0 ? "mono" : ""}">${esc(val)}</td>`;
+        return `<td class="${idx > 0 ? (isShortNum ? "mono cmp-num" : "mono") : ""}">${esc(val)}</td>`;
       }).join("");
 
       return `<tr class="${rowCls}" ${nodeId ? `data-open-node="${esc(nodeId)}" title="${L("点击查看节点详情", "Click to inspect node")}"` : ""}>${tds}</tr>`;
@@ -2785,8 +2789,16 @@
     const base = resolveCohortBaseline(cohortNodes);
     const baseScore = primaryScore(base);
 
+    const isEmptyPlaceholder = (n) => {
+      if (primaryScore(n) !== null) return false;
+      const st = String(n.status || "");
+      if (st !== "paused" && st !== "planned" && st !== "queued") return false;
+      const comp = n.metrics?.[compKey];
+      return !isNum(comp) || comp <= 0;
+    };
+
     let list = cohortNodes.filter((n) => {
-      if (ui.scFilter === "valid") return !isGraveNode(n) && !isSmallSampleNode(n);
+      if (ui.scFilter === "valid") return !isGraveNode(n) && !isSmallSampleNode(n) && !isEmptyPlaceholder(n);
       if (ui.scFilter === "small") return !isGraveNode(n);
       return true;
     });
