@@ -49,7 +49,7 @@
 ### 1. 安装（零第三方依赖）
 
 ```bash
-git clone https://github.com/aixcoder-lab/LabTree.git
+git clone https://github.com/Fly-Pluche/LabTree.git
 cd LabTree
 pip install --no-build-isolation --no-deps -e .
 ```
@@ -150,6 +150,26 @@ labtree doctor
 # 7. 导出自包含离线 HTML 报告
 labtree export --out report.html
 ```
+
+### 🧠 官方配套 Agent Skill（`skills/labtree-cockpit/`）
+
+仓库自带即装即用的 Agent Skill（[`skills/labtree-cockpit/`](skills/labtree-cockpit)），让 **Codex / Antigravity / Claude Code** 能对任意已有混乱实验仓库执行「一键盘点接入」（零手工填表、零 `.md` 污染），并在多会话并行推进时自动对齐分支状态：
+
+```bash
+# 安装到 Antigravity
+cp -R skills/labtree-cockpit ~/.gemini/config/skills/
+
+# 安装到 Codex / Claude Code（或放到业务仓库的 .agents/skills/ 下）
+cp -R skills/labtree-cockpit ~/.codex/skills/
+```
+
+内置文件说明：
+- [`SKILL.md`](skills/labtree-cockpit/SKILL.md)：混乱仓库 4 步一键盘点接入流程、多会话协同协议（`brief` → `session claim` → `branch` → `handoff`）、远端 SSH 100% 只读红线，以及与 `experiment-ledger` 的清晰分工边界。
+- [`scripts/triage_scan.py`](skills/labtree-cockpit/scripts/triage_scan.py)：零依赖只读盘点脚本，自动识别本地结果 JSON、指标字段、训练/评测脚本与外部账本并给出 `labtree init` 建议：
+  ```bash
+  python3 skills/labtree-cockpit/scripts/triage_scan.py --repo /path/to/your-repo
+  ```
+- [`references/adapter-and-sync-guide.md`](skills/labtree-cockpit/references/adapter-and-sync-guide.md)：`project.json` 声明式配置模板、自定义 Adapter 骨架与 Codex/AGY 条件同步规则片段（仅在存在 `.experiments/state.json` 时生效）。
 
 ---
 

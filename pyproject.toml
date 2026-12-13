@@ -41,9 +41,9 @@ dependencies = []
 labtree = "labtree.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/aixcoder-lab/LabTree"
-Repository = "https://github.com/aixcoder-lab/LabTree"
-Issues = "https://github.com/aixcoder-lab/LabTree/issues"
+Homepage = "https://github.com/Fly-Pluche/LabTree"
+Repository = "https://github.com/Fly-Pluche/LabTree"
+Issues = "https://github.com/Fly-Pluche/LabTree/issues"
 
 [tool.setuptools.packages.find]
 include = ["labtree*"]

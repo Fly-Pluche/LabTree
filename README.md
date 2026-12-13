@@ -49,7 +49,7 @@ Existing tools leave a glaring gap:
 ### 1. Install (Zero External Dependencies)
 
 ```bash
-git clone https://github.com/aixcoder-lab/LabTree.git
+git clone https://github.com/Fly-Pluche/LabTree.git
 cd LabTree
 pip install --no-build-isolation --no-deps -e .
 ```
@@ -150,6 +150,26 @@ labtree doctor
 # 7. Export self-contained offline HTML report
 labtree export --out report.html
 ```
+
+### 🧠 Official Agent Skill (`skills/labtree-cockpit/`)
+
+LabTree ships with a ready-to-use Agent Skill under [`skills/labtree-cockpit/`](skills/labtree-cockpit) so **Codex, Antigravity, and Claude Code** can triage any messy existing experiment repository in one shot (zero manual form-filling, zero `.md` pollution) and stay synchronized across parallel sessions:
+
+```bash
+# Install for Antigravity
+cp -R skills/labtree-cockpit ~/.gemini/config/skills/
+
+# Install for Codex / Claude Code (or link into repo `.agents/skills/`)
+cp -R skills/labtree-cockpit ~/.codex/skills/
+```
+
+What's inside the skill:
+- [`SKILL.md`](skills/labtree-cockpit/SKILL.md): End-to-end onboarding workflow, multi-session CLI sync protocol (`brief` → `session claim` → `branch` → `handoff`), read-only SSH safety rules, and clean division of responsibility alongside forensic audit ledgers (`experiment-ledger`).
+- [`scripts/triage_scan.py`](skills/labtree-cockpit/scripts/triage_scan.py): Zero-dependency read-only scanner that discovers run summaries, numeric metric keys, training/eval scripts, and external ledger events in any chaotic repo:
+  ```bash
+  python3 skills/labtree-cockpit/scripts/triage_scan.py --repo /path/to/your-repo
+  ```
+- [`references/adapter-and-sync-guide.md`](skills/labtree-cockpit/references/adapter-and-sync-guide.md): Declarative `project.json` templates (`local_json`, `ssh_readonly`, `scalar`), custom `ProjectAdapter` skeleton, and conditional `AGENTS.md` sync rules (activates only when `.experiments/state.json` exists).
 
 ---
 

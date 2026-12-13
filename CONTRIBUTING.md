@@ -13,7 +13,7 @@ Thank you for your interest in contributing to **LabTree**! LabTree is designed 
 ## Development Setup
 
 ```bash
-git clone https://github.com/aixcoder-lab/LabTree.git
+git clone https://github.com/Fly-Pluche/LabTree.git
 cd LabTree
 pip install --no-build-isolation --no-deps -e .
 ```
