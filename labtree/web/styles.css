@@ -2192,6 +2192,17 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   display: flex;
   flex-direction: column;
   gap: 16px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+.ov-wrap > *,
+.ov-grid-2 > *,
+.ov-hero > *,
+.ov-handoff-grid > * {
+  min-width: 0;
+  max-width: 100%;
 }
 .ov-hero {
   background: var(--hero-bg);
@@ -2204,7 +2215,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   align-items: stretch;
   box-shadow: var(--shadow-card);
 }
-@media (max-width: 1020px) {
+@media (max-width: 1120px) {
   .ov-hero { grid-template-columns: 1fr; }
 }
 .ov-hero-main {
@@ -2263,9 +2274,17 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
+  width: 100%;
 }
-@media (max-width: 1040px) {
+@media (max-width: 1120px) {
   .ov-grid-2 { grid-template-columns: 1fr; }
+}
+@container (max-width: 1060px) {
+  .ov-grid-2,
+  .ov-hero,
+  .ov-handoff-grid {
+    grid-template-columns: 1fr;
+  }
 }
 .ov-card-body {
   padding: 13px 16px 15px;
@@ -2306,8 +2325,11 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .ov-handoff-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
   gap: 10px;
+}
+@media (max-width: 1080px) {
+  .ov-handoff-grid { grid-template-columns: 1fr; }
 }
 .ov-copy-card {
   background: var(--surface-sub);
@@ -2361,6 +2383,11 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .ov-card-body .cmp-table.is-wide th {
   white-space: nowrap;
+}
+@media (max-width: 960px) {
+  .ov-card-body .cmp-table.is-wide th {
+    white-space: normal;
+  }
 }
 
 /* ---------- TAB 1: COMPACT DENSITY, PERIOD CHIP, LEGEND & ANCESTOR CONTEXT ---------- */
@@ -2638,8 +2665,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.22); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.36); }
 
-@media (max-width: 960px) {
-  .topbar { grid-template-columns: 1fr; height: auto; padding: 10px 16px; gap: 10px; }
+@media (max-width: 1100px) {
+  .topbar { grid-template-columns: 1fr; height: auto; padding: 10px 16px; gap: 8px; }
   .toolbar { justify-content: flex-start; flex-wrap: wrap; }
+  .nav-tabs { flex-wrap: wrap; }
   .page { padding: 14px 16px 28px; }
 }

@@ -2525,6 +2525,11 @@
       const left = anchor === "start" ? lx : (anchor === "end" ? lx - w : lx - w / 2);
       return { left, right: left + w, top: ly - h + 2, bottom: ly + 3 };
     };
+    const estTextW = (str, ascPx = 6.8) => {
+      let w = 10;
+      for (const ch of String(str || "")) w += ch.charCodeAt(0) > 127 ? 11.2 : ascPx;
+      return Math.max(28, w);
+    };
     if (base) {
       const by = primaryScore(base);
       const bx = base.metrics ? base.metrics[xKey] : null;
@@ -2538,7 +2543,7 @@
         const ty = Math.max(pad.t + 11, yy - 6);
         baseHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--emerald)" stroke-opacity="0.45" stroke-dasharray="4 4" stroke-width="1.2" />`;
         baseHtml += `<text x="${tx}" y="${ty}" text-anchor="${anchor}" fill="var(--emerald)" font-size="10" font-weight="600" class="mono">${esc(bText)}</text>`;
-        placedBoxes.push(boxFromLabel(tx, ty, anchor, Math.max(40, bText.length * 7.2), 13));
+        placedBoxes.push(boxFromLabel(tx, ty, anchor, estTextW(bText, 6.4), 14));
       }
       if (isNum(bx)) {
         const xx = sx(bx);
@@ -2611,10 +2616,11 @@
       }
     }
 
-    const boxesOverlap = (a, b, margin = 6) => !(
-      a.right + margin < b.left || b.right + margin < a.left ||
-      a.bottom + margin < b.top || b.bottom + margin < a.top
-    );
+    const overlapArea = (a, b, margin = 5) => {
+      const ox = Math.min(a.right + margin, b.right + margin) - Math.max(a.left, b.left);
+      const oy = Math.min(a.bottom + margin, b.bottom + margin) - Math.max(a.top, b.top);
+      return (ox > 0 && oy > 0) ? (ox * oy) : 0;
+    };
     const pointHitsBox = (pt, box, r = 9) => (
       pt.px + r > box.left && pt.px - r < box.right &&
       pt.py + r > box.top && pt.py - r < box.bottom
@@ -2625,8 +2631,8 @@
       const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
       const color = p.grave ? "#fb7185" : (p.node.is_baseline ? "#34d399" : sm.color);
       const lbl = p.node.id;
-      const estW = Math.max(28, lbl.length * 7.8 + 10);
-      const estH = 16;
+      const estW = estTextW(lbl, 7.2);
+      const estH = 15;
 
       const candidates = [
         { lx: cx + 11, ly: cy + 3.5, anchor: "start",  pen: 0 },
@@ -2634,15 +2640,17 @@
         { lx: cx,      ly: cy + 19,  anchor: "middle", pen: 1.5 },
         { lx: cx - 11, ly: cy + 3.5, anchor: "end",    pen: 2 },
       ];
-      const dyOffsets = [0, -18, 22, -36, 40, -56, 60, -78, 82];
+      const dyOffsets = [0, -17, 19, -34, 36, -52, 54, -70, 72, 92, 112, 132, 152];
       const dxSpecs = [
         { dx: 13, anchor: "start" },
         { dx: -13, anchor: "end" },
-        { dx: 38, anchor: "start" },
-        { dx: -38, anchor: "end" },
-        { dx: 74, anchor: "start" },
-        { dx: -74, anchor: "end" },
-        { dx: 114, anchor: "start" },
+        { dx: 0, anchor: "middle" },
+        { dx: 36, anchor: "start" },
+        { dx: -36, anchor: "end" },
+        { dx: 72, anchor: "start" },
+        { dx: -72, anchor: "end" },
+        { dx: -116, anchor: "end" },
+        { dx: 116, anchor: "start" },
       ];
       for (const dy of dyOffsets) {
         for (const sp of dxSpecs) {
@@ -2652,22 +2660,38 @@
           candidates.push({ lx, ly, anchor: sp.anchor, pen: 2.5 + dist * 0.14 });
         }
       }
+      // Guaranteed fallback vertical rail along right/left edges so dense clusters always find a 0-overlap slot
+      for (let ry = pad.t + 16; ry <= H - pad.b - 8; ry += 18) {
+        const rxEnd = W - pad.r - 4;
+        candidates.push({ lx: rxEnd, ly: ry, anchor: "end", pen: 8 + Math.hypot(rxEnd - cx, ry - cy) * 0.15 });
+        const rxMid = Math.max(pad.l + estW + 6, Math.min(W - pad.r - 4, cx - 12));
+        candidates.push({ lx: rxMid, ly: ry, anchor: "end", pen: 6 + Math.hypot(rxMid - cx, ry - cy) * 0.15 });
+        const lxStart = pad.l + 6;
+        candidates.push({ lx: lxStart, ly: ry, anchor: "start", pen: 10 + Math.hypot(lxStart - cx, ry - cy) * 0.15 });
+      }
 
       let best = candidates[0], bestScore = Infinity;
       for (const cand of candidates) {
         const box = boxFromLabel(cand.lx, cand.ly, cand.anchor, estW, estH);
         let score = cand.pen;
-        if (box.left < pad.l + 2 || box.right > W - pad.r - 2 || box.top < pad.t + 2 || box.bottom > H - pad.b - 2) score += 5000;
-        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 6)) score += 2500;
-        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 7 : 10)) score += 450;
+        if (box.left < pad.l + 2 || box.right > W - pad.r - 2 || box.top < pad.t + 2 || box.bottom > H - pad.b - 2) {
+          score += 50000;
+        }
+        for (const prev of placedBoxes) {
+          const area = overlapArea(box, prev, 5);
+          if (area > 0) score += 8000 + area * 12;
+        }
+        for (const other of renderedPts) {
+          if (pointHitsBox(other, box, other.node.id === p.node.id ? 7 : 10)) score += 600;
+        }
         if (score < bestScore) { bestScore = score; best = cand; }
       }
       placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
 
       const dist = Math.hypot(best.lx - cx, best.ly - cy);
       const leaderEndX = best.anchor === "start" ? best.lx - 3 : (best.anchor === "end" ? best.lx + 3 : best.lx);
-      const leader = dist > 18
-        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${leaderEndX.toFixed(1)}" y2="${(best.ly - 3.5).toFixed(1)}" stroke="rgba(148,163,184,0.42)" stroke-width="0.95" stroke-dasharray="2 2" />` : "";
+      const leader = dist > 14
+        ? `<line x1="${cx.toFixed(1)}" y1="${cy.toFixed(1)}" x2="${leaderEndX.toFixed(1)}" y2="${(best.ly - 3.5).toFixed(1)}" stroke="rgba(148,163,184,0.52)" stroke-width="1" stroke-dasharray="2.5 2" />` : "";
 
       let marker = "";
       if (p.grave) {
@@ -3158,6 +3182,13 @@
     $("drawer-backdrop").classList.add("open");
     $("drawer").classList.add("open");
     $("drawer").setAttribute("aria-hidden", "false");
+    const sc = $("drawer-content");
+    if (sc) {
+      sc.scrollTop = 0;
+      requestAnimationFrame(() => {
+        if ($("drawer-content")) $("drawer-content").scrollTop = 0;
+      });
+    }
   }
 
   function closeDrawer() {
