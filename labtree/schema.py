@@ -298,6 +298,20 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
         out["extra_tables"] = [t for t in raw_et if isinstance(t, dict)] if isinstance(raw_et, list) else []
     if "protocol" in out and out["protocol"] is not None and not isinstance(out["protocol"], dict):
         out["protocol"] = None
+    if "period" in out:
+        p = out.get("period")
+        out["period"] = str(p).strip() if isinstance(p, str) and p.strip() else ""
+    if "dynamics" in out:
+        raw_dyn = out["dynamics"]
+        if isinstance(raw_dyn, list):
+            out["dynamics"] = [d for d in raw_dyn if isinstance(d, dict)]
+        elif isinstance(raw_dyn, dict):
+            out["dynamics"] = [raw_dyn]
+        else:
+            out["dynamics"] = []
+    if "case_studies" in out:
+        raw_cs = out["case_studies"]
+        out["case_studies"] = [c for c in raw_cs if isinstance(c, dict)] if isinstance(raw_cs, list) else []
 
     owner = out.get("owner_session_id")
     out["owner_session_id"] = str(owner).strip() if isinstance(owner, str) and owner.strip() else None
@@ -434,5 +448,16 @@ def migrate_v3_to_v4(
         state["comparison_matrices"] = [m for m in raw_matrices if isinstance(m, dict)]
     elif "comparison_matrices" in state:
         state["comparison_matrices"] = []
+
+    if "overview" in state and state["overview"] is not None and not isinstance(state["overview"], dict):
+        state["overview"] = None
+    if "glossary" in state:
+        raw_gl = state.get("glossary")
+        state["glossary"] = [g for g in raw_gl if isinstance(g, dict)] if isinstance(raw_gl, list) else []
+    if "cluster_snapshot" in state and state["cluster_snapshot"] is not None and not isinstance(state["cluster_snapshot"], dict):
+        state["cluster_snapshot"] = None
+    if "methodology_warnings" in state:
+        raw_mw = state.get("methodology_warnings")
+        state["methodology_warnings"] = [w for w in raw_mw if isinstance(w, (str, dict))] if isinstance(raw_mw, list) else []
 
     return state

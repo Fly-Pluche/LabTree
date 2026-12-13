@@ -25,6 +25,9 @@
   </div>
 
   <nav class="nav-tabs" role="tablist" aria-label="主视图切换">
+    <button type="button" class="nav-tab" data-tab="overview" role="tab" aria-selected="false" id="tab-btn-overview" style="display:none;">
+      🧭 接手必读
+    </button>
     <button type="button" class="nav-tab active" data-tab="tree" role="tab" aria-selected="true" id="tab-btn-tree">
       🌳 实验分支树
     </button>
@@ -52,7 +55,8 @@
     <button class="btn btn-ghost btn-icon" id="btn-lang" type="button" title="Switch EN / 中文 (l)" aria-label="Language" style="font-size:11px;font-weight:700;">中</button>
     <button class="btn btn-ghost btn-icon" id="btn-theme" type="button" title="切换深色 / 浅色主题 (t)" aria-label="切换主题">☀️</button>
     <button class="btn btn-ghost btn-icon" id="btn-shortcuts" type="button" title="快捷键说明 (?)" aria-label="快捷键">?</button>
-    <button class="btn btn-ghost" id="btn-copy-brief" type="button" title="复制 ≤500-token 研究简报到剪贴板 (c)">📋 简报</button>
+    <button class="btn btn-ghost" id="btn-glossary" type="button" title="项目术语词典 (g)" style="display:none;">📖 术语</button>
+    <button class="btn btn-ghost" id="btn-copy-brief" type="button" title="预览并复制 ≤500-token 研究简报 (c)">📋 简报</button>
     <button class="btn btn-ghost" id="btn-export" type="button" title="导出离线只读交互 HTML">导出</button>
   </div>
 </header>
@@ -60,12 +64,16 @@
 <main class="page">
   <div id="global-error-slot"></div>
 
+  <!-- TAB 0: 接手必读 / 项目总览（按 state.overview 自动启用） -->
+  <section class="tab-view" id="view-overview" role="tabpanel"></section>
+
   <!-- TAB 1: 实验分支树（默认首屏） -->
   <section class="tab-view active" id="view-tree" role="tabpanel"></section>
 
   <!-- TAB 2: 指标对比 -->
   <section class="tab-view" id="view-compare" role="tabpanel">
     <div id="compare-matrices-slot"></div>
+    <div id="compare-warnings-slot"></div>
     <div id="compare-cohort-bar" class="cohort-bar" style="display:none;"></div>
     <div class="compare-grid">
       <div class="panel">
@@ -150,15 +158,58 @@
     </div>
     <div class="kbd-grid">
       <div class="kbd-row"><span>搜索分支 / 依据 / 节点</span><kbd class="kbd-key">/</kbd></div>
-      <div class="kbd-row"><span>切换主视图（树 / 对比 / 队列）</span><span><kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd></span></div>
+      <div class="kbd-row"><span>切换主视图（总览 / 树 / 对比 / 集群）</span><span><kbd class="kbd-key">0</kbd> <kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd></span></div>
+      <div class="kbd-row"><span>打开项目术语词典</span><kbd class="kbd-key">g</kbd></div>
       <div class="kbd-row"><span>新建实验分支</span><kbd class="kbd-key">n</kbd></div>
       <div class="kbd-row"><span>刷新远端实时状态</span><kbd class="kbd-key">r</kbd></div>
       <div class="kbd-row"><span>切换深色 / 浅色主题</span><kbd class="kbd-key">t</kbd></div>
-      <div class="kbd-row"><span>复制 ≤500-token 研究简报</span><kbd class="kbd-key">c</kbd></div>
+      <div class="kbd-row"><span>打开一页研究交接简报（支持预览与复制）</span><kbd class="kbd-key">c</kbd></div>
       <div class="kbd-row"><span>画布缩放 / 重置 100%（支持 ⌘/Ctrl+滚轮、拖空白平移）</span><span><kbd class="kbd-key">-</kbd> <kbd class="kbd-key">+</kbd> <kbd class="kbd-key">0</kbd></span></div>
       <div class="kbd-row"><span>关闭抽屉 / 清空搜索</span><kbd class="kbd-key">Esc</kbd></div>
       <div class="kbd-row"><span>打开 / 关闭此帮助</span><kbd class="kbd-key">?</kbd></div>
     </div>
+  </div>
+</div>
+
+<!-- One-Page Research Brief Preview Modal -->
+<div class="kbd-modal-backdrop" id="brief-modal-backdrop" aria-hidden="true">
+  <div class="rich-modal brief-modal" role="dialog" aria-modal="true" aria-label="研究交接简报预览">
+    <div class="kbd-modal-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>📋 一页研究交接简报</span>
+        <span class="pill pill-muted mono" id="brief-meta-badge">≤500 token</span>
+      </div>
+      <button type="button" class="drawer-close" id="brief-modal-close" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="rich-modal-body">
+      <div class="brief-hint">可直接粘贴给新接手算法工程师、评审同事或下一轮 Agent 会话，同步主问题、基线、分支、关键信念与墓地红线。</div>
+      <pre class="brief-pre mono" id="brief-preview-text"></pre>
+    </div>
+    <div class="rich-modal-foot">
+      <button type="button" class="btn btn-primary" id="btn-brief-modal-copy">📋 一键复制到剪贴板</button>
+      <button type="button" class="btn btn-ghost" id="btn-brief-modal-done">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- Searchable Glossary Modal -->
+<div class="kbd-modal-backdrop" id="glossary-modal-backdrop" aria-hidden="true">
+  <div class="rich-modal glossary-modal" role="dialog" aria-modal="true" aria-label="项目术语词典">
+    <div class="kbd-modal-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span>📖 项目术语与内部代号词典</span>
+        <span class="pill pill-muted mono" id="glossary-count-badge">0 词</span>
+      </div>
+      <button type="button" class="drawer-close" id="glossary-modal-close" title="关闭 (Esc)">×</button>
+    </div>
+    <div class="glossary-bar">
+      <div class="search-box" style="flex:1;min-width:200px;">
+        <span style="font-size:11.5px;color:var(--text-3);">🔍</span>
+        <input type="text" class="search-input" id="glossary-search-input" placeholder="搜索术语、代号或缩写（如 baseline / KL / OOD / gate）..." />
+      </div>
+      <div class="glossary-cats" id="glossary-cats"></div>
+    </div>
+    <div class="rich-modal-body" id="glossary-list-body"></div>
   </div>
 </div>
 

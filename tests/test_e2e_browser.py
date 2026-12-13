@@ -102,9 +102,12 @@ class TestBrowserE2E(unittest.TestCase):
             page.click("#btn-lang")
             self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
 
-            # Copy Brief button works cleanly without errors
+            # Brief preview modal opens cleanly with non-empty brief and closes via button
             page.click("#btn-copy-brief")
-            page.wait_for_timeout(150)
+            page.wait_for_selector("#brief-modal-backdrop.open")
+            self.assertGreater(len(page.locator("#brief-preview-text").inner_text().strip()), 20)
+            page.click("#brief-modal-close")
+            page.wait_for_timeout(120)
 
             # Simulated Sync advances progress cleanly
             page.click("#btn-refresh")

@@ -90,6 +90,9 @@ ALLOWED_BRANCH_FIELDS = frozenset({
     "comparison_table",
     "extra_tables",
     "protocol",
+    "period",
+    "dynamics",
+    "case_studies",
     "owner_session_id",
 })
 
@@ -647,6 +650,10 @@ class CockpitStore:
                 "branches": branches,
                 "beliefs": copy.deepcopy(state.get("beliefs") or []),
                 "comparison_matrices": copy.deepcopy(state.get("comparison_matrices") or []),
+                "overview": copy.deepcopy(state.get("overview")),
+                "glossary": copy.deepcopy(state.get("glossary") or []),
+                "cluster_snapshot": copy.deepcopy(state.get("cluster_snapshot")),
+                "methodology_warnings": copy.deepcopy(state.get("methodology_warnings") or []),
                 "ignored_ghosts": list(state.get("ignored_ghosts") or []),
             },
             "nodes": merged_nodes,
@@ -931,6 +938,15 @@ class CockpitStore:
                         target[key] = val
                     else:
                         raise ValidationError("extra_tables 必须是对象数组或 null")
+                elif key in ("dynamics", "case_studies"):
+                    if val is None:
+                        target[key] = []
+                    elif isinstance(val, list) and all(isinstance(x, dict) for x in val):
+                        target[key] = val
+                    elif key == "dynamics" and isinstance(val, dict):
+                        target[key] = [val]
+                    else:
+                        raise ValidationError(f"{key} 必须是对象数组或 null")
                 elif key in ("highlight_node_id", "owner_session_id"):
                     if val is None or (isinstance(val, str) and not val.strip()):
                         target[key] = None

@@ -18,6 +18,8 @@ META_OVERRIDE_KEYS = (
     "project",
     "title",
     "ui_lang",
+    "default_tab",
+    "hide_lang_toggle",
     "remote_label",
     "refresh_button_label",
     "tab_labels",
@@ -76,6 +78,7 @@ class GenericAdapter(ProjectAdapter):
             "remote_label": "远端同步",
             "refresh_button_label": "刷新远端",
             "tab_labels": {
+                "overview": "🧭 接手必读",
                 "tree": "🌳 实验分支树",
                 "compare": "📊 指标对比",
                 "ops": "🖥️ 远端队列 & 墓地",

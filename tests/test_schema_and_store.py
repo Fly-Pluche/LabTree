@@ -286,6 +286,52 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertEqual(nd["failure_modes"][0]["label"], "Length cap")
         self.assertEqual(nd["artifacts"][0]["path"], "checkpoints/iter_9/adapter")
 
+    def test_onboarding_overview_glossary_cluster_dynamics_and_cases(self) -> None:
+        # 1. Branch period, dynamics, and case_studies update & persistence
+        res_b = self.store.update_branch({
+            "id": "br_root",
+            "period": "11/30 – 12/04",
+            "dynamics": [
+                {
+                    "title": "Dev Curve",
+                    "spark_values": [68.3, 72.5, 78.4],
+                    "spark_labels": ["u0", "u5", "u9"],
+                    "columns": ["Step", "Dev"],
+                    "rows": [["u0", "68.3%"], ["u9", "78.4%"]],
+                }
+            ],
+            "case_studies": [
+                {"id": "ignite-524", "tag": "length-cap", "tone": "neg", "summary": "8192 truncation", "takeaway": "raise to 16384"}
+            ],
+        })
+        self.assertTrue(res_b["ok"])
+
+        # 2. Top-level overview, glossary, cluster_snapshot, methodology_warnings + project.json meta overrides
+        raw = json.loads(self.store.state_path.read_text(encoding="utf-8"))
+        raw["overview"] = {"headline": "Onboarding Guide", "sections": [{"title": "Reward"}]}
+        raw["glossary"] = [{"term": "TITO", "full": "Token-In-Token-Out", "category": "RL", "desc": "Exact token alignment"}]
+        raw["cluster_snapshot"] = {"title": "Cluster", "snapshot_at": "2026-12-13", "nodes": [{"name": "node-1"}]}
+        raw["methodology_warnings"] = [{"title": "Sample size", "detail": "p=0.201 not significant"}]
+        self.store.state_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        (self.store.base_dir / "project.json").write_text(
+            json.dumps({"project": "TestProj", "default_tab": "overview", "hide_lang_toggle": True}),
+            encoding="utf-8",
+        )
+        store2 = CockpitStore(self.store.base_dir)
+        merged = store2.get_merged_payload()
+
+        self.assertEqual(merged["adapter_meta"]["default_tab"], "overview")
+        self.assertTrue(merged["adapter_meta"]["hide_lang_toggle"])
+        self.assertEqual(merged["state"]["overview"]["headline"], "Onboarding Guide")
+        self.assertEqual(merged["state"]["glossary"][0]["term"], "TITO")
+        self.assertEqual(merged["state"]["cluster_snapshot"]["nodes"][0]["name"], "node-1")
+        self.assertEqual(merged["state"]["methodology_warnings"][0]["title"], "Sample size")
+        br = merged["state"]["branches"][0]
+        self.assertEqual(br["period"], "11/30 – 12/04")
+        self.assertEqual(len(br["dynamics"]), 1)
+        self.assertEqual(br["case_studies"][0]["id"], "ignite-524")
+
 
 if __name__ == "__main__":
     unittest.main()

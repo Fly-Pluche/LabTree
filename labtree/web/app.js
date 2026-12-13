@@ -7,6 +7,7 @@
     remote_label: "远端同步",
     refresh_button_label: "刷新远端",
     tab_labels: {
+      overview: "🧭 接手必读",
       tree: "🌳 实验分支树",
       compare: "📊 指标对比",
       ops: "🖥️ 远端队列 & 墓地",
@@ -57,7 +58,11 @@
     theme: "dark", // "dark" | "light"
     lang: "zh", // "zh" | "en"
     langExplicit: false,
-    activeTab: "tree", // "tree" | "compare" | "ops"
+    tabInitialized: false,
+    activeTab: "tree", // "overview" | "tree" | "compare" | "ops"
+    cardDensity: null, // null (auto) | "compact" | "detailed"
+    glossaryQuery: "",
+    glossaryCategory: "all",
     branchFilter: "all", // "all" | "running" | "pending" | "completed" | "negative"
     searchQuery: "",
     zoom: 1,
@@ -138,6 +143,8 @@
     }
     const copyBtn = $("btn-copy-brief");
     if (copyBtn) copyBtn.textContent = L("📋 简报", "📋 Brief");
+    const glossBtn = $("btn-glossary");
+    if (glossBtn) glossBtn.textContent = L("📖 术语", "📖 Glossary");
     const expBtn = $("btn-export");
     if (expBtn) expBtn.textContent = L("导出", "Export");
     const scTitle = $("scatter-title");
@@ -178,6 +185,102 @@
     if (!el) return;
     el.classList.toggle("open", Boolean(open));
     el.setAttribute("aria-hidden", open ? "false" : "true");
+  }
+
+  function openBriefModal(open) {
+    const el = $("brief-modal-backdrop");
+    if (!el) return;
+    if (open) {
+      const text = buildClientBrief();
+      const pre = $("brief-preview-text");
+      if (pre) pre.textContent = text;
+      const badge = $("brief-meta-badge");
+      if (badge) {
+        const estTok = Math.max(1, Math.round(text.length / 2.2));
+        badge.textContent = `${text.length} chars · ~${estTok} tok`;
+      }
+    }
+    el.classList.toggle("open", Boolean(open));
+    el.setAttribute("aria-hidden", open ? "false" : "true");
+  }
+
+  function renderGlossaryModalBody() {
+    const items = getGlossary();
+    const catsEl = $("glossary-cats");
+    const bodyEl = $("glossary-list-body");
+    const cntEl = $("glossary-count-badge");
+    if (!bodyEl) return;
+
+    const cats = [];
+    const seenCat = new Set();
+    for (const g of items) {
+      const c = String(g.category || "通用").trim();
+      if (c && !seenCat.has(c)) { seenCat.add(c); cats.push(c); }
+    }
+    if (ui.glossaryCategory !== "all" && !seenCat.has(ui.glossaryCategory)) {
+      ui.glossaryCategory = "all";
+    }
+    if (catsEl) {
+      catsEl.innerHTML = [
+        `<button type="button" class="filter-pill ${ui.glossaryCategory === "all" ? "active" : ""}" data-gcat="all">${L("全部", "All")} <span class="cnt mono">${items.length}</span></button>`,
+        ...cats.map((c) => {
+          const n = items.filter((g) => String(g.category || "通用").trim() === c).length;
+          return `<button type="button" class="filter-pill ${ui.glossaryCategory === c ? "active" : ""}" data-gcat="${esc(c)}">${esc(c)} <span class="cnt mono">${n}</span></button>`;
+        }),
+      ].join("");
+      catsEl.querySelectorAll("[data-gcat]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ui.glossaryCategory = btn.dataset.gcat;
+          renderGlossaryModalBody();
+        });
+      });
+    }
+
+    const q = (ui.glossaryQuery || "").trim().toLowerCase();
+    const filtered = items.filter((g) => {
+      const c = String(g.category || "通用").trim();
+      if (ui.glossaryCategory !== "all" && c !== ui.glossaryCategory) return false;
+      if (!q) return true;
+      return [g.term, g.full, g.category, g.desc].some((f) => f && String(f).toLowerCase().includes(q));
+    });
+
+    if (cntEl) cntEl.textContent = `${filtered.length}/${items.length} ${L("词", "terms")}`;
+
+    if (!filtered.length) {
+      bodyEl.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-3);">${L("未找到匹配术语", "No matching glossary terms")}</div>`;
+      return;
+    }
+
+    bodyEl.innerHTML = `
+      <div class="glossary-grid">
+        ${filtered.map((g) => `
+          <div class="gloss-card">
+            <div class="gloss-card-head">
+              <span class="gloss-term">${esc(g.term || "")}</span>
+              ${g.category ? `<span class="pill pill-muted">${esc(g.category)}</span>` : ""}
+            </div>
+            ${g.full ? `<div class="gloss-full">${esc(g.full)}</div>` : ""}
+            <div class="gloss-desc">${esc(g.desc || "")}</div>
+          </div>
+        `).join("")}
+      </div>`;
+  }
+
+  function openGlossaryModal(open, initialQuery = null) {
+    const el = $("glossary-modal-backdrop");
+    if (!el) return;
+    if (open) {
+      if (typeof initialQuery === "string") ui.glossaryQuery = initialQuery;
+      const inp = $("glossary-search-input");
+      if (inp) inp.value = ui.glossaryQuery;
+      renderGlossaryModalBody();
+    }
+    el.classList.toggle("open", Boolean(open));
+    el.setAttribute("aria-hidden", open ? "false" : "true");
+    if (open) {
+      const inp = $("glossary-search-input");
+      if (inp) setTimeout(() => inp.focus(), 30);
+    }
   }
 
   function activeCaveats(node) {
@@ -294,6 +397,38 @@
   function getComparisonMatrices() {
     return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.comparison_matrices))
       ? ui.payload.state.comparison_matrices : [];
+  }
+
+  function getOverview() {
+    const ov = ui.payload && ui.payload.state && ui.payload.state.overview;
+    return (ov && typeof ov === "object" && Object.keys(ov).length > 0) ? ov : null;
+  }
+
+  function hasOverview() {
+    return Boolean(getOverview());
+  }
+
+  function getGlossary() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.glossary))
+      ? ui.payload.state.glossary : [];
+  }
+
+  function getClusterSnapshot() {
+    const cs = ui.payload && ui.payload.state && ui.payload.state.cluster_snapshot;
+    return (cs && typeof cs === "object" && Object.keys(cs).length > 0) ? cs : null;
+  }
+
+  function getMethodologyWarnings() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.methodology_warnings))
+      ? ui.payload.state.methodology_warnings : [];
+  }
+
+  function getEffectiveDensity() {
+    if (ui.cardDensity === "compact" || ui.cardDensity === "detailed") return ui.cardDensity;
+    const cmpCount = getBranches().filter(
+      (b) => b && b.comparison_table && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0
+    ).length;
+    return cmpCount >= 6 ? "compact" : "detailed";
   }
 
   function getBranchBeliefs(branchId) {
@@ -529,6 +664,7 @@
   }
 
   function switchTab(tabName) {
+    if (tabName === "overview" && !hasOverview()) tabName = "tree";
     ui.activeTab = tabName;
     document.querySelectorAll(".nav-tab").forEach((btn) => {
       const active = btn.dataset.tab === tabName;
@@ -538,7 +674,11 @@
     document.querySelectorAll(".tab-view").forEach((sec) => {
       sec.classList.toggle("active", sec.id === `view-${tabName}`);
     });
-    if (tabName === "compare") {
+    if (tabName === "overview") {
+      renderOverviewTab();
+    } else if (tabName === "tree") {
+      renderTreeTab();
+    } else if (tabName === "compare") {
       renderCompareControls();
       renderScatter();
       renderScorecard();
@@ -564,9 +704,19 @@
     $("app-title").textContent = displayTitle;
     document.title = displayTitle;
 
+    const ovBtn = $("tab-btn-overview");
+    if (ovBtn) {
+      ovBtn.style.display = hasOverview() ? "inline-flex" : "none";
+      ovBtn.textContent = meta.tab_labels.overview || DEFAULT_META.tab_labels.overview;
+    }
     $("tab-btn-tree").textContent = meta.tab_labels.tree || DEFAULT_META.tab_labels.tree;
     $("tab-btn-compare").textContent = meta.tab_labels.compare || DEFAULT_META.tab_labels.compare;
     $("tab-label-ops").textContent = meta.tab_labels.ops || DEFAULT_META.tab_labels.ops;
+
+    const glossBtn = $("btn-glossary");
+    if (glossBtn) glossBtn.style.display = getGlossary().length > 0 ? "inline-flex" : "none";
+    const langBtn = $("btn-lang");
+    if (langBtn) langBtn.style.display = meta.hide_lang_toggle ? "none" : "inline-flex";
 
     if (!ui.refreshing) {
       $("refresh-label").textContent = meta.refresh_button_label || DEFAULT_META.refresh_button_label;
@@ -973,6 +1123,190 @@
     }
   }
 
+  /* ---------- TAB 0: 接手必读 / 项目总览 ---------- */
+  function renderOverviewSectionCard(sec) {
+    if (!sec || typeof sec !== "object") return "";
+    const kvHtml = (sec.kv && typeof sec.kv === "object" && Object.keys(sec.kv).length)
+      ? renderProtocolGrid(sec.kv) : "";
+    const bulletsHtml = (Array.isArray(sec.bullets) && sec.bullets.length)
+      ? `<ul class="detail-list">${sec.bullets.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
+    const formulaHtml = sec.formula_box
+      ? `<div class="ov-formula">${esc(sec.formula_box)}</div>` : "";
+    const tableHtml = sec.table ? renderComparisonTable(sec.table, { wide: true, hideTitle: true }) : "";
+    const calloutHtml = sec.callout
+      ? `<div class="ov-callout ${sec.callout_tone ? `is-${esc(sec.callout_tone)}` : ""}">${esc(sec.callout)}</div>` : "";
+
+    return `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>${sec.icon ? `${esc(sec.icon)} ` : ""}${esc(sec.title || "")}</span>
+            ${sec.subtitle ? `<span class="panel-hint">${esc(sec.subtitle)}</span>` : ""}
+          </div>
+          ${sec.badge ? `<span class="pill pill-muted">${esc(sec.badge)}</span>` : ""}
+        </div>
+        <div class="ov-card-body">
+          ${sec.summary ? `<div style="font-size:12.5px;color:var(--text-body);line-height:1.55;">${esc(sec.summary)}</div>` : ""}
+          ${formulaHtml}
+          ${kvHtml}
+          ${bulletsHtml}
+          ${tableHtml}
+          ${calloutHtml}
+        </div>
+      </div>`;
+  }
+
+  function renderOverviewTab() {
+    const container = $("view-overview");
+    if (!container) return;
+    const ov = getOverview();
+    if (!ov) {
+      container.innerHTML = "";
+      return;
+    }
+    const meta = getMeta();
+    const ns = getNorthStar();
+    const glossary = getGlossary();
+    const champ = (ov.current_champion && typeof ov.current_champion === "object") ? ov.current_champion : null;
+    const sections = Array.isArray(ov.sections) ? ov.sections : [];
+    const handoff = Array.isArray(ov.engineering_handoff) ? ov.engineering_handoff : [];
+
+    const heroHtml = `
+      <div class="ov-hero">
+        <div class="ov-hero-main">
+          <div class="hero-eyebrow">${esc(ov.eyebrow || "🧭 零背景算法工程师接手必读")}</div>
+          <h1 class="ov-hero-title">${esc(ov.headline || ns.p0_question || meta.title)}</h1>
+          ${ov.summary ? `<div class="ov-hero-summary">${esc(ov.summary)}</div>` : ""}
+          <div class="ov-quick-actions">
+            <button type="button" class="btn btn-primary" data-ov-jump="tree">🌳 进入实验分支树 →</button>
+            <button type="button" class="btn btn-ghost" data-ov-jump="compare">📊 看全量指标对比</button>
+            <button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ 集群拓扑 &amp; 墓地</button>
+            ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">📖 术语词典 (${glossary.length} 词)</button>` : ""}
+            <button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 预览交接简报</button>
+          </div>
+        </div>
+        ${champ ? `
+          <div class="ov-champ-card" ${champ.node_id ? `data-ov-open-node="${esc(champ.node_id)}" style="cursor:pointer;" title="点击查看当前冠军节点详情"` : ""}>
+            <div>
+              <div class="ov-champ-k">${esc(champ.kicker || "🏆 当前推荐线上 / 主线冠军")}</div>
+              <div class="ov-champ-val mono">${esc(champ.metric || "")}</div>
+              <div style="font-size:12.5px;font-weight:650;color:var(--text);margin-top:3px;">${esc(champ.name || "")}</div>
+            </div>
+            ${champ.detail ? `<div class="ov-champ-sub">${esc(champ.detail)}</div>` : ""}
+            ${champ.caveat ? `<div class="ov-callout" style="padding:6px 9px;font-size:11px;">${esc(champ.caveat)}</div>` : ""}
+          </div>` : ""}
+      </div>`;
+
+    const sectionsHtml = sections.length
+      ? `<div class="ov-grid-2">${sections.map(renderOverviewSectionCard).join("")}</div>` : "";
+
+    const dm = ov.decision_matrix && typeof ov.decision_matrix === "object" ? ov.decision_matrix : null;
+    const decisionHtml = dm ? `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>🎯 ${esc(dm.title || "下一步三选一决策矩阵")}</span>
+            ${dm.subtitle ? `<span class="panel-hint">${esc(dm.subtitle)}</span>` : ""}
+          </div>
+          ${dm.badge ? `<span class="pill pill-p0">${esc(dm.badge)}</span>` : ""}
+        </div>
+        <div class="ov-card-body">
+          ${renderComparisonTable(dm, { wide: true, hideTitle: true })}
+          ${ov.recommended_sequence ? `<div class="ov-callout is-emerald"><b>推荐推进顺序：</b>${esc(ov.recommended_sequence)}</div>` : ""}
+        </div>
+      </div>` : "";
+
+    const ds = ov.dataset_map && typeof ov.dataset_map === "object" ? ov.dataset_map : null;
+    const datasetHtml = ds ? `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>🗂️ ${esc(ds.title || "评测集与训练池全图")}</span>
+            ${ds.subtitle ? `<span class="panel-hint">${esc(ds.subtitle)}</span>` : ""}
+          </div>
+          ${ds.badge ? `<span class="pill pill-muted">${esc(ds.badge)}</span>` : ""}
+        </div>
+        <div class="ov-card-body">
+          ${renderComparisonTable(ds, { wide: true, hideTitle: true })}
+          ${ov.dataset_note ? `<div class="ov-callout">${esc(ov.dataset_note)}</div>` : ""}
+        </div>
+      </div>` : "";
+
+    const handoffHtml = handoff.length ? `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>🛠️ ${esc(ov.handoff_title || "可复现工程入口（代码仓 / 脚本 / 冠军权重）")}</span>
+            <span class="panel-hint">所有路径与 Commit 均取自实测档案 · 点击右侧一键复制</span>
+          </div>
+          <span class="pill pill-muted mono">${handoff.length} 项</span>
+        </div>
+        <div class="ov-card-body">
+          <div class="ov-handoff-grid">
+            ${handoff.map((item, idx) => `
+              <div class="ov-copy-card">
+                <div class="ov-copy-head">
+                  <span class="ov-copy-label">${esc(item.label || "入口")}</span>
+                  ${item.copy_value ? `<button type="button" class="copy-mini-btn" data-ov-copy="${idx}">📋 复制</button>` : ""}
+                </div>
+                ${item.value ? `<div class="ov-copy-code">${esc(item.value)}</div>` : ""}
+                ${item.note ? `<div class="ov-copy-note">${esc(item.note)}</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </div>` : "";
+
+    const glossaryPreviewHtml = glossary.length ? `
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>📖 高频内部术语速查</span>
+            <span class="panel-hint">消灭代号黑话 · 随时按快捷键 g 或点击顶部「📖 术语」搜索全部 ${glossary.length} 条</span>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-ov-glossary-all">打开完整词典 (${glossary.length} 词) →</button>
+        </div>
+        <div class="ov-card-body">
+          <div class="glossary-grid">
+            ${glossary.slice(0, 6).map((g) => `
+              <div class="gloss-card">
+                <div class="gloss-card-head">
+                  <span class="gloss-term">${esc(g.term || "")}</span>
+                  ${g.category ? `<span class="pill pill-muted">${esc(g.category)}</span>` : ""}
+                </div>
+                ${g.full ? `<div class="gloss-full">${esc(g.full)}</div>` : ""}
+                <div class="gloss-desc">${esc(g.desc || "")}</div>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      </div>` : "";
+
+    container.innerHTML = `<div class="ov-wrap">${heroHtml}${sectionsHtml}${decisionHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}</div>`;
+
+    container.querySelectorAll("[data-ov-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => switchTab(btn.dataset.ovJump));
+    });
+    container.querySelectorAll("[data-ov-open-node]").forEach((el) => {
+      el.addEventListener("click", () => openNodeDrawer(el.dataset.ovOpenNode));
+    });
+    container.querySelectorAll("[data-open-node]").forEach((el) => {
+      el.addEventListener("click", () => openNodeDrawer(el.dataset.openNode));
+    });
+    container.querySelectorAll("[data-ov-copy]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const item = handoff[Number(btn.dataset.ovCopy)];
+        if (item && item.copy_value) copyText(item.copy_value, `已复制：${item.label || "路径"}`);
+      });
+    });
+    const ovGloss = $("btn-ov-glossary");
+    if (ovGloss) ovGloss.addEventListener("click", () => openGlossaryModal(true));
+    const ovGlossAll = $("btn-ov-glossary-all");
+    if (ovGlossAll) ovGlossAll.addEventListener("click", () => openGlossaryModal(true));
+    const ovBrief = $("btn-ov-brief");
+    if (ovBrief) ovBrief.addEventListener("click", () => openBriefModal(true));
+  }
+
   function renderTreeTab() {
     const container = $("view-tree");
     const meta = getMeta();
@@ -984,6 +1318,8 @@
     const sessionMap = getSessionMap();
     const discovered = getDiscoveredNodes();
     const hints = getLedgerHints();
+    const anyCmpTables = branches.some((b) => b && b.comparison_table && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0);
+    const density = getEffectiveDensity();
 
     const heroQuestion = story.hero_question || ns.p0_question || meta.title || "实验分支总览";
     const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? ns.p0_question : "");
@@ -992,7 +1328,10 @@
     const heroHtml = `
       <div class="hero-strip">
         <div class="hero-left">
-          <div class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
+            ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 零背景接手必读（架构 / Reward / 决策 / 术语）→</button>` : ""}
+          </div>
           <h1 class="hero-question">${esc(heroQuestion)}</h1>
           ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
         </div>
@@ -1000,7 +1339,7 @@
       </div>
     `;
 
-    // Branch Filter, Search, Zoom & Action Toolbar
+    // Branch Filter, Search, Density, Zoom & Action Toolbar
     const filterDefs = [
       { key: "all",       label: L("全部分支", "All Branches"),             cnt: branches.length },
       { key: "running",   label: L("🔥 进行中", "🔥 Running"),              cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
@@ -1022,6 +1361,11 @@
           `).join("")}
         </div>
         <div class="toolbar-right-controls">
+          ${anyCmpTables ? `
+            <div class="density-seg" title="${L("切换卡片视图密度：紧凑概览适合看整棵分支树，完整明细直接展开所有对照表", "Switch card density: Compact for full-tree overview, Detailed for inline tables")}">
+              <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑概览", "Compact")}</button>
+              <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整明细", "Detailed")}</button>
+            </div>` : ""}
           <div class="search-box">
             <span style="font-size:11.5px;color:var(--text-3);">🔍</span>
             <input type="text" class="search-input" id="branch-search-input" value="${esc(ui.searchQuery)}" placeholder="${L("搜索分支 / 依据 / 节点", "Search branches / nodes")}" aria-label="${L("搜索分支", "Search branches")}" />
@@ -1079,15 +1423,34 @@
     }
 
     // Divergent Recursive Branch Tree (Filter + Search + Subtree Collapse)
-    const matched = branches.filter(
+    // Status filter retains causal ancestors (visually dimmed with explicit badge) so tree topology stays clear;
+    // Search keeps strict direct matches so instant lookup stays razor-sharp.
+    const directMatched = branches.filter(
       (b) => branchMatchesFilter(b, ui.branchFilter) && branchMatchesSearch(b, qTrim, nodeMap)
     );
-    const matchedIds = new Set(matched.map((b) => b.id));
+    const directMatchedIds = new Set(directMatched.map((b) => b.id));
+    const ancestorCtxIds = new Set();
+    if (ui.branchFilter !== "all" && !qTrim) {
+      for (const b of directMatched) {
+        let curPid = b.parent_id;
+        const guard = new Set();
+        while (curPid && !guard.has(curPid)) {
+          guard.add(curPid);
+          if (!directMatchedIds.has(curPid) && branchMap.has(curPid)) {
+            ancestorCtxIds.add(curPid);
+          }
+          const parentObj = branchMap.get(curPid);
+          curPid = parentObj ? parentObj.parent_id : null;
+        }
+      }
+    }
+    const visibleBranches = branches.filter((b) => directMatchedIds.has(b.id) || ancestorCtxIds.has(b.id));
+    const visibleIds = new Set(visibleBranches.map((b) => b.id));
     const childrenMap = new Map();
     const roots = [];
 
-    for (const b of matched) {
-      if (b.parent_id && matchedIds.has(b.parent_id)) {
+    for (const b of visibleBranches) {
+      if (b.parent_id && visibleIds.has(b.parent_id)) {
         if (!childrenMap.has(b.parent_id)) childrenMap.set(b.parent_id, []);
         childrenMap.get(b.parent_id).push(b);
       } else {
@@ -1104,13 +1467,14 @@
       const kids = childrenMap.get(branch.id) || [];
       const isCollapsed = !qTrim && ui.collapsedBranches.has(branch.id);
       const showKids = kids.length > 0 && !isCollapsed;
-      const missingParent = isFiltered && branch.parent_id && !matchedIds.has(branch.parent_id)
+      const missingParent = isFiltered && branch.parent_id && !visibleIds.has(branch.parent_id)
         ? branchMap.get(branch.parent_id) : null;
+      const isAncestorCtx = ancestorCtxIds.has(branch.id);
 
       return `
         <div class="tree-node ${showKids ? "has-children" : ""}">
           <div class="branch-card-wrap">
-            ${renderBranchCard(branch, depth, nodeMap, sessionMap, missingParent, isFiltered, kids.length, isCollapsed, Boolean(qTrim))}
+            ${renderBranchCard(branch, depth, nodeMap, sessionMap, missingParent, isFiltered, kids.length, isCollapsed, Boolean(qTrim), density, isAncestorCtx)}
           </div>
           ${showKids ? `
             <div class="tree-children">
@@ -1125,7 +1489,7 @@
     }
 
     let treeBodyHtml = "";
-    if (!matched.length) {
+    if (!directMatched.length) {
       treeBodyHtml = `
         <div class="panel" style="padding:36px 20px;text-align:center;color:var(--text-3);">
           ${qTrim ? `未找到匹配「${esc(qTrim)}」的实验分支` : `当前筛选条件下暂无实验分支${!ui.staticMode ? " — 点击右上角「+ 新建分支」随时记下新的实验想法" : ""}`}
@@ -1134,18 +1498,33 @@
       treeBodyHtml = `
         <div class="tree-viewport">
           <div class="tree-zoom-sizer">
-            <div class="tree-forest">
+            <div class="tree-forest ${density === "compact" ? "is-compact" : ""}">
               ${roots.map((r) => renderTreeNode(r, 0)).join("")}
             </div>
           </div>
         </div>`;
     }
 
+    const filterCountNote = (ui.branchFilter !== "all" && !qTrim && ancestorCtxIds.size > 0)
+      ? `<span class="mono" style="color:var(--pill-run-text);">命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）</span>`
+      : (anyCmpTables ? `<span>${density === "compact" ? L("紧凑概览：显示每支核心结论，点「完整明细」或卡片「展开明细表」看全表", "Compact mode: core KPIs shown; switch to Detailed for full inline tables") : L("完整明细：已展开全部对照表，可切「紧凑概览」浏览全局拓扑", "Detailed mode: full tables inline")}</span>` : "");
+
+    const legendStripHtml = `
+      <div class="tree-legend-strip">
+        <div class="tree-legend-items">
+          <span class="tl-item"><span class="tl-swatch s-done"></span>${L("已完赛", "Done")}</span>
+          <span class="tl-item"><span class="tl-swatch s-run"></span>${L("进行中", "Running")}</span>
+          <span class="tl-item"><span class="tl-swatch s-plan"></span>${L("待启动 / 暂停（虚线）", "Planned / Paused")}</span>
+          <span class="tl-item"><span class="tl-swatch s-fail"></span>${L("失败 / 止损", "Failed / Stopped")}</span>
+        </div>
+        <div>${filterCountNote}</div>
+      </div>`;
+
     const ghosts = (ui.payload && ui.payload.ghost_queues) || [];
     const graveCount = getNodes().filter(isGraveNode).length;
     const footHtml = `
       <div class="story-foot">
-        <span>${L(`点击分支标题查看详情与发现 · 点击实验行可下钻参数与运行日志 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch title to inspect findings · click any run row for metrics & logs · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)}</span>
+        <span>${L(`点击分支标题查看详情、训练曲线与案例 · 点击实验芯片下钻参数与路径 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch title to inspect findings · click any run row for metrics & logs · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)}</span>
         <span>·</span>
         <button type="button" class="foot-link" data-jump-tab="compare">${esc(meta.tab_labels.compare)} →</button>
         <span>·</span>
@@ -1155,11 +1534,17 @@
       </div>
     `;
 
-    container.innerHTML = `${heroHtml}${toolbarHtml}${syncBannerHtml}${treeBodyHtml}${footHtml}`;
+    container.innerHTML = `${heroHtml}${toolbarHtml}${syncBannerHtml}${treeBodyHtml}${legendStripHtml}${footHtml}`;
     applyTreeZoom();
     wireTreeCanvasInteractions(container.querySelector(".tree-viewport"));
 
     // Wire events
+    container.querySelectorAll("[data-density]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.cardDensity = btn.dataset.density;
+        renderTreeTab();
+      });
+    });
     container.querySelectorAll("[data-bfilter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         ui.branchFilter = btn.dataset.bfilter;
@@ -1295,12 +1680,54 @@
     });
   }
 
-  function renderBranchCard(b, depth, nodeMap, sessionMap, missingParent, isFiltered, childCount = 0, isCollapsed = false, isSearchHit = false) {
+  function renderCompactTableSummary(b) {
+    const tbl = b && b.comparison_table;
+    if (!tbl || !Array.isArray(tbl.rows) || !tbl.rows.length) return "";
+    const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
+    const deltaCol = typeof tbl.delta_col === "number"
+      ? tbl.delta_col
+      : cols.findIndex((c) => /Δ|delta|变化|增益|差值|结论/i.test(String(c)));
+    const hlRow = tbl.rows.find((r) => r && !Array.isArray(r) && r.highlight) || tbl.rows[0];
+    const isObj = hlRow && !Array.isArray(hlRow);
+    const cells = isObj ? (Array.isArray(hlRow.cells) ? hlRow.cells : []) : (Array.isArray(hlRow) ? hlRow : []);
+    const rowTitle = cells[0] || tbl.title || "";
+    const deltaVal = (deltaCol > 0 && cells[deltaCol] !== undefined) ? String(cells[deltaCol]) : "";
+    const tone = classifyDeltaTone(deltaVal, isObj ? hlRow.tone : null);
+    const metricParts = [];
+    for (let i = 1; i < cells.length; i++) {
+      if (i === deltaCol) continue;
+      if (cells[i] !== undefined && cells[i] !== null && String(cells[i]).trim() !== "" && String(cells[i]).trim() !== "—") {
+        metricParts.push(`${cols[i] || ""}: ${cells[i]}`);
+      }
+      if (metricParts.length >= 2) break;
+    }
+    const cardKey = `card:${b.id}`;
+    return `
+      <div class="compact-kpi-box">
+        <div class="compact-kpi-top">
+          <span class="compact-kpi-label">${esc(rowTitle)}</span>
+          ${deltaVal ? `<span class="cmp-delta ${tone} mono">${esc(deltaVal)}</span>` : ""}
+        </div>
+        ${metricParts.length ? `<div class="compact-kpi-val mono">${esc(metricParts.join(" · "))}</div>` : ""}
+        ${tbl.stats_note ? `<div class="compact-kpi-sub mono">${esc(tbl.stats_note)}</div>` : ""}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
+          <button type="button" class="cmp-expand-btn" data-toggle-cmp-table="${esc(cardKey)}">
+            📊 ${L(`展开本支对照表 (${tbl.rows.length} 行) ▾`, `Expand table (${tbl.rows.length} rows) ▾`)}
+          </button>
+          <button type="button" class="cmp-expand-btn" data-inspect-branch="${esc(b.id)}">
+            ${L("全量明细 →", "Full Details →")}
+          </button>
+        </div>
+      </div>`;
+  }
+
+  function renderBranchCard(b, depth, nodeMap, sessionMap, missingParent, isFiltered, childCount = 0, isCollapsed = false, isSearchHit = false, density = "detailed", isAncestorCtx = false) {
     const st = normBranchStatus(b.status);
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
     const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
     const findings = getBranchFindings(b);
     const viewKind = b.view_kind || "summary";
+    const isCompactMode = density === "compact";
 
     const badges = [];
     if (st === "running") {
@@ -1312,6 +1739,9 @@
       badges.push(`<span class="pill pill-p0">${L("P0 主线", "P0 Main")}</span>`);
     } else if (b.priority === "P1" && st !== "abandoned" && st !== "failed") {
       badges.push(`<span class="pill pill-muted">P1</span>`);
+    }
+    if (b.period) {
+      badges.push(`<span class="period-chip" title="${L("实验周期", "Experiment period")}">📅 ${esc(b.period)}</span>`);
     }
 
     if (b.owner_session_id) {
@@ -1342,7 +1772,7 @@
     if (rationale) {
       whyRows.push(`<div class="bc-why-row"><span class="why-k trig">${L("依据", "Why")}</span><span class="why-v">${esc(rationale)}</span></div>`);
     }
-    if (changes) {
+    if (changes && !isCompactMode) {
       whyRows.push(`<div class="bc-why-row"><span class="why-k chg">${L("改动", "Diff")}</span><span class="why-v">${esc(changes)}</span></div>`);
     }
     const whyHtml = whyRows.length ? `<div class="bc-why-block">${whyRows.join("")}</div>` : "";
@@ -1350,11 +1780,21 @@
     let dataBlockHtml = "";
     let collapsibleDetailsHtml = "";
     const hasCmpTable = !!(b.comparison_table && typeof b.comparison_table === "object" && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0);
-    const protoChipsHtml = renderProtocolChips(b.protocol, 4);
+    const cardTableOpen = !isCompactMode || ui.expandedTables.has(`card:${b.id}`);
+    const protoChipsHtml = isCompactMode ? "" : renderProtocolChips(b.protocol, 4);
 
-    if (viewKind === "comparison_table" && hasCmpTable) {
+    if (hasCmpTable && !cardTableOpen) {
+      dataBlockHtml = [
+        renderCompactTableSummary(b),
+        renderBranchNodePills(b, nodeMap),
+      ].filter(Boolean).join("");
+    } else if (viewKind === "comparison_table" && hasCmpTable) {
+      const collapseInlineBtn = isCompactMode
+        ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="card:${esc(b.id)}">▴ ${L("收起本支对照表", "Collapse table")}</button>`
+        : "";
       dataBlockHtml = [
         renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }),
+        collapseInlineBtn,
         protoChipsHtml,
         renderBranchNodePills(b, nodeMap),
       ].filter(Boolean).join("");
@@ -1367,8 +1807,12 @@
     } else if (viewKind === "metric_table") {
       dataBlockHtml = renderBranchMetricTable(b, nodeMap) + (hasCmpTable ? renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }) : "") + protoChipsHtml;
     } else if (hasCmpTable) {
+      const collapseInlineBtn = isCompactMode
+        ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="card:${esc(b.id)}">▴ ${L("收起本支对照表", "Collapse table")}</button>`
+        : "";
       dataBlockHtml = [
         renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }),
+        collapseInlineBtn,
         protoChipsHtml,
         renderBranchNodePills(b, nodeMap),
       ].filter(Boolean).join("");
@@ -1376,7 +1820,7 @@
       dataBlockHtml = renderBranchSummary(b, nodeMap, findings) + protoChipsHtml;
     }
 
-    if ((viewKind !== "summary" || hasCmpTable) && findings.length > 0) {
+    if ((viewKind !== "summary" || hasCmpTable) && findings.length > 0 && !isCompactMode) {
       const open = ui.expandedDetails.has(b.id);
       collapsibleDetailsHtml = `
         <div style="display:flex;flex-direction:column;gap:6px;">
@@ -1392,7 +1836,8 @@
       : "";
 
     return `
-      <article class="branch-card status-${esc(st)} ${depthCls} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""}" data-branch-id="${esc(b.id)}">
+      <article class="branch-card status-${esc(st)} ${depthCls} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
+        ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
         ${missingParent ? `<div class="parent-ref-chip">↖ 承自：${esc(missingParent.title)}</div>` : ""}
         <div class="bc-head">
           <div class="bc-top-row">
@@ -1407,7 +1852,7 @@
         ${whyHtml}
         ${dataBlockHtml}
         ${collapsibleDetailsHtml}
-        ${b.decision_gate ? `<div class="gate-foot">${esc(b.decision_gate)}</div>` : ""}
+        ${b.decision_gate && !isCompactMode ? `<div class="gate-foot">${esc(b.decision_gate)}</div>` : ""}
         ${subtreeBtnHtml}
       </article>
     `;
@@ -1894,8 +2339,29 @@
     });
   }
 
+  function renderCompareWarnings() {
+    const slot = $("compare-warnings-slot");
+    if (!slot) return;
+    const warns = getMethodologyWarnings();
+    if (!warns.length) {
+      slot.innerHTML = "";
+      return;
+    }
+    slot.innerHTML = `
+      <div class="method-warn-panel">
+        <div class="method-warn-head">⚠️ ${L("统计学与实验口径关键提醒（读表必看）", "Statistical & Methodology Advisories")}</div>
+        <div class="method-warn-list">
+          ${warns.map((w) => {
+            if (typeof w === "string") return `<div class="method-warn-item">${esc(w)}</div>`;
+            return `<div class="method-warn-item">${w.title ? `<b>${esc(w.title)}：</b>` : ""}${esc(w.detail || "")}</div>`;
+          }).join("")}
+        </div>
+      </div>`;
+  }
+
   function renderCompareControls() {
     renderCompareMatrices();
+    renderCompareWarnings();
     renderCohortBar();
     const meta = getMeta();
     const secs = meta.secondary_metrics || [];
@@ -2007,7 +2473,10 @@
       pts.push({ node: n, x, y, smoke: isSmallSampleNode(n) || isPartialNode(n), grave: isGraveNode(n) });
     }
 
-    $("scatter-count").textContent = L(`${pts.length} 个实测点`, `${pts.length} runs plotted`);
+    $("scatter-count").textContent = L(
+      `${pts.length} 个实测点（口径内共 ${allNodes.length} 节点，其余缺 ${secDef.label}）`,
+      `${pts.length}/${allNodes.length} runs plotted`
+    );
 
     if (!pts.length) {
       svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">暂无同时含${esc(pm.label)}与${esc(secDef.label)}的实测点</text>`;
@@ -2046,9 +2515,9 @@
       const xx = sx(xv);
       gridHtml += `<line x1="${xx}" y1="${pad.t}" x2="${xx}" y2="${H - pad.b}" stroke="var(--scatter-grid-x)" />`;
       const lbl = `${secDef.prefix || ""}${xv.toFixed(xv < 10 ? xDec : 0)}${secDef.suffix || ""}`;
-      gridHtml += `<text x="${xx}" y="${H - pad.b + 15}" text-anchor="middle" fill="var(--text-3)" font-size="10" class="mono">${esc(lbl)}</text>`;
+      gridHtml += `<text x="${xx}" y="${H - pad.b + 17}" text-anchor="middle" fill="var(--text-3)" font-size="10" class="mono">${esc(lbl)}</text>`;
     }
-    gridHtml += `<text x="${pad.l + pw / 2}" y="${H - 6}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(secDef.axis_label || secDef.label)}</text>`;
+    gridHtml += `<text x="${pad.l + pw / 2}" y="${H - 4}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(secDef.axis_label || secDef.label)}</text>`;
 
     let baseHtml = "";
     const placedBoxes = [];
@@ -2081,17 +2550,34 @@
     const yBetterHigh = pm.higher_is_better !== false;
     let paretoPool = pts.filter((p) => !p.grave && !p.smoke);
     if (!paretoPool.length) paretoPool = pts.filter((p) => !p.grave);
-    paretoPool.sort((a, b) => (xBetterLow ? a.x - b.x : b.x - a.x) || (yBetterHigh ? b.y - a.y : a.y - b.y));
-    const frontier = [];
-    let bestY = yBetterHigh ? -Infinity : Infinity;
-    for (const p of paretoPool) {
-      const improved = yBetterHigh ? (p.y > bestY + 0.01) : (p.y < bestY - 0.01);
-      if (improved) { frontier.push(p); bestY = p.y; }
-    }
+    const distinctCohorts = new Set(
+      paretoPool.map((p) => String((p.node && p.node.cohort) || "").trim()).filter(Boolean)
+    );
+    const allowParetoLine = distinctCohorts.size <= 1;
+
     let frontierHtml = "";
-    if (frontier.length >= 2) {
-      const poly = frontier.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
-      frontierHtml = `<polyline points="${poly}" fill="none" stroke="rgba(52,211,153,0.55)" stroke-width="1.6" stroke-dasharray="5 3" />`;
+    if (allowParetoLine) {
+      paretoPool.sort((a, b) => (xBetterLow ? a.x - b.x : b.x - a.x) || (yBetterHigh ? b.y - a.y : a.y - b.y));
+      const frontier = [];
+      let bestY = yBetterHigh ? -Infinity : Infinity;
+      for (const p of paretoPool) {
+        const improved = yBetterHigh ? (p.y > bestY + 0.01) : (p.y < bestY - 0.01);
+        if (improved) { frontier.push(p); bestY = p.y; }
+      }
+      if (frontier.length >= 2) {
+        const poly = frontier.map((p) => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
+        frontierHtml = `<polyline points="${poly}" fill="none" stroke="rgba(52,211,153,0.55)" stroke-width="1.6" stroke-dasharray="5 3" />`;
+      }
+    } else {
+      const leg = $("scatter-legend-items");
+      if (leg) {
+        leg.innerHTML = `
+          <span class="legend-item"><span style="color:var(--emerald)">●</span> ${L("完整样本", "Full Eval")}</span>
+          <span class="legend-item"><span style="color:var(--sky)">○</span> ${esc(smallLabel)} / ${L("进行中", "Live")}</span>
+          <span class="legend-item"><span style="color:var(--rose)">✕</span> ${L("已作废", "Graveyard")}</span>
+          <span class="legend-item" style="color:var(--pill-p0-text);">⚠ ${L("多口径混展已隐藏帕累托连线 · 选单一评测口径显示", "Mixed cohorts: select a single cohort to draw Pareto frontier")}</span>
+        `;
+      }
     }
 
     const renderedPts = pts.map((p) => ({
@@ -2105,18 +2591,18 @@
       visited[i] = true;
       for (let j = i + 1; j < renderedPts.length; j++) {
         if (visited[j]) continue;
-        if (Math.hypot(renderedPts[j].rawX - renderedPts[i].rawX, renderedPts[j].rawY - renderedPts[i].rawY) < 7) {
+        if (Math.hypot(renderedPts[j].rawX - renderedPts[i].rawX, renderedPts[j].rawY - renderedPts[i].rawY) < 11) {
           cluster.push(renderedPts[j]);
           visited[j] = true;
         }
       }
       if (cluster.length === 2) {
-        cluster[0].px = Math.max(pad.l + 4, cluster[0].rawX - 6.5);
-        cluster[0].py = Math.max(pad.t + 6, cluster[0].rawY - 2.5);
-        cluster[1].px = Math.min(W - pad.r - 4, cluster[1].rawX + 6.5);
-        cluster[1].py = Math.min(H - pad.b - 6, cluster[1].rawY + 2.5);
+        cluster[0].px = Math.max(pad.l + 4, cluster[0].rawX - 9.5);
+        cluster[0].py = Math.max(pad.t + 6, cluster[0].rawY - 4.5);
+        cluster[1].px = Math.min(W - pad.r - 4, cluster[1].rawX + 9.5);
+        cluster[1].py = Math.min(H - pad.b - 6, cluster[1].rawY + 4.5);
       } else if (cluster.length >= 3) {
-        const radius = 8.5;
+        const radius = 11.5;
         cluster.forEach((pt, idx) => {
           const angle = (-Math.PI / 2) + (2 * Math.PI * idx) / cluster.length;
           pt.px = Math.max(pad.l + 4, Math.min(W - pad.r - 4, pt.rawX + Math.cos(angle) * radius));
@@ -2125,11 +2611,11 @@
       }
     }
 
-    const boxesOverlap = (a, b, margin = 4) => !(
+    const boxesOverlap = (a, b, margin = 6) => !(
       a.right + margin < b.left || b.right + margin < a.left ||
       a.bottom + margin < b.top || b.bottom + margin < a.top
     );
-    const pointHitsBox = (pt, box, r = 8) => (
+    const pointHitsBox = (pt, box, r = 9) => (
       pt.px + r > box.left && pt.px - r < box.right &&
       pt.py + r > box.top && pt.py - r < box.bottom
     );
@@ -2139,30 +2625,31 @@
       const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
       const color = p.grave ? "#fb7185" : (p.node.is_baseline ? "#34d399" : sm.color);
       const lbl = p.node.id;
-      const estW = Math.max(24, lbl.length * 7.6 + 8);
-      const estH = 14;
+      const estW = Math.max(28, lbl.length * 7.8 + 10);
+      const estH = 16;
 
       const candidates = [
-        { lx: cx + 10, ly: cy + 3.5, anchor: "start",  pen: 0 },
-        { lx: cx,      ly: cy - 11,  anchor: "middle", pen: 1 },
-        { lx: cx,      ly: cy + 17,  anchor: "middle", pen: 1.5 },
-        { lx: cx - 10, ly: cy + 3.5, anchor: "end",    pen: 2 },
+        { lx: cx + 11, ly: cy + 3.5, anchor: "start",  pen: 0 },
+        { lx: cx,      ly: cy - 13,  anchor: "middle", pen: 1 },
+        { lx: cx,      ly: cy + 19,  anchor: "middle", pen: 1.5 },
+        { lx: cx - 11, ly: cy + 3.5, anchor: "end",    pen: 2 },
       ];
-      const dyOffsets = [0, -15, 18, -32, 36, -50, 54, -68, 72];
+      const dyOffsets = [0, -18, 22, -36, 40, -56, 60, -78, 82];
       const dxSpecs = [
-        { dx: 12, anchor: "start" },
-        { dx: -12, anchor: "end" },
-        { dx: 34, anchor: "start" },
-        { dx: -34, anchor: "end" },
-        { dx: 68, anchor: "start" },
-        { dx: 108, anchor: "start" },
+        { dx: 13, anchor: "start" },
+        { dx: -13, anchor: "end" },
+        { dx: 38, anchor: "start" },
+        { dx: -38, anchor: "end" },
+        { dx: 74, anchor: "start" },
+        { dx: -74, anchor: "end" },
+        { dx: 114, anchor: "start" },
       ];
       for (const dy of dyOffsets) {
         for (const sp of dxSpecs) {
           const lx = cx + sp.dx;
           const ly = cy + dy + 3.5;
           const dist = Math.hypot(sp.dx, dy);
-          candidates.push({ lx, ly, anchor: sp.anchor, pen: 2.5 + dist * 0.16 });
+          candidates.push({ lx, ly, anchor: sp.anchor, pen: 2.5 + dist * 0.14 });
         }
       }
 
@@ -2170,9 +2657,9 @@
       for (const cand of candidates) {
         const box = boxFromLabel(cand.lx, cand.ly, cand.anchor, estW, estH);
         let score = cand.pen;
-        if (box.left < pad.l + 2 || box.right > W - pad.r - 2 || box.top < pad.t + 2 || box.bottom > H - pad.b - 2) score += 4000;
-        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 4)) score += 1200;
-        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 6 : 9)) score += 350;
+        if (box.left < pad.l + 2 || box.right > W - pad.r - 2 || box.top < pad.t + 2 || box.bottom > H - pad.b - 2) score += 5000;
+        for (const prev of placedBoxes) if (boxesOverlap(box, prev, 6)) score += 2500;
+        for (const other of renderedPts) if (pointHitsBox(other, box, other.node.id === p.node.id ? 7 : 10)) score += 450;
         if (score < bestScore) { bestScore = score; best = cand; }
       }
       placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
@@ -2534,19 +3021,66 @@
       </div>
     ` : "";
 
-    container.innerHTML = `
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">
-            <span>${esc(meta.remote_label)} ${L("活态队列详情", "Live Queues")}</span>
-            <span class="panel-hint">${L("只读探测 PID、端口、路径与实时进度", "Strictly read-only probe of PIDs, ports, paths & live progress")}</span>
+    const clusterSnap = getClusterSnapshot();
+    const renderClusterSnapshotPanel = (cs) => {
+      if (!cs) return "";
+      const nodes = Array.isArray(cs.nodes) ? cs.nodes : [];
+      const redlines = Array.isArray(cs.redlines) ? cs.redlines : [];
+      return `
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <span>🖥️ ${esc(cs.title || "集群拓扑与最近核查快照（离线归档）")}</span>
+              ${cs.subtitle ? `<span class="panel-hint">${esc(cs.subtitle)}</span>` : ""}
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              ${cs.snapshot_at ? `<span class="pill pill-queued mono">📸 快照时间 ${esc(cs.snapshot_at)}</span>` : ""}
+              ${cs.status_badge ? `<span class="pill pill-done">${esc(cs.status_badge)}</span>` : ""}
+            </div>
           </div>
-          ${ghostHeaderPill}
+          <div class="cluster-snap-wrap">
+            ${cs.summary ? `<div class="ov-callout is-sky">${esc(cs.summary)}</div>` : ""}
+            ${nodes.length ? `
+              <div class="cluster-grid">
+                ${nodes.map((cn) => `
+                  <div class="cluster-node-card">
+                    <div class="cluster-node-head">
+                      <span class="cluster-node-name mono">${esc(cn.name || "")}</span>
+                      ${cn.role ? `<span class="pill pill-muted">${esc(cn.role)}</span>` : ""}
+                    </div>
+                    <div class="qc-kv">
+                      ${cn.hardware ? `<span class="qc-k">算力/内存</span><span class="qc-v mono">${esc(cn.hardware)}</span>` : ""}
+                      ${cn.storage ? `<span class="qc-k">磁盘/红线</span><span class="qc-v mono">${esc(cn.storage)}</span>` : ""}
+                      ${cn.network ? `<span class="qc-k">互联拓扑</span><span class="qc-v mono">${esc(cn.network)}</span>` : ""}
+                      ${cn.gpu_snapshot ? `<span class="qc-k">最近实态</span><span class="qc-v">${esc(cn.gpu_snapshot)}</span>` : ""}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>` : ""}
+            ${redlines.length ? `<ul class="detail-list">${redlines.map((r) => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+          </div>
+        </div>`;
+    };
+
+    const queuesPanelHtml = (queues.length === 0 && !discovered.length && !ghosts.length && clusterSnap)
+      ? renderClusterSnapshotPanel(clusterSnap)
+      : `
+        <div class="panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <span>${esc(meta.remote_label)} ${L("活态队列详情", "Live Queues")}</span>
+              <span class="panel-hint">${L("只读探测 PID、端口、路径与实时进度", "Strictly read-only probe of PIDs, ports, paths & live progress")}</span>
+            </div>
+            ${ghostHeaderPill}
+          </div>
+          <div class="ops-grid">${queueCardsHtml}</div>
+          ${discoveredZoneHtml}
+          ${ghostZoneHtml}
         </div>
-        <div class="ops-grid">${queueCardsHtml}</div>
-        ${discoveredZoneHtml}
-        ${ghostZoneHtml}
-      </div>
+        ${clusterSnap ? renderClusterSnapshotPanel(clusterSnap) : ""}`;
+
+    container.innerHTML = `
+      ${queuesPanelHtml}
 
       <div class="panel">
         <div class="panel-head">
@@ -2701,6 +3235,7 @@
     $("drawer-title-row").innerHTML = `
       <span class="pill ${bm.pill}">${bm.label}</span>
       ${b.priority === "P0" ? `<span class="pill pill-p0">P0 主线</span>` : ""}
+      ${b.period ? `<span class="period-chip">📅 ${esc(b.period)}</span>` : ""}
       <span style="font-size:15px;font-weight:700;">${esc(b.title || b.id)}</span>
       <span class="code-tag">${esc(b.id)}</span>
     `;
@@ -2807,6 +3342,63 @@
           <div class="d-sec-title">📊 ${L("实验数据对照表（完整明细）", "Controlled Experimental Results")}</div>
           ${b.comparison_table ? renderComparisonTable(b.comparison_table, { compact: false }) : ""}
           ${Array.isArray(b.extra_tables) ? b.extra_tables.map((t) => renderComparisonTable(t, { compact: false })).join("") : ""}
+        </div>` : ""}
+
+      ${Array.isArray(b.dynamics) && b.dynamics.length ? `
+        <div class="d-section">
+          <div class="d-sec-title">📈 ${L("RL 训练与验证步级演化曲线", "Training & Checkpoint Dynamics")}</div>
+          ${b.dynamics.map((dyn) => {
+            const vals = Array.isArray(dyn.spark_values) ? dyn.spark_values.filter(isNum) : [];
+            const labels = Array.isArray(dyn.spark_labels) ? dyn.spark_labels : [];
+            let sparkHtml = "";
+            if (vals.length >= 2) {
+              const W = 420, H = 56, pl = 18, pr = 18, pt = 14, pb = 14;
+              const minV = Math.min(...vals);
+              const maxV = Math.max(...vals);
+              const span = (maxV - minV) || 1;
+              const pts = vals.map((v, i) => {
+                const x = pl + ((W - pl - pr) * i) / (vals.length - 1);
+                const y = pt + (H - pt - pb) * (1 - (v - minV) / span);
+                return { x, y, v, lbl: labels[i] || `#${i}` };
+              });
+              const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+              sparkHtml = `
+                <svg class="dyn-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+                  <polyline points="${poly}" fill="none" stroke="var(--sky)" stroke-width="2" />
+                  ${pts.map((p) => `
+                    <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="var(--emerald)" />
+                    <text x="${p.x.toFixed(1)}" y="${(p.y - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-strong)" font-size="9" class="mono">${esc(p.v)}${esc(dyn.spark_unit || "")}</text>
+                    <text x="${p.x.toFixed(1)}" y="${H - 2}" text-anchor="middle" fill="var(--text-3)" font-size="8.5" class="mono">${esc(p.lbl)}</text>
+                  `).join("")}
+                </svg>`;
+            }
+            return `
+              <div class="dyn-card">
+                <div class="dyn-head">
+                  <span style="font-size:12px;font-weight:650;color:var(--text);">${esc(dyn.title || "步级演化")}</span>
+                  ${dyn.subtitle ? `<span style="font-size:10.5px;color:var(--text-3);">${esc(dyn.subtitle)}</span>` : ""}
+                </div>
+                ${sparkHtml}
+                ${renderComparisonTable(dyn, { compact: false, hideTitle: true })}
+              </div>`;
+          }).join("")}
+        </div>` : ""}
+
+      ${Array.isArray(b.case_studies) && b.case_studies.length ? `
+        <div class="d-section">
+          <div class="d-sec-title">🔎 ${L("典型失败案例与归因剖析", "Representative Cases & Failure Attribution")}</div>
+          <div class="case-list">
+            ${b.case_studies.map((cs) => `
+              <div class="case-card">
+                <div class="case-head">
+                  <span class="case-id">${esc(cs.id || cs.title || "")}</span>
+                  ${cs.tag ? `<span class="pill ${cs.tone === "pos" ? "pill-done" : (cs.tone === "neg" ? "pill-failed" : "pill-queued")}">${esc(cs.tag)}</span>` : ""}
+                </div>
+                ${cs.summary ? `<div class="case-summary">${esc(cs.summary)}</div>` : ""}
+                ${cs.takeaway ? `<div class="case-takeaway"><b>工程启示：</b>${esc(cs.takeaway)}</div>` : ""}
+              </div>
+            `).join("")}
+          </div>
         </div>` : ""}
 
       ${b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length ? `
@@ -3745,15 +4337,26 @@
         <div class="d-section">
           <div class="d-sec-title">📦 ${L("可复现资产与权重路径", "Reproducible Artifacts & Checkpoints")}</div>
           <div class="art-list">
-            ${n.artifacts.map((art) => {
-              if (typeof art === "string") return `<div class="art-item"><div class="art-path mono">${esc(art)}</div></div>`;
+            ${n.artifacts.map((art, idx) => {
+              if (typeof art === "string") {
+                return `
+                  <div class="art-item">
+                    <div class="art-path-row">
+                      <div class="art-path mono">${esc(art)}</div>
+                      <button type="button" class="copy-mini-btn" data-copy-art="${idx}">📋 复制</button>
+                    </div>
+                  </div>`;
+              }
               return `
                 <div class="art-item">
                   <div class="art-head">
                     <span class="art-label">${esc(art.label || "Artifact")}</span>
                     ${art.note ? `<span class="art-note">${esc(art.note)}</span>` : ""}
                   </div>
-                  <div class="art-path mono">${esc(art.path || "")}</div>
+                  <div class="art-path-row">
+                    <div class="art-path mono">${esc(art.path || "")}</div>
+                    ${art.path ? `<button type="button" class="copy-mini-btn" data-copy-art="${idx}">📋 复制</button>` : ""}
+                  </div>
                 </div>`;
             }).join("")}
           </div>
@@ -3765,7 +4368,10 @@
           <span class="kv-k">宿主 / 端口</span>
           <div class="kv-v mono">${esc(rem.host || "—")}${rem.ports ? ` · :${esc(rem.ports)}` : ""}${rem.pid ? ` · PID ${esc(rem.pid)}` : ""}</div>
           <span class="kv-k">远端路径</span>
-          <div class="kv-v mono" style="font-size:11px;color:var(--text-2);">${esc(rem.path || rem.queue_dir || "—")}</div>
+          <div class="kv-v mono" style="font-size:11px;color:var(--text-2);display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
+            <span style="word-break:break-all;">${esc(rem.path || rem.queue_dir || "—")}</span>
+            ${(rem.path || rem.queue_dir) ? `<button type="button" class="copy-mini-btn" id="btn-copy-remote-path">📋 复制</button>` : ""}
+          </div>
           <span class="kv-k">发起会话</span>
           <div class="kv-v mono" style="font-size:11.5px;">${esc(n.session_id || "—")}</div>
           <span class="kv-k">远端核实</span>
@@ -3854,6 +4460,17 @@
     `;
 
     $("btn-copy-ctx").onclick = () => copyText(buildContextCopyText(n), `已复制 ${plainName(n)} (${n.id}) 对齐上下文`);
+    $("drawer-content").querySelectorAll("[data-copy-art]").forEach((btn) => {
+      btn.onclick = () => {
+        const art = (n.artifacts || [])[Number(btn.dataset.copyArt)];
+        const val = typeof art === "string" ? art : (art && art.path);
+        if (val) copyText(val, `已复制路径：${(art && art.label) || "Artifact"}`);
+      };
+    });
+    const cpRemBtn = $("btn-copy-remote-path");
+    if (cpRemBtn) {
+      cpRemBtn.onclick = () => copyText(rem.path || rem.queue_dir || "", "已复制远端路径");
+    }
     $("drawer-content").querySelectorAll("[data-jump-parent]").forEach((btn) => {
       btn.onclick = () => openNodeDrawer(btn.dataset.jumpParent);
     });
@@ -4080,11 +4697,29 @@
   }
 
   /* ---------- Network & Render Orchestration ---------- */
+  function initDefaultTabFromPayload() {
+    if (ui.tabInitialized) return;
+    ui.tabInitialized = true;
+    const defTab = getMeta().default_tab;
+    if (defTab === "overview" && hasOverview()) {
+      ui.activeTab = "overview";
+    }
+    document.querySelectorAll(".nav-tab").forEach((btn) => {
+      const active = btn.dataset.tab === ui.activeTab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    document.querySelectorAll(".tab-view").forEach((sec) => {
+      sec.classList.toggle("active", sec.id === `view-${ui.activeTab}`);
+    });
+  }
+
   async function loadState() {
     if (window.__STATIC_SNAPSHOT__) {
       ui.staticMode = true;
       ui.payload = window.__STATIC_SNAPSHOT__;
       initLangFromPayload();
+      initDefaultTabFromPayload();
       renderAll();
       return;
     }
@@ -4094,6 +4729,7 @@
       ui.payload = await resp.json();
       ui.staticMode = Boolean(ui.payload.static_mode);
       initLangFromPayload();
+      initDefaultTabFromPayload();
       renderAll();
     } catch (err) {
       showToast(`${L("加载状态失败：", "Failed to load state: ")}${err.message}`);
@@ -4173,6 +4809,9 @@
 
   function renderBackgroundViews() {
     renderHeader();
+    if (ui.activeTab === "overview" && hasOverview()) {
+      renderOverviewTab();
+    }
     renderTreeTab();
     if (ui.activeTab === "compare") {
       renderCompareControls();
@@ -4193,7 +4832,34 @@
   });
   $("btn-sessions").addEventListener("click", () => openSessionsDrawer());
   $("btn-refresh").addEventListener("click", triggerRefresh);
-  $("btn-copy-brief").addEventListener("click", copyResearchBrief);
+  $("btn-copy-brief").addEventListener("click", () => openBriefModal(true));
+  if ($("btn-glossary")) {
+    $("btn-glossary").addEventListener("click", () => openGlossaryModal(true));
+  }
+  if ($("brief-modal-close")) $("brief-modal-close").addEventListener("click", () => openBriefModal(false));
+  if ($("btn-brief-modal-done")) $("btn-brief-modal-done").addEventListener("click", () => openBriefModal(false));
+  if ($("btn-brief-modal-copy")) {
+    $("btn-brief-modal-copy").addEventListener("click", async () => {
+      await copyResearchBrief();
+    });
+  }
+  if ($("brief-modal-backdrop")) {
+    $("brief-modal-backdrop").addEventListener("click", (e) => {
+      if (e.target === $("brief-modal-backdrop")) openBriefModal(false);
+    });
+  }
+  if ($("glossary-modal-close")) $("glossary-modal-close").addEventListener("click", () => openGlossaryModal(false));
+  if ($("glossary-modal-backdrop")) {
+    $("glossary-modal-backdrop").addEventListener("click", (e) => {
+      if (e.target === $("glossary-modal-backdrop")) openGlossaryModal(false);
+    });
+  }
+  if ($("glossary-search-input")) {
+    $("glossary-search-input").addEventListener("input", (e) => {
+      ui.glossaryQuery = e.target.value;
+      renderGlossaryModalBody();
+    });
+  }
   $("btn-export").addEventListener("click", () => {
     if (!ui.staticMode) window.location.href = "/api/export";
   });
@@ -4228,7 +4894,11 @@
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "Escape") {
-      if ($("kbd-modal-backdrop") && $("kbd-modal-backdrop").classList.contains("open")) {
+      if ($("brief-modal-backdrop") && $("brief-modal-backdrop").classList.contains("open")) {
+        openBriefModal(false);
+      } else if ($("glossary-modal-backdrop") && $("glossary-modal-backdrop").classList.contains("open")) {
+        openGlossaryModal(false);
+      } else if ($("kbd-modal-backdrop") && $("kbd-modal-backdrop").classList.contains("open")) {
         openShortcutsModal(false);
       } else if (ui.drawerMode) {
         closeDrawer();
@@ -4248,6 +4918,13 @@
       e.preventDefault();
       const bd = $("kbd-modal-backdrop");
       openShortcutsModal(!(bd && bd.classList.contains("open")));
+    } else if ((e.key === "g" || e.key === "G") && getGlossary().length > 0) {
+      e.preventDefault();
+      const bd = $("glossary-modal-backdrop");
+      openGlossaryModal(!(bd && bd.classList.contains("open")));
+    } else if (e.key === "0") {
+      if (ui.activeTab === "tree") setTreeZoom(1);
+      else if (hasOverview()) switchTab("overview");
     } else if (e.key === "1") {
       switchTab("tree");
     } else if (e.key === "2") {
@@ -4256,10 +4933,10 @@
       switchTab("ops");
     } else if (e.key === "t" || e.key === "T") {
       applyTheme(ui.theme === "dark" ? "light" : "dark");
-    } else if (e.key === "l" || e.key === "L") {
+    } else if ((e.key === "l" || e.key === "L") && !getMeta().hide_lang_toggle) {
       applyLang(ui.lang === "en" ? "zh" : "en");
     } else if (e.key === "c" || e.key === "C") {
-      copyResearchBrief();
+      openBriefModal(true);
     } else if (e.key === "r" || e.key === "R") {
       triggerRefresh();
     } else if ((e.key === "n" || e.key === "N") && !ui.staticMode) {
@@ -4270,8 +4947,6 @@
       if (ui.activeTab === "tree") setTreeZoom(ui.zoom + 0.1);
     } else if (e.key === "-") {
       if (ui.activeTab === "tree") setTreeZoom(ui.zoom - 0.1);
-    } else if (e.key === "0") {
-      if (ui.activeTab === "tree") setTreeZoom(1);
     }
   });
 
