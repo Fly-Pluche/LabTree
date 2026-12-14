@@ -72,10 +72,12 @@
 
   <!-- TAB 2: 指标对比 -->
   <section class="tab-view" id="view-compare" role="tabpanel">
+    <div id="compare-view-bar" class="compare-view-bar"></div>
     <div id="compare-matrices-slot"></div>
     <div id="compare-warnings-slot"></div>
-    <div id="compare-cohort-bar" class="cohort-bar" style="display:none;"></div>
-    <div class="compare-grid">
+    <div class="compare-charts-group" id="compare-charts-group">
+      <div id="compare-cohort-bar" class="cohort-bar" style="display:none;"></div>
+      <div class="compare-grid">
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
@@ -127,14 +129,16 @@
         </div>
       </div>
     </div>
+    </div>
   </section>
 
   <!-- TAB 3: 远端队列 & 墓地 -->
   <section class="tab-view" id="view-ops" role="tabpanel"></section>
 </main>
 
-<!-- Floating Tooltip for Scatter -->
+<!-- Floating Tooltips for Scatter & Inline Glossary Terms -->
 <div class="scatter-tooltip" id="scatter-tooltip"></div>
+<div class="term-tooltip" id="term-tooltip" role="tooltip"></div>
 
 <!-- Right Slide-Over Drawer -->
 <div class="drawer-backdrop" id="drawer-backdrop"></div>

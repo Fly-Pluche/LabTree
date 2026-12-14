@@ -60,10 +60,12 @@
     langExplicit: false,
     tabInitialized: false,
     activeTab: "tree", // "overview" | "tree" | "compare" | "ops"
-    cardDensity: null, // null (auto) | "compact" | "detailed"
+    cardDensity: null, // null (auto) | "bird" | "compact" | "detailed"
+    compareOrder: "tables", // "tables" | "charts"
+    ovAllExpanded: false,
     glossaryQuery: "",
     glossaryCategory: "all",
-    branchFilter: "all", // "all" | "running" | "pending" | "completed" | "negative"
+    branchFilter: "all", // "all" | "p0" | "running" | "pending" | "completed" | "negative"
     searchQuery: "",
     zoom: 1,
     collapsedBranches: new Set(),
@@ -318,11 +320,20 @@
     if (!isoStr) return L("未记录", "Never");
     const t = Date.parse(isoStr);
     if (Number.isNaN(t)) return String(isoStr);
-    const diffSec = Math.max(0, Math.floor((Date.now() - t) / 1000));
+    const rawDiffSec = Math.floor((Date.now() - t) / 1000);
+    if (rawDiffSec < -45) return "";
+    const diffSec = Math.max(0, rawDiffSec);
     if (diffSec < 45) return L("刚刚", "Just now");
     if (diffSec < 3600) return L(`${Math.floor(diffSec / 60)}m 前`, `${Math.floor(diffSec / 60)}m ago`);
     if (diffSec < 86400) return L(`${Math.floor(diffSec / 3600)}h 前`, `${Math.floor(diffSec / 3600)}h ago`);
     return L(`${Math.floor(diffSec / 86400)}d 前`, `${Math.floor(diffSec / 86400)}d ago`);
+  }
+
+  function fmtVerifiedTime(isoStr) {
+    if (!isoStr) return "—";
+    const clk = fmtClock(isoStr);
+    const rel = fmtRelative(isoStr);
+    return rel ? `${clk} (${rel})` : clk;
   }
 
   function fmtClock(isoStr) {
@@ -424,11 +435,182 @@
   }
 
   function getEffectiveDensity() {
-    if (ui.cardDensity === "compact" || ui.cardDensity === "detailed") return ui.cardDensity;
-    const cmpCount = getBranches().filter(
-      (b) => b && b.comparison_table && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0
-    ).length;
-    return cmpCount >= 6 ? "compact" : "detailed";
+    if (ui.cardDensity === "bird" || ui.cardDensity === "compact" || ui.cardDensity === "detailed") {
+      return ui.cardDensity;
+    }
+    return getBranches().length >= 6 ? "bird" : "detailed";
+  }
+
+  /* ---------- Global Safe Inline Glossary Tooltip Annotator ---------- */
+  const GLOSSARY_STOP_WORDS = new Set([
+    "全量", "基线", "方案", "模型", "策略", "实验", "指标", "测试", "对比", "评估",
+    "数据", "样本", "分数", "成本", "时间", "状态", "结果", "方法", "问题", "系统",
+    "训练", "验证", "版本", "阶段", "队列", "主线", "结论", "细节", "运行", "规则",
+  ]);
+  let _glossIndexCache = { src: null, entries: [] };
+
+  function getGlossaryIndex() {
+    const raw = getGlossary();
+    if (_glossIndexCache.src === raw) return _glossIndexCache.entries;
+    const tokenMap = new Map();
+    const registerToken = (tok, item) => {
+      const clean = String(tok || "").trim();
+      if (!clean || clean.length < 2 || clean.length > 36) return;
+      if (GLOSSARY_STOP_WORDS.has(clean)) return;
+      if (/^[0-9.%+-]+$/.test(clean)) return;
+      const isAscii = /^[\x00-\x7F]+$/.test(clean);
+      if (isAscii && clean.length < 2) return;
+      const key = isAscii ? clean.toLowerCase() : clean;
+      if (!tokenMap.has(key)) {
+        tokenMap.set(key, { token: clean, key, isAscii, item });
+      }
+    };
+    for (const g of raw) {
+      if (!g || !g.term || !g.desc) continue;
+      const term = String(g.term).trim();
+      registerToken(term, g);
+      const parts = term.split(/[\/·|()（）,，]+/).map((s) => s.trim()).filter(Boolean);
+      for (const p of parts) {
+        if (p.length >= 2) registerToken(p, g);
+      }
+    }
+    const entries = [...tokenMap.values()].sort((a, b) => b.token.length - a.token.length);
+    _glossIndexCache = { src: raw, entries };
+    return entries;
+  }
+
+  function _isAsciiWordChar(ch) {
+    return Boolean(ch) && /[A-Za-z0-9_]/.test(ch);
+  }
+
+  function annotateGlossaryTerms(rootEl) {
+    if (!rootEl) return;
+    const entries = getGlossaryIndex();
+    if (!entries.length) return;
+    const SKIP_TAGS = new Set([
+      "SVG", "PRE", "CODE", "BUTTON", "INPUT", "TEXTAREA", "SELECT",
+      "A", "SCRIPT", "STYLE", "KBD", "SUMMARY",
+    ]);
+    const SKIP_SEL = ".term-tip, .code-tag, .nav-tab, .pill, .period-chip, .owner-chip, .belief-pill-chip, .copy-mini-btn, .gloss-card, .bc-actions, .drawer-toc, .ov-svg-wrap, .ov-formula, .ov-copy-code, .cmp-delta, .bird-kpi-metric, svg";
+
+    const termHits = new Map();
+    const MAX_HITS_PER_TERM = 3;
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+    const textNodes = [];
+    let cur = walker.nextNode();
+    while (cur) {
+      const txt = cur.nodeValue;
+      const parent = cur.parentElement;
+      if (txt && txt.trim().length >= 2 && parent && !SKIP_TAGS.has(parent.tagName) && !parent.closest(SKIP_SEL)) {
+        textNodes.push(cur);
+      }
+      cur = walker.nextNode();
+    }
+
+    for (const tn of textNodes) {
+      const text = tn.nodeValue;
+      const lower = text.toLowerCase();
+      const matches = [];
+      for (const ent of entries) {
+        const hitKey = ent.item.term;
+        if ((termHits.get(hitKey) || 0) >= MAX_HITS_PER_TERM) continue;
+        const needle = ent.isAscii ? ent.key : ent.token;
+        const hay = ent.isAscii ? lower : text;
+        let idx = hay.indexOf(needle);
+        while (idx !== -1) {
+          const end = idx + ent.token.length;
+          const okBound = !ent.isAscii || (!_isAsciiWordChar(text[idx - 1]) && !_isAsciiWordChar(text[end]));
+          if (okBound) {
+            const overlaps = matches.some((m) => !(end <= m.start || idx >= m.end));
+            if (!overlaps) {
+              matches.push({ start: idx, end, item: ent.item });
+              termHits.set(hitKey, (termHits.get(hitKey) || 0) + 1);
+              break;
+            }
+          }
+          idx = hay.indexOf(needle, idx + 1);
+        }
+        if (matches.length >= 4) break;
+      }
+      if (!matches.length) continue;
+      matches.sort((a, b) => a.start - b.start);
+      const frag = document.createDocumentFragment();
+      let cursor = 0;
+      for (const m of matches) {
+        if (m.start > cursor) frag.appendChild(document.createTextNode(text.slice(cursor, m.start)));
+        const span = document.createElement("span");
+        span.className = "term-tip";
+        span.tabIndex = 0;
+        span.dataset.glossTerm = m.item.term;
+        span.textContent = text.slice(m.start, m.end);
+        frag.appendChild(span);
+        cursor = m.end;
+      }
+      if (cursor < text.length) frag.appendChild(document.createTextNode(text.slice(cursor)));
+      if (tn.parentNode) tn.parentNode.replaceChild(frag, tn);
+    }
+  }
+
+  let _activeTermEl = null;
+
+  function showTermTooltip(el) {
+    const tip = $("term-tooltip");
+    if (!tip || !el) return;
+    const termName = el.dataset.glossTerm;
+    const item = getGlossary().find((g) => g && g.term === termName);
+    if (!item) return;
+    _activeTermEl = el;
+    tip.innerHTML = `
+      <div class="term-tooltip-head">
+        <span class="term-tooltip-title">${esc(item.term)}</span>
+        ${item.category ? `<span class="pill pill-muted">${esc(item.category)}</span>` : ""}
+      </div>
+      ${item.full ? `<div class="term-tooltip-full">${esc(item.full)}</div>` : ""}
+      <div class="term-tooltip-desc">${esc(item.desc || "")}</div>
+      <div class="term-tooltip-foot">${L("点击在术语词典中定位完整词条", "Click to open in Glossary")}</div>
+    `;
+    tip.classList.add("show");
+    const rect = el.getBoundingClientRect();
+    const tw = tip.offsetWidth || 300;
+    const th = tip.offsetHeight || 110;
+    let left = rect.left + rect.width / 2 - tw / 2;
+    left = Math.max(10, Math.min(window.innerWidth - tw - 10, left));
+    let top = rect.top - th - 8;
+    if (top < 10) top = Math.min(window.innerHeight - th - 10, rect.bottom + 8);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function hideTermTooltip() {
+    const tip = $("term-tooltip");
+    if (tip) tip.classList.remove("show");
+    _activeTermEl = null;
+  }
+
+  function buildDrawerToc(drawerEl) {
+    if (!drawerEl) return;
+    const targets = [...drawerEl.querySelectorAll("[data-toc-label]")];
+    if (targets.length < 3) return;
+    targets.forEach((el, idx) => {
+      if (!el.id) el.id = `dsec-${idx}`;
+    });
+    const nav = document.createElement("nav");
+    nav.className = "drawer-toc";
+    nav.setAttribute("aria-label", L("抽屉章节导航", "Drawer section navigation"));
+    nav.innerHTML = targets.map((el) => `
+      <button type="button" class="drawer-toc-btn" data-toc-target="${esc(el.id)}">${esc(el.dataset.tocLabel)}</button>
+    `).join("");
+    drawerEl.prepend(nav);
+    nav.querySelectorAll("[data-toc-target]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = document.getElementById(btn.dataset.tocTarget);
+        if (!target) return;
+        if (target.tagName === "DETAILS") target.open = true;
+        const tocH = nav.offsetHeight || 38;
+        const top = Math.max(0, target.offsetTop - tocH - 12);
+        drawerEl.scrollTo({ top, behavior: "smooth" });
+      });
+    });
   }
 
   function getBranchBeliefs(branchId) {
@@ -785,6 +967,7 @@
   function branchMatchesFilter(b, filterKey) {
     const st = normBranchStatus(b.status);
     if (filterKey === "all") return true;
+    if (filterKey === "p0") return b.priority === "P0" && st !== "abandoned" && st !== "failed";
     if (filterKey === "running") return st === "running";
     if (filterKey === "pending") return st === "planned" || st === "paused";
     if (filterKey === "completed") return st === "completed";
@@ -1137,6 +1320,228 @@
   }
 
   /* ---------- TAB 0: 接手必读 / 项目总览 ---------- */
+  function _ovToneColors(tone) {
+    const map = {
+      sky:     { stroke: "var(--sky)",     fill: "var(--sky-bg)",     text: "var(--pill-run-text)" },
+      emerald: { stroke: "var(--emerald)", fill: "var(--emerald-bg)", text: "var(--pill-done-text)" },
+      amber:   { stroke: "var(--amber)",   fill: "var(--amber-bg)",   text: "var(--pill-p0-text)" },
+      rose:    { stroke: "var(--rose)",    fill: "var(--rose-bg)",    text: "var(--pill-fail-text)" },
+      indigo:  { stroke: "var(--indigo)",  fill: "var(--indigo-bg)",  text: "var(--pill-plan-text)" },
+      champ:   { stroke: "var(--emerald)", fill: "var(--emerald-bg)", text: "var(--pill-done-text)" },
+      done:    { stroke: "var(--emerald)", fill: "var(--emerald-bg)", text: "var(--pill-done-text)" },
+      neg:     { stroke: "var(--rose)",    fill: "var(--rose-bg)",    text: "var(--pill-fail-text)" },
+      warn:    { stroke: "var(--amber)",   fill: "var(--amber-bg)",   text: "var(--pill-p0-text)" },
+      plan:    { stroke: "var(--indigo)",  fill: "var(--indigo-bg)",  text: "var(--pill-plan-text)" },
+    };
+    return map[tone] || { stroke: "var(--border-strong)", fill: "var(--surface-sub)", text: "var(--text-strong)" };
+  }
+
+  function _svgWrapLines(text, maxChars) {
+    const s = String(text || "").trim();
+    if (!s) return [];
+    // Tokenize into ASCII words/numbers (never split mid-word like $4.75 or K=14 or initial.patch) and individual CJK/space chars
+    const tokens = s.match(/[A-Za-z0-9_$%.:=+\-/]+|\s+|[^\sA-Za-z0-9_$%.:=+\-/]/g) || [s];
+    const tokenW = (tok) => {
+      let w = 0;
+      for (const ch of tok) w += ch.charCodeAt(0) > 127 ? 1 : 0.56;
+      return w;
+    };
+    const out = [];
+    let cur = "";
+    let weight = 0;
+    for (const tok of tokens) {
+      if (!cur && /^\s+$/.test(tok)) continue;
+      const w = tokenW(tok);
+      if (cur && weight + w > maxChars && out.length < 2) {
+        out.push(cur.trimEnd());
+        cur = /^\s+$/.test(tok) ? "" : tok;
+        weight = /^\s+$/.test(tok) ? 0 : w;
+      } else {
+        cur += tok;
+        weight += w;
+      }
+    }
+    if (cur.trim()) out.push(cur.trimEnd());
+    return out.slice(0, 3);
+  }
+
+  function renderSingleOverviewDiagram(diag, idx) {
+    if (!diag || typeof diag !== "object") return "";
+    const kind = diag.kind || "flow";
+    const mkId = `ov-arr-${idx}`;
+    const mkLoopId = `ov-arr-loop-${idx}`;
+    let svgInner = "";
+    let W = 1080;
+    let H = 200;
+
+    if (kind === "flow") {
+      const nodes = Array.isArray(diag.nodes) ? diag.nodes : [];
+      if (!nodes.length) return "";
+      const hasLoop = Boolean(diag.loop_back && typeof diag.loop_back === "object");
+      H = hasLoop ? 228 : 168;
+      const padX = 24;
+      const gap = 30;
+      const cardW = Math.floor((W - padX * 2 - gap * (nodes.length - 1)) / nodes.length);
+      const cardH = 118;
+      const cardY = 24;
+
+      const cardsHtml = nodes.map((nd, i) => {
+        const x = padX + i * (cardW + gap);
+        const tc = _ovToneColors(nd.tone);
+        const titleLines = _svgWrapLines(nd.title || "", Math.max(8, Math.floor((cardW - 22) / 13)));
+        const subLines = _svgWrapLines(nd.sub || "", Math.max(10, Math.floor((cardW - 22) / 11)));
+        const arrowHtml = i < nodes.length - 1
+          ? `<line x1="${x + cardW + 3}" y1="${cardY + cardH / 2}" x2="${x + cardW + gap - 5}" y2="${cardY + cardH / 2}" stroke="var(--sky)" stroke-width="2" marker-end="url(#${mkId})" />`
+          : "";
+        return `
+          <g>
+            <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="12" fill="var(--card)" stroke="${tc.stroke}" stroke-width="1.6" />
+            <rect x="${x}" y="${cardY}" width="${cardW}" height="24" rx="12" fill="${tc.fill}" />
+            <rect x="${x}" y="${cardY + 14}" width="${cardW}" height="10" fill="${tc.fill}" />
+            <text x="${x + 10}" y="${cardY + 16}" fill="${tc.text}" font-size="10.5" font-weight="700" class="mono">${esc(nd.step || `STEP ${i + 1}`)}</text>
+            ${nd.metric ? `<text x="${x + cardW - 10}" y="${cardY + 16}" text-anchor="end" fill="${tc.text}" font-size="10" font-weight="650" class="mono">${esc(nd.metric)}</text>` : ""}
+            ${titleLines.map((ln, li) => `<text x="${x + 11}" y="${cardY + 46 + li * 16}" fill="var(--text-strong)" font-size="13" font-weight="700">${esc(ln)}</text>`).join("")}
+            ${subLines.map((ln, li) => `<text x="${x + 11}" y="${cardY + 48 + titleLines.length * 16 + li * 14}" fill="var(--text-2)" font-size="11">${esc(ln)}</text>`).join("")}
+          </g>
+          ${arrowHtml}`;
+      }).join("");
+
+      let loopHtml = "";
+      if (hasLoop) {
+        const fromIdx = typeof diag.loop_back.from === "number" ? diag.loop_back.from : (nodes.length - 1);
+        const toIdx = typeof diag.loop_back.to === "number" ? diag.loop_back.to : 0;
+        const fromX = padX + fromIdx * (cardW + gap) + cardW / 2;
+        const toX = padX + toIdx * (cardW + gap) + cardW / 2;
+        const yBot = cardY + cardH + 44;
+        const midX = (fromX + toX) / 2;
+        const lbl = diag.loop_back.label || "";
+        const lblW = Math.min(540, Math.max(180, lbl.length * 11 + 26));
+        loopHtml = `
+          <path d="M ${fromX} ${cardY + cardH + 2} L ${fromX} ${yBot - 12} Q ${fromX} ${yBot} ${fromX - 12} ${yBot} L ${toX + 12} ${yBot} Q ${toX} ${yBot} ${toX} ${yBot - 12} L ${toX} ${cardY + cardH + 8}" fill="none" stroke="var(--emerald)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#${mkLoopId})" />
+          ${lbl ? `
+            <rect x="${midX - lblW / 2}" y="${yBot - 12}" width="${lblW}" height="22" rx="11" fill="var(--bg-elev)" stroke="var(--emerald-border)" stroke-width="1.2" />
+            <text x="${midX}" y="${yBot + 3}" text-anchor="middle" fill="var(--pill-done-text)" font-size="11" font-weight="650">${esc(lbl)}</text>
+          ` : ""}`;
+      }
+      svgInner = cardsHtml + loopHtml;
+    } else if (kind === "compare_flow") {
+      const lanes = Array.isArray(diag.lanes) ? diag.lanes : [];
+      if (!lanes.length) return "";
+      const laneH = 122;
+      const laneGap = 16;
+      H = lanes.length * laneH + (lanes.length - 1) * laneGap + 24;
+      const padX = 18;
+      const railW = 148;
+      const outW = 168;
+      const flowStart = padX + railW + 18;
+      const flowEnd = W - padX - outW - 22;
+
+      svgInner = lanes.map((lane, lIdx) => {
+        const y0 = 12 + lIdx * (laneH + laneGap);
+        const ltc = _ovToneColors(lane.tone || (lIdx === 0 ? "slate" : "emerald"));
+        const nodes = Array.isArray(lane.nodes) ? lane.nodes : [];
+        const gap = 22;
+        const nCount = Math.max(1, nodes.length);
+        const cardW = Math.floor((flowEnd - flowStart - gap * (nCount - 1)) / nCount);
+        const cardH = 84;
+        const cardY = y0 + (laneH - cardH) / 2;
+        const midY = cardY + cardH / 2;
+
+        const stepsHtml = nodes.map((nd, i) => {
+          const x = flowStart + i * (cardW + gap);
+          const ntc = _ovToneColors(nd.tone || lane.tone);
+          const tLines = _svgWrapLines(nd.title || "", Math.max(7, Math.floor((cardW - 16) / 12.2)));
+          const sLines = _svgWrapLines(nd.sub || "", Math.max(9, Math.floor((cardW - 16) / 10.2)));
+          const arr = i < nodes.length - 1
+            ? `<line x1="${x + cardW + 2}" y1="${midY}" x2="${x + cardW + gap - 5}" y2="${midY}" stroke="${ltc.stroke}" stroke-width="1.8" marker-end="url(#${mkId})" />`
+            : `<line x1="${x + cardW + 2}" y1="${midY}" x2="${flowEnd + 16}" y2="${midY}" stroke="${ltc.stroke}" stroke-width="1.8" marker-end="url(#${mkId})" />`;
+          return `
+            <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="9" fill="var(--card)" stroke="${ntc.stroke}" stroke-width="1.4" />
+            ${tLines.map((ln, li) => `<text x="${x + 9}" y="${cardY + 24 + li * 15}" fill="var(--text-strong)" font-size="12" font-weight="700">${esc(ln)}</text>`).join("")}
+            ${sLines.map((ln, li) => `<text x="${x + 9}" y="${cardY + 27 + tLines.length * 15 + li * 13}" fill="var(--text-2)" font-size="10.2">${esc(ln)}</text>`).join("")}
+            ${arr}`;
+        }).join("");
+
+        const out = lane.outcome || {};
+        const otc = _ovToneColors(out.tone || lane.tone);
+        const outX = flowEnd + 22;
+        const outLines = _svgWrapLines(out.label || "", 12);
+        const outSubLines = _svgWrapLines(out.sub || "", 14);
+        const laneTitleLines = _svgWrapLines(lane.label || "", 10);
+
+        return `
+          <g>
+            <rect x="${padX}" y="${y0}" width="${W - padX * 2}" height="${laneH}" rx="12" fill="var(--surface-sub)" stroke="${ltc.stroke}" stroke-opacity="0.45" stroke-width="1.2" />
+            <rect x="${padX + 10}" y="${cardY}" width="${railW - 10}" height="${cardH}" rx="9" fill="${ltc.fill}" stroke="${ltc.stroke}" stroke-width="1.4" />
+            ${lane.badge ? `<text x="${padX + 20}" y="${cardY + 18}" fill="${ltc.text}" font-size="10" font-weight="700" class="mono">${esc(lane.badge)}</text>` : ""}
+            ${laneTitleLines.map((ln, li) => `<text x="${padX + 20}" y="${cardY + 38 + li * 16}" fill="var(--text-strong)" font-size="12.5" font-weight="700">${esc(ln)}</text>`).join("")}
+            ${stepsHtml}
+            <rect x="${outX}" y="${cardY}" width="${outW}" height="${cardH}" rx="9" fill="${otc.fill}" stroke="${otc.stroke}" stroke-width="1.6" />
+            ${outLines.map((ln, li) => `<text x="${outX + outW / 2}" y="${cardY + 31 + li * 16}" text-anchor="middle" fill="${otc.text}" font-size="12.2" font-weight="750">${esc(ln)}</text>`).join("")}
+            ${outSubLines.map((ln, li) => `<text x="${outX + outW / 2}" y="${cardY + 34 + outLines.length * 16 + li * 13}" text-anchor="middle" fill="var(--text-2)" font-size="10.2">${esc(ln)}</text>`).join("")}
+          </g>`;
+      }).join("");
+    } else if (kind === "timeline") {
+      const steps = Array.isArray(diag.steps) ? diag.steps : [];
+      if (!steps.length) return "";
+      H = 148;
+      const padX = 32;
+      const lineY = 66;
+      const span = W - padX * 2;
+      const stepW = span / Math.max(1, steps.length - 1);
+      const trackHtml = steps.length > 1
+        ? `<line x1="${padX + 46}" y1="${lineY}" x2="${W - padX - 46}" y2="${lineY}" stroke="var(--border-strong)" stroke-width="2.5" stroke-dasharray="4 3" />`
+        : "";
+      const nodesHtml = steps.map((st, i) => {
+        const cx = steps.length === 1 ? W / 2 : (padX + 46 + ((span - 92) * i) / (steps.length - 1));
+        const tc = _ovToneColors(st.tone || "sky");
+        const r = st.active ? 16 : 13.5;
+        const subLines = _svgWrapLines(st.sub || "", Math.max(11, Math.floor((stepW - 14) / 10.6)));
+        return `
+          <g>
+            ${st.metric ? `
+              <rect x="${cx - 58}" y="10" width="116" height="24" rx="12" fill="${tc.fill}" stroke="${tc.stroke}" stroke-width="1.3" />
+              <text x="${cx}" y="26" text-anchor="middle" fill="${tc.text}" font-size="11.5" font-weight="750" class="mono">${esc(st.metric)}</text>
+            ` : ""}
+            <circle cx="${cx}" cy="${lineY}" r="${r + 4}" fill="${tc.fill}" />
+            <circle cx="${cx}" cy="${lineY}" r="${r}" fill="var(--bg-elev)" stroke="${tc.stroke}" stroke-width="${st.active ? 2.8 : 2}" />
+            <text x="${cx}" y="${lineY + 3.5}" text-anchor="middle" fill="${tc.text}" font-size="9.5" font-weight="750" class="mono">${esc(st.gen || `${i + 1}`)}</text>
+            <text x="${cx}" y="${lineY + 34}" text-anchor="middle" fill="var(--text-strong)" font-size="12.2" font-weight="700">${esc(st.label || "")}</text>
+            ${subLines.map((ln, li) => `<text x="${cx}" y="${lineY + 50 + li * 14}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(ln)}</text>`).join("")}
+          </g>`;
+      }).join("");
+      svgInner = trackHtml + nodesHtml;
+    }
+
+    if (!svgInner) return "";
+    return `
+      <div class="panel ov-diagram-panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>${diag.icon ? `${esc(diag.icon)} ` : "🧭 "}${esc(diag.title || L("系统机制与演进图", "System Architecture & Flow"))}</span>
+            ${diag.subtitle ? `<span class="panel-hint">${esc(diag.subtitle)}</span>` : ""}
+          </div>
+          ${diag.badge ? `<span class="pill pill-p0">${esc(diag.badge)}</span>` : ""}
+        </div>
+        <div class="ov-card-body">
+          <div class="ov-svg-wrap">
+            <svg class="ov-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(diag.title || "Flow diagram")}">
+              <defs>
+                <marker id="${mkId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--sky)" />
+                </marker>
+                <marker id="${mkLoopId}" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="var(--emerald)" />
+                </marker>
+              </defs>
+              ${svgInner}
+            </svg>
+          </div>
+          ${diag.caption ? `<div class="ov-diagram-caption">${esc(diag.caption)}</div>` : ""}
+        </div>
+      </div>`;
+  }
+
   function renderOverviewSectionCard(sec) {
     if (!sec || typeof sec !== "object") return "";
     const kvHtml = (sec.kv && typeof sec.kv === "object" && Object.keys(sec.kv).length)
@@ -1181,6 +1586,7 @@
     const ns = getNorthStar();
     const glossary = getGlossary();
     const champ = (ov.current_champion && typeof ov.current_champion === "object") ? ov.current_champion : null;
+    const diagrams = Array.isArray(ov.diagrams) ? ov.diagrams : [];
     const sections = Array.isArray(ov.sections) ? ov.sections : [];
     const handoff = Array.isArray(ov.engineering_handoff) ? ov.engineering_handoff : [];
 
@@ -1210,8 +1616,8 @@
           </div>` : ""}
       </div>`;
 
-    const sectionsHtml = sections.length
-      ? `<div class="ov-grid-2">${sections.map(renderOverviewSectionCard).join("")}</div>` : "";
+    const diagramsHtml = diagrams.length
+      ? `<div class="ov-diagram-grid">${diagrams.map((d, i) => renderSingleOverviewDiagram(d, i)).join("")}</div>` : "";
 
     const dm = ov.decision_matrix && typeof ov.decision_matrix === "object" ? ov.decision_matrix : null;
     const decisionHtml = dm ? `
@@ -1229,32 +1635,54 @@
         </div>
       </div>` : "";
 
-    const ds = ov.dataset_map && typeof ov.dataset_map === "object" ? ov.dataset_map : null;
-    const datasetHtml = ds ? `
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">
-            <span>🗂️ ${esc(ds.title || "评测集与训练池全图")}</span>
-            ${ds.subtitle ? `<span class="panel-hint">${esc(ds.subtitle)}</span>` : ""}
+    const foldOpenAttr = ui.ovAllExpanded ? "open" : "";
+    const openSections = sections.filter((s) => s && (s.default_open === true || (!diagrams.length && s.default_open !== false)));
+    const foldedSections = sections.filter((s) => s && !(s.default_open === true || (!diagrams.length && s.default_open !== false)));
+
+    const openSectionsHtml = openSections.length
+      ? `<div class="ov-grid-2">${openSections.map(renderOverviewSectionCard).join("")}</div>` : "";
+
+    const foldedSectionsHtml = foldedSections.length ? `
+      <details class="ov-fold" ${foldOpenAttr}>
+        <summary class="ov-fold-sum">
+          <div class="ov-fold-title-wrap">
+            <span class="ov-fold-title">📐 ${L("核心架构细则、评测口径与防线说明", "Detailed Architecture, Metrics & Guardrails")}</span>
+            <span class="ov-fold-sub">${esc(foldedSections.map((s) => s.title || "").filter(Boolean).join(" · "))}</span>
           </div>
-          ${ds.badge ? `<span class="pill pill-muted">${esc(ds.badge)}</span>` : ""}
+          <span class="ov-fold-chev mono">${foldedSections.length} ${L("项 · 点击展开", "cards · Toggle")} ▾</span>
+        </summary>
+        <div class="ov-fold-body">
+          <div class="ov-grid-2">${foldedSections.map(renderOverviewSectionCard).join("")}</div>
         </div>
-        <div class="ov-card-body">
+      </details>` : "";
+
+    const ds = ov.dataset_map && typeof ov.dataset_map === "object" ? ov.dataset_map : null;
+    const dsRows = (ds && Array.isArray(ds.rows)) ? ds.rows.length : 0;
+    const datasetHtml = ds ? `
+      <details class="ov-fold" ${foldOpenAttr}>
+        <summary class="ov-fold-sum">
+          <div class="ov-fold-title-wrap">
+            <span class="ov-fold-title">🗂️ ${esc(ds.title || "评测集与训练池全图")}</span>
+            <span class="ov-fold-sub">${esc(ds.subtitle || L(`共 ${dsRows} 个核心数据集与评测口径`, `${dsRows} datasets & splits`))}</span>
+          </div>
+          <span class="ov-fold-chev mono">${ds.badge ? `${esc(ds.badge)} · ` : ""}${L("点击展开", "Toggle")} ▾</span>
+        </summary>
+        <div class="ov-fold-body">
           ${renderComparisonTable(ds, { wide: true, hideTitle: true })}
           ${ov.dataset_note ? `<div class="ov-callout">${esc(ov.dataset_note)}</div>` : ""}
         </div>
-      </div>` : "";
+      </details>` : "";
 
     const handoffHtml = handoff.length ? `
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">
-            <span>🛠️ ${esc(ov.handoff_title || "可复现工程入口（代码仓 / 脚本 / 冠军权重）")}</span>
-            <span class="panel-hint">所有路径与 Commit 均取自实测档案 · 点击右侧一键复制</span>
+      <details class="ov-fold" ${foldOpenAttr}>
+        <summary class="ov-fold-sum">
+          <div class="ov-fold-title-wrap">
+            <span class="ov-fold-title">🛠️ ${esc(ov.handoff_title || "可复现工程入口（代码仓 / 脚本 / 冠军权重）")}</span>
+            <span class="ov-fold-sub">${L(`含 ${handoff.length} 个实测档案入口，展开后支持一键复制路径与命令`, `${handoff.length} verified paths & scripts with 1-click copy`)}</span>
           </div>
-          <span class="pill pill-muted mono">${handoff.length} 项</span>
-        </div>
-        <div class="ov-card-body">
+          <span class="ov-fold-chev mono">${handoff.length} ${L("项 · 点击展开", "items · Toggle")} ▾</span>
+        </summary>
+        <div class="ov-fold-body">
           <div class="ov-handoff-grid">
             ${handoff.map((item, idx) => `
               <div class="ov-copy-card">
@@ -1268,18 +1696,21 @@
             `).join("")}
           </div>
         </div>
-      </div>` : "";
+      </details>` : "";
 
     const glossaryPreviewHtml = glossary.length ? `
-      <div class="panel">
-        <div class="panel-head">
-          <div class="panel-title">
-            <span>📖 高频内部术语速查</span>
-            <span class="panel-hint">消灭代号黑话 · 随时按快捷键 g 或点击顶部「📖 术语」搜索全部 ${glossary.length} 条</span>
+      <details class="ov-fold" ${foldOpenAttr}>
+        <summary class="ov-fold-sum">
+          <div class="ov-fold-title-wrap">
+            <span class="ov-fold-title">📖 ${L("高频内部术语速查", "Key Project Glossary")}</span>
+            <span class="ov-fold-sub">${L(`全站带虚线下划线的术语均可悬停直看释义 · 共 ${glossary.length} 条（快捷键 g）`, `Hover any dotted term across the site for instant definition · ${glossary.length} terms (press g)`)}</span>
           </div>
-          <button type="button" class="btn btn-sm btn-primary" id="btn-ov-glossary-all">打开完整词典 (${glossary.length} 词) →</button>
-        </div>
-        <div class="ov-card-body">
+          <span class="ov-fold-chev mono">${glossary.length} ${L("词 · 点击展开", "terms · Toggle")} ▾</span>
+        </summary>
+        <div class="ov-fold-body">
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-ov-glossary-all">${L(`打开完整搜索词典 (${glossary.length} 词) →`, `Open Full Searchable Glossary (${glossary.length}) →`)}</button>
+          </div>
           <div class="glossary-grid">
             ${glossary.slice(0, 6).map((g) => `
               <div class="gloss-card">
@@ -1293,9 +1724,18 @@
             `).join("")}
           </div>
         </div>
+      </details>` : "";
+
+    const hasFolds = Boolean(foldedSectionsHtml || datasetHtml || handoffHtml || glossaryPreviewHtml);
+    const foldBarHtml = hasFolds ? `
+      <div class="ov-fold-bar">
+        <span>📑 ${L("深度技术明细默认折叠以保持首屏清爽 · 悬停任意带蓝色虚线的术语即可查看白话释义", "Deep technical details are collapsed by default · Hover dotted terms anywhere for instant definitions")}</span>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-ov-toggle-all">
+          ${ui.ovAllExpanded ? L("▴ 折叠次级明细", "▴ Collapse Details") : L("▾ 展开全部深度明细", "▾ Expand All Details")}
+        </button>
       </div>` : "";
 
-    container.innerHTML = `<div class="ov-wrap">${heroHtml}${sectionsHtml}${decisionHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}</div>`;
+    container.innerHTML = `<div class="ov-wrap">${heroHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}</div>`;
 
     container.querySelectorAll("[data-ov-jump]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.ovJump));
@@ -1312,12 +1752,22 @@
         if (item && item.copy_value) copyText(item.copy_value, `已复制：${item.label || "路径"}`);
       });
     });
+    const ovToggleAll = $("btn-ov-toggle-all");
+    if (ovToggleAll) {
+      ovToggleAll.addEventListener("click", () => {
+        ui.ovAllExpanded = !ui.ovAllExpanded;
+        container.querySelectorAll("details.ov-fold").forEach((d) => { d.open = ui.ovAllExpanded; });
+        ovToggleAll.textContent = ui.ovAllExpanded ? L("▴ 折叠次级明细", "▴ Collapse Details") : L("▾ 展开全部深度明细", "▾ Expand All Details");
+      });
+    }
     const ovGloss = $("btn-ov-glossary");
     if (ovGloss) ovGloss.addEventListener("click", () => openGlossaryModal(true));
     const ovGlossAll = $("btn-ov-glossary-all");
     if (ovGlossAll) ovGlossAll.addEventListener("click", () => openGlossaryModal(true));
     const ovBrief = $("btn-ov-brief");
     if (ovBrief) ovBrief.addEventListener("click", () => openBriefModal(true));
+
+    annotateGlossaryTerms(container);
   }
 
   function renderTreeTab() {
@@ -1353,15 +1803,20 @@
     `;
 
     // Branch Filter, Search, Density, Zoom & Action Toolbar
+    const p0Count = branches.filter((b) => branchMatchesFilter(b, "p0")).length;
     const filterDefs = [
       { key: "all",       label: L("全部分支", "All Branches"),             cnt: branches.length },
-      { key: "running",   label: L("🔥 进行中", "🔥 Running"),              cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
+      ...(p0Count > 0 ? [{ key: "p0", label: L("🔥 只看 P0 主线", "🔥 P0 Mainline"), cnt: p0Count }] : []),
+      { key: "running",   label: L("进行中", "Running"),                    cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
       { key: "pending",   label: L("📋 未进行 / 暂停", "📋 Planned / Paused"), cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
       { key: "completed", label: L("✅ 已完赛", "✅ Done"),                  cnt: branches.filter((b) => branchMatchesFilter(b, "completed")).length },
       { key: "negative",  label: L("🚫 失败 / 放弃", "🚫 Failed / Abandoned"), cnt: branches.filter((b) => branchMatchesFilter(b, "negative")).length },
     ];
 
     const qTrim = (ui.searchQuery || "").trim();
+    const hintsPillInToolbar = (discovered.length === 0 && hints.length > 0)
+      ? `<button type="button" class="btn btn-sm hints-toolbar-pill" data-jump-tab="ops" title="${L(`查看并转换 ${hints.length} 条外部记录线索`, `Inspect ${hints.length} external ledger hints`)}">📜 ${hints.length} ${L("线索", "hints")}</button>`
+      : "";
 
     const toolbarHtml = `
       <div class="branch-toolbar">
@@ -1374,11 +1829,13 @@
           `).join("")}
         </div>
         <div class="toolbar-right-controls">
-          ${anyCmpTables ? `
-            <div class="density-seg" title="${L("切换卡片视图密度：紧凑概览适合看整棵分支树，完整明细直接展开所有对照表", "Switch card density: Compact for full-tree overview, Detailed for inline tables")}">
-              <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑概览", "Compact")}</button>
-              <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整明细", "Detailed")}</button>
+          ${branches.length >= 2 ? `
+            <div class="density-seg" title="${L("切换卡片视图密度：鸟瞰一屏看全局拓扑，紧凑看主结论，完整直接展开所有对照表", "Switch density: Bird's-eye for 1-screen topology, Compact for KPIs, Detailed for inline tables")}">
+              <button type="button" data-density="bird" class="${density === "bird" ? "active" : ""}">${L("🔭 鸟瞰", "🔭 Bird")}</button>
+              <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
+              <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
             </div>` : ""}
+          ${hintsPillInToolbar}
           <div class="search-box">
             <span style="font-size:11.5px;color:var(--text-3);">🔍</span>
             <input type="text" class="search-input" id="branch-search-input" value="${esc(ui.searchQuery)}" placeholder="${L("搜索分支 / 依据 / 节点", "Search branches / nodes")}" aria-label="${L("搜索分支", "Search branches")}" />
@@ -1400,10 +1857,9 @@
       </div>
     `;
 
-    // Ultra-slim single-row Sync Strip: only surface high-priority live discovered runs inline;
-    // keep external ledger hints neatly accessible in Tab 3 so the tree stays above the fold!
+    // Only surface active unadopted remote runs in a full banner; external ledger hints live in the compact toolbar pill above!
     let syncBannerHtml = "";
-    if (discovered.length > 0 || hints.length > 0) {
+    if (discovered.length > 0) {
       const discItems = discovered.map((d) => {
         const targetBr = d.suggested_branch_id && branchMap.get(d.suggested_branch_id);
         const prog = fmtPrimaryShort(d);
@@ -1418,13 +1874,13 @@
       }).join("");
 
       const hintsPill = hints.length > 0
-        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="${L("在远端队列与墓地页查看并转换外部记录线索", "Inspect external ledger hints in Ops tab")}">📜 ${L(`${hints.length} 条外部记录线索`, `${hints.length} ledger hints`)} →</button>`
+        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="${L("在远端队列与墓地页查看并转换外部记录线索", "Inspect external ledger hints in Ops tab")}">📜 ${L(`${hints.length} 条线索`, `${hints.length} hints`)} →</button>`
         : "";
 
       syncBannerHtml = `
         <div class="sync-strip" id="sync-banner">
           <div class="sync-strip-left">
-            <span class="sync-strip-label">${discovered.length > 0 ? L(`⚡ 发现 ${discovered.length} 项未纳管远端实验`, `⚡ ${discovered.length} unadopted run(s) found`) : L("📜 外部记录同步", "📜 Ledger Sync")}</span>
+            <span class="sync-strip-label">${L(`⚡ 发现 ${discovered.length} 项未纳管远端实验`, `⚡ ${discovered.length} unadopted run(s) found`)}</span>
             ${discItems}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -1491,11 +1947,14 @@
           </div>
           ${showKids ? `
             <div class="tree-children">
-              ${kids.map((child) => `
-                <div class="tree-child child-${esc(normBranchStatus(child.status))}">
+              ${kids.map((child) => {
+                const cst = normBranchStatus(child.status);
+                const isChildP0 = child.priority === "P0" && cst !== "abandoned" && cst !== "failed";
+                return `
+                <div class="tree-child child-${esc(cst)} ${isChildP0 ? "child-p0" : ""}">
                   ${renderTreeNode(child, depth + 1)}
-                </div>
-              `).join("")}
+                </div>`;
+              }).join("")}
             </div>` : ""}
         </div>
       `;
@@ -1511,7 +1970,7 @@
       treeBodyHtml = `
         <div class="tree-viewport">
           <div class="tree-zoom-sizer">
-            <div class="tree-forest ${density === "compact" ? "is-compact" : ""}">
+            <div class="tree-forest ${density === "bird" ? "is-bird" : (density === "compact" ? "is-compact" : "")}">
               ${roots.map((r) => renderTreeNode(r, 0)).join("")}
             </div>
           </div>
@@ -1520,7 +1979,7 @@
 
     const filterCountNote = (ui.branchFilter !== "all" && !qTrim && ancestorCtxIds.size > 0)
       ? `<span class="mono" style="color:var(--pill-run-text);">命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）</span>`
-      : (anyCmpTables ? `<span>${density === "compact" ? L("紧凑概览：显示每支核心结论，点「完整明细」或卡片「展开明细表」看全表", "Compact mode: core KPIs shown; switch to Detailed for full inline tables") : L("完整明细：已展开全部对照表，可切「紧凑概览」浏览全局拓扑", "Detailed mode: full tables inline")}</span>` : "");
+      : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与一手证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect tables & evidence") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & nodes inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`;
 
     const legendStripHtml = `
       <div class="tree-legend-strip">
@@ -1691,6 +2150,52 @@
     container.querySelectorAll("[data-jump-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
     });
+    annotateGlossaryTerms(container);
+  }
+
+  function renderBirdKpi(b, nodeMap) {
+    const tbl = b && b.comparison_table;
+    if (tbl && Array.isArray(tbl.rows) && tbl.rows.length > 0) {
+      const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
+      const deltaCol = typeof tbl.delta_col === "number"
+        ? tbl.delta_col
+        : cols.findIndex((c) => /Δ|delta|变化|增益|差值|结论/i.test(String(c)));
+      const hlRow = tbl.rows.find((r) => r && !Array.isArray(r) && r.highlight) || tbl.rows[0];
+      const isObj = hlRow && !Array.isArray(hlRow);
+      const cells = isObj ? (Array.isArray(hlRow.cells) ? hlRow.cells : []) : (Array.isArray(hlRow) ? hlRow : []);
+      const rowTitle = cells[0] ? String(cells[0]) : "";
+      let mainVal = "";
+      for (let i = 1; i < cells.length; i++) {
+        if (i === deltaCol) continue;
+        const v = cells[i] !== undefined && cells[i] !== null ? String(cells[i]).trim() : "";
+        if (v && v !== "—") { mainVal = v; break; }
+      }
+      const deltaVal = (deltaCol > 0 && cells[deltaCol] !== undefined) ? String(cells[deltaCol]).trim() : "";
+      const tone = classifyDeltaTone(deltaVal, isObj ? hlRow.tone : null);
+      const label = [rowTitle, mainVal].filter(Boolean).join(" · ");
+      if (label || deltaVal) {
+        return `
+          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(label)}">
+            <span class="bird-kpi-metric mono">${esc(label || "—")}</span>
+            ${deltaVal ? `<span class="cmp-delta ${tone} mono">${esc(deltaVal)}</span>` : ""}
+          </div>`;
+      }
+    }
+    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
+    for (const nid of ids) {
+      const n = nodeMap.get(nid);
+      if (!n) continue;
+      const sc = fmtPrimaryShort(n);
+      if (sc !== "—") {
+        const badge = getOutcomeBadge(n);
+        return `
+          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}">
+            <span class="bird-kpi-metric mono">${esc(plainName(n))} · ${esc(sc)}</span>
+            <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
+          </div>`;
+      }
+    }
+    return "";
   }
 
   function renderCompactTableSummary(b) {
@@ -1740,7 +2245,53 @@
     const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
     const findings = getBranchFindings(b);
     const viewKind = b.view_kind || "summary";
+    const isBirdMode = density === "bird";
     const isCompactMode = density === "compact";
+    const isP0Main = b.priority === "P0" && st !== "abandoned" && st !== "failed";
+
+    if (isBirdMode) {
+      const birdBadges = [];
+      if (st === "running") {
+        birdBadges.push(`<span class="pill pill-running"><span class="dot dot-running" style="width:5.5px;height:5.5px;"></span>${L("进行中", "Run")}</span>`);
+      } else {
+        birdBadges.push(`<span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>`);
+      }
+      if (isP0Main) birdBadges.push(`<span class="pill pill-p0">P0</span>`);
+      if (b.period) birdBadges.push(`<span class="period-chip">${esc(b.period)}</span>`);
+
+      const birdActionsHtml = `
+        <div class="bc-actions">
+          <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看完整对照表、曲线与一手证据", "Inspect full details & evidence")}">${L("详情", "View")}</button>
+          ${!ui.staticMode ? `
+            <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支向下分叉新实验", "Fork child branch")}">+</button>
+            <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">${L("改", "Ed")}</button>
+            <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="${L("删除分支", "Delete branch")}">×</button>
+          ` : ""}
+        </div>`;
+
+      const birdKpiHtml = renderBirdKpi(b, nodeMap);
+      const birdSummary = findings[0] || formatBranchRationale(b) || b.subtitle || "";
+      const birdSubtreeBtn = childCount > 0
+        ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("收起子分支", "Collapse child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ 收起 (${childCount})`, `▾ (${childCount})`)}</button>`
+        : "";
+
+      return `
+        <article class="branch-card is-bird status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
+          ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("祖先上下文", "Ancestor")}</div>` : ""}
+          ${missingParent ? `<div class="parent-ref-chip">↖ ${esc(missingParent.title)}</div>` : ""}
+          <div class="bc-top-row">
+            <div class="bc-badges">${birdBadges.join("")}</div>
+            ${birdActionsHtml}
+          </div>
+          <div class="bc-head-main" data-inspect-branch="${esc(b.id)}" title="${L("点击打开分支完整详情、数据表与一手证据", "Click to open full branch drawer")}">
+            <h2 class="bc-title">${esc(b.title || b.id)}</h2>
+          </div>
+          ${birdKpiHtml}
+          ${birdSummary ? `<div class="bird-summary">${esc(birdSummary)}</div>` : ""}
+          ${birdSubtreeBtn}
+        </article>
+      `;
+    }
 
     const badges = [];
     if (st === "running") {
@@ -1850,7 +2401,7 @@
       : "";
 
     return `
-      <article class="branch-card status-${esc(st)} ${depthCls} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
+      <article class="branch-card status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
         ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
         ${missingParent ? `<div class="parent-ref-chip">↖ 承自：${esc(missingParent.title)}</div>` : ""}
         <div class="bc-head">
@@ -2359,6 +2910,7 @@
     slot.querySelectorAll("[data-open-node]").forEach((el) => {
       el.addEventListener("click", () => openNodeDrawer(el.dataset.openNode));
     });
+    annotateGlossaryTerms(slot);
   }
 
   function renderCohortBar() {
@@ -2417,9 +2969,52 @@
           }).join("")}
         </div>
       </div>`;
+    annotateGlossaryTerms(slot);
+  }
+
+  function renderCompareViewBar() {
+    const bar = $("compare-view-bar");
+    const sec = $("view-compare");
+    if (!bar || !sec) return;
+    const hasMatrices = getComparisonMatrices().length > 0;
+    const hasWarnings = getMethodologyWarnings().length > 0;
+    sec.classList.toggle("charts-first", ui.compareOrder === "charts");
+    if (!hasMatrices && !hasWarnings) {
+      bar.style.display = "none";
+      bar.innerHTML = "";
+      return;
+    }
+    bar.style.display = "flex";
+    bar.innerHTML = `
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span class="cohort-bar-label">👁️ ${L("对比视图顺序", "View Order")}</span>
+        <div class="seg" id="compare-order-seg">
+          <button type="button" data-cmp-order="tables" class="${ui.compareOrder === "tables" ? "active" : ""}">📋 ${L("先看全景对照表", "Tables First")}</button>
+          <button type="button" data-cmp-order="charts" class="${ui.compareOrder === "charts" ? "active" : ""}">📊 ${L("先看散点图与记分卡", "Charts First")}</button>
+        </div>
+      </div>
+      <div class="compare-jump-links">
+        ${hasMatrices ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-matrices-slot">↓ ${L("全景对照表", "Tables")}</button>` : ""}
+        <button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-charts-group">↓ ${L("帕累托散点 & 记分卡", "Scatter & Scorecard")}</button>
+        ${hasWarnings ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-warnings-slot">↓ ${L("口径提醒", "Caveats")}</button>` : ""}
+      </div>
+    `;
+    bar.querySelectorAll("[data-cmp-order]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.compareOrder = btn.dataset.cmpOrder;
+        renderCompareViewBar();
+      });
+    });
+    bar.querySelectorAll("[data-cmp-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = document.getElementById(btn.dataset.cmpJump);
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
   }
 
   function renderCompareControls() {
+    renderCompareViewBar();
     renderCompareMatrices();
     renderCompareWarnings();
     renderCohortBar();
@@ -3034,7 +3629,7 @@
             <span class="qc-k">${L("远端路径", "Path")}</span>
             <span class="qc-v mono" style="font-size:11px;">${esc(q.path || "—")}</span>
             <span class="qc-k">${L("核实时间", "Verified")}</span>
-            <span class="qc-v mono">${q.updated_at ? esc(`${fmtClock(q.updated_at)} (${fmtRelative(q.updated_at)})`) : "—"}</span>
+            <span class="qc-v mono" ${q.updated_at ? `data-live-ts="${esc(q.updated_at)}"` : ""}>${esc(fmtVerifiedTime(q.updated_at))}</span>
           </div>
           ${linked.length ? `
             <div class="qc-links">
@@ -3462,7 +4057,7 @@
           <button type="button" class="btn btn-rose btn-sm" id="btn-bi-delete">🗑️ 删除</button>
         </div>` : ""}
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("依据", "Rationale")}">
         <div class="d-sec-title">研究依据与判定门槛</div>
         <div class="kv-grid">
           <span class="kv-k">分支依据</span><div class="kv-v">${rationale ? esc(rationale) : `<span style="color:var(--text-3)">—</span>`}</div>
@@ -3472,15 +4067,15 @@
       </div>
 
       ${(b.comparison_table || (Array.isArray(b.extra_tables) && b.extra_tables.length)) ? `
-        <div class="d-section">
+        <div class="d-section" data-toc-label="${L("数据对照", "Tables")}">
           <div class="d-sec-title">📊 ${L("实验数据对照表（完整明细）", "Controlled Experimental Results")}</div>
           ${b.comparison_table ? renderComparisonTable(b.comparison_table, { compact: false }) : ""}
           ${Array.isArray(b.extra_tables) ? b.extra_tables.map((t) => renderComparisonTable(t, { compact: false })).join("") : ""}
         </div>` : ""}
 
       ${Array.isArray(b.dynamics) && b.dynamics.length ? `
-        <div class="d-section">
-          <div class="d-sec-title">📈 ${L("RL 训练与验证步级演化曲线", "Training & Checkpoint Dynamics")}</div>
+        <div class="d-section" data-toc-label="${L("步级演化", "Dynamics")}">
+          <div class="d-sec-title">📈 ${L("训练与验证步级演化", "Training & Stage Dynamics")}</div>
           ${b.dynamics.map((dyn) => {
             const vals = Array.isArray(dyn.spark_values) ? dyn.spark_values.filter(isNum) : [];
             const labels = Array.isArray(dyn.spark_labels) ? dyn.spark_labels : [];
@@ -3519,8 +4114,8 @@
         </div>` : ""}
 
       ${Array.isArray(b.case_studies) && b.case_studies.length ? `
-        <div class="d-section">
-          <div class="d-sec-title">🔎 ${L("典型失败案例与归因剖析", "Representative Cases & Failure Attribution")}</div>
+        <div class="d-section" data-toc-label="${L("一手案例", "Cases")}">
+          <div class="d-sec-title">🔎 ${L("典型案例归因与一手原始证据", "Representative Cases & Firsthand Evidence")}</div>
           <div class="case-list">
             ${b.case_studies.map((cs) => `
               <div class="case-card">
@@ -3530,18 +4125,28 @@
                 </div>
                 ${cs.summary ? `<div class="case-summary">${esc(cs.summary)}</div>` : ""}
                 ${cs.takeaway ? `<div class="case-takeaway"><b>工程启示：</b>${esc(cs.takeaway)}</div>` : ""}
+                ${cs.evidence_code ? `
+                  <details class="case-evidence-fold">
+                    <summary class="case-evidence-sum">
+                      <span>📄 ${esc(cs.evidence_title || L("查看一手原始证据（Diff / 日志切片）", "View Firsthand Raw Evidence"))}</span>
+                      <span class="mono" style="font-size:10px;opacity:0.8;">▾</span>
+                    </summary>
+                    <pre class="case-evidence-pre mono">${esc(cs.evidence_code)}</pre>
+                    ${cs.evidence_note ? `<div class="case-evidence-note">${esc(cs.evidence_note)}</div>` : ""}
+                  </details>
+                ` : ""}
               </div>
             `).join("")}
           </div>
         </div>` : ""}
 
       ${b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length ? `
-        <div class="d-section">
+        <div class="d-section" data-toc-label="${L("协议超参", "Protocol")}">
           <div class="d-sec-title">⚙️ ${L("实验协议、超参与算力成本", "Experimental Protocol & Cost")}</div>
           ${renderProtocolGrid(b.protocol)}
         </div>` : ""}
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("关联节点", "Nodes")}">
         <div class="d-sec-title">关联实验对比（同口径配对对照）</div>
         ${linkedRowsHtml ? `
           <div class="card-metric-table-wrap">
@@ -3560,7 +4165,7 @@
         ` : `<div style="font-size:12px;color:var(--text-3);">该分支暂未关联实验节点</div>`}
       </div>
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("研究信念", "Beliefs")}">
         <div class="d-sec-title">${L(`研究信念 / 演化观察 (${branchBeliefs.length})`, `Research Beliefs (${branchBeliefs.length})`)}</div>
         ${beliefsHtml}
         ${!ui.staticMode ? `
@@ -3577,7 +4182,7 @@
         ` : ""}
       </div>
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("关键发现", "Findings")}">
         <div class="d-sec-title">关键发现 (${findings.length})</div>
         ${findings.length ? `<ul class="detail-list">${findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : `<div style="font-size:12px;color:var(--text-3);">暂无关键发现</div>`}
         ${!ui.staticMode ? `
@@ -3588,30 +4193,35 @@
         ` : ""}
       </div>
 
-      <div class="d-section">
-        <div class="d-sec-title">会话归属与分支变更记录</div>
-        <div class="kv-grid">
-          <span class="kv-k">当前负责</span>
-          <div class="kv-v">
-            ${esc(ownerLabel)}
-            ${ownerSess && ownerSess.is_stale ? `<span class="pill pill-queued" style="margin-left:6px;">心跳超期</span>` : ""}
+      <details class="d-section drawer-fold" data-toc-label="${L("归属日志", "Audit")}">
+        <summary class="drawer-fold-sum">
+          <span>会话归属与分支变更记录</span>
+          <span class="pill pill-muted mono">${esc(ownerLabel)} · ${branchEvents.length} ${L("条 ▾", "events ▾")}</span>
+        </summary>
+        <div class="drawer-fold-body">
+          <div class="kv-grid">
+            <span class="kv-k">当前负责</span>
+            <div class="kv-v">
+              ${esc(ownerLabel)}
+              ${ownerSess && ownerSess.is_stale ? `<span class="pill pill-queued" style="margin-left:6px;">心跳超期</span>` : ""}
+            </div>
+            ${ownerSess && ownerSess.intent ? `<span class="kv-k">会话意图</span><div class="kv-v">${esc(ownerSess.intent)}</div>` : ""}
           </div>
-          ${ownerSess && ownerSess.intent ? `<span class="kv-k">会话意图</span><div class="kv-v">${esc(ownerSess.intent)}</div>` : ""}
-        </div>
-        ${branchEvents.length ? `
-          <div class="event-timeline">
-            ${branchEvents.map((ev) => `
-              <div class="event-item">
-                <div class="event-item-meta mono">
-                  <span>r${esc(ev.rev)} · ${esc(ev.action)} · ${esc(ev.session_id || "ui")}</span>
-                  <span>${esc(fmtClock(ev.ts))}</span>
+          ${branchEvents.length ? `
+            <div class="event-timeline">
+              ${branchEvents.map((ev) => `
+                <div class="event-item">
+                  <div class="event-item-meta mono">
+                    <span>r${esc(ev.rev)} · ${esc(ev.action)} · ${esc(ev.session_id || "ui")}</span>
+                    <span>${esc(fmtClock(ev.ts))}</span>
+                  </div>
+                  <div>${esc(ev.summary || ev.target_id)}</div>
                 </div>
-                <div>${esc(ev.summary || ev.target_id)}</div>
-              </div>
-            `).join("")}
-          </div>
-        ` : `<div style="font-size:11.5px;color:var(--text-3);">暂无相关变更记录</div>`}
-      </div>
+              `).join("")}
+            </div>
+          ` : `<div style="font-size:11.5px;color:var(--text-3);">暂无相关变更记录</div>`}
+        </div>
+      </details>
     `;
 
     $("drawer-content").querySelectorAll("[data-branch-open-node]").forEach((row) => {
@@ -3686,6 +4296,8 @@
       }
     }
 
+    buildDrawerToc($("drawer-content"));
+    annotateGlossaryTerms($("drawer-content"));
     openDrawerShell();
   }
 
@@ -4366,7 +4978,7 @@
         ` : ""}
       </div>
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("因果假设", "Hypothesis")}">
         <div class="d-sec-title">因果与假设</div>
         <div class="kv-grid">
           <span class="kv-k">上游来源</span><div class="kv-v">${parentChips}</div>
@@ -4376,7 +4988,7 @@
         </div>
       </div>
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("实测指标", "Metrics")}">
         <div class="d-sec-title">实测指标与统计口径</div>
         <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || "暂无实测指标")}</div>
         ${n.control_id && nodeMap.has(n.control_id) ? (() => {
@@ -4417,7 +5029,7 @@
       </div>
 
       ${Array.isArray(n.breakdowns) && n.breakdowns.length ? `
-        <div class="d-section">
+        <div class="d-section" data-toc-label="${L("子集拆解", "Slices")}">
           <div class="d-sec-title">📊 ${L("分榜单 / 分语言 / 子集拆解", "Per-Suite & Slice Breakdown")}</div>
           ${n.breakdowns.map((grp) => {
             const rows = Array.isArray(grp.rows) ? grp.rows : [];
@@ -4451,13 +5063,13 @@
         </div>` : ""}
 
       ${n.hyperparams && typeof n.hyperparams === "object" && Object.keys(n.hyperparams).length ? `
-        <div class="d-section">
+        <div class="d-section" data-toc-label="${L("超参算力", "Compute")}">
           <div class="d-sec-title">⚙️ ${L("训练超参、预算与算力详情", "Hyperparameters & Compute")}</div>
           ${renderProtocolGrid(n.hyperparams)}
         </div>` : ""}
 
       ${Array.isArray(n.failure_modes) && n.failure_modes.length ? `
-        <div class="d-section">
+        <div class="d-section" data-toc-label="${L("误差诊断", "Failures")}">
           <div class="d-sec-title">🔍 ${L("失败模式与误差诊断", "Failure Modes & Diagnostics")}</div>
           <div class="fm-list">
             ${n.failure_modes.map((fm) => {
@@ -4468,7 +5080,7 @@
         </div>` : ""}
 
       ${Array.isArray(n.artifacts) && n.artifacts.length ? `
-        <div class="d-section">
+        <div class="d-section" data-toc-label="${L("复现资产", "Artifacts")}">
           <div class="d-sec-title">📦 ${L("可复现资产与权重路径", "Reproducible Artifacts & Checkpoints")}</div>
           <div class="art-list">
             ${n.artifacts.map((art, idx) => {
@@ -4496,7 +5108,7 @@
           </div>
         </div>` : ""}
 
-      <div class="d-section">
+      <div class="d-section" data-toc-label="${L("远端定位", "Remote")}">
         <div class="d-sec-title">远端执行与会话定位</div>
         <div class="kv-grid">
           <span class="kv-k">宿主 / 端口</span>
@@ -4509,13 +5121,17 @@
           <span class="kv-k">发起会话</span>
           <div class="kv-v mono" style="font-size:11.5px;">${esc(n.session_id || "—")}</div>
           <span class="kv-k">远端核实</span>
-          <div class="kv-v mono" style="font-size:11.5px;">${n.remote_updated_at ? esc(`${fmtClock(n.remote_updated_at)} (${fmtRelative(n.remote_updated_at)})`) : "—"}</div>
+          <div class="kv-v mono" style="font-size:11.5px;" ${n.remote_updated_at ? `data-live-ts="${esc(n.remote_updated_at)}"` : ""}>${esc(fmtVerifiedTime(n.remote_updated_at))}</div>
         </div>
         ${n.live_detail ? `<div class="live-log mono">${esc(n.live_detail)}</div>` : ""}
       </div>
 
-      <div class="d-section">
-        <div class="d-sec-title">本地意图管理 ${ui.staticMode ? "（静态快照只读）" : ""}</div>
+      <details class="d-section drawer-fold" data-toc-label="${L("本地管理", "Edit")}">
+        <summary class="drawer-fold-sum">
+          <span>本地意图管理 ${ui.staticMode ? "（静态快照只读）" : ""}</span>
+          <span class="pill pill-muted">${L("修改状态 / 备注 / 墓地 ▾", "Edit / Graveyard ▾")}</span>
+        </summary>
+        <div class="drawer-fold-body">
         <form id="edit-node-form" class="form-grid">
           <div class="field">
             <label>状态</label>
@@ -4590,7 +5206,8 @@
             </div>
           `}
         </div>` : ""}
-      </div>
+        </div>
+      </details>
     `;
 
     $("btn-copy-ctx").onclick = () => copyText(buildContextCopyText(n), `已复制 ${plainName(n)} (${n.id}) 对齐上下文`);
@@ -4709,6 +5326,8 @@
       }
     }
 
+    buildDrawerToc($("drawer-content"));
+    annotateGlossaryTerms($("drawer-content"));
     openDrawerShell();
   }
 
@@ -5084,8 +5703,39 @@
     }
   });
 
+  document.addEventListener("mouseover", (e) => {
+    const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
+    if (tipEl) showTermTooltip(tipEl);
+  });
+  document.addEventListener("mouseout", (e) => {
+    const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
+    if (tipEl && tipEl === _activeTermEl) hideTermTooltip();
+  });
+  document.addEventListener("focusin", (e) => {
+    const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
+    if (tipEl) showTermTooltip(tipEl);
+  });
+  document.addEventListener("focusout", (e) => {
+    const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
+    if (tipEl && tipEl === _activeTermEl) hideTermTooltip();
+  });
+  document.addEventListener("click", (e) => {
+    const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
+    if (tipEl && tipEl.dataset.glossTerm) {
+      e.stopPropagation();
+      hideTermTooltip();
+      openGlossaryModal(true, tipEl.dataset.glossTerm);
+    }
+  });
+  window.addEventListener("scroll", hideTermTooltip, true);
+
   setInterval(() => {
-    if (ui.payload) renderHeader();
+    if (ui.payload) {
+      renderHeader();
+      document.querySelectorAll("[data-live-ts]").forEach((el) => {
+        if (el.dataset.liveTs) el.textContent = fmtVerifiedTime(el.dataset.liveTs);
+      });
+    }
   }, 30000);
 
   initTheme();

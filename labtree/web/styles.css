@@ -35,7 +35,9 @@
   --rose-bg: rgba(251, 113, 133, 0.10);
   --rose-border: rgba(251, 113, 133, 0.34);
 
-  --tree-line: rgba(148, 163, 184, 0.30);
+  --tree-line: rgba(148, 163, 184, 0.44);
+  --tree-line-p0: rgba(245, 158, 11, 0.78);
+  --tree-line-run: rgba(56, 189, 248, 0.76);
 
   --topbar-bg: rgba(11, 15, 23, 0.90);
   --nav-bg: #0f1624;
@@ -111,7 +113,9 @@
   --rose-bg: rgba(225, 29, 72, 0.08);
   --rose-border: rgba(225, 29, 72, 0.28);
 
-  --tree-line: rgba(100, 116, 139, 0.38);
+  --tree-line: rgba(100, 116, 139, 0.48);
+  --tree-line-p0: rgba(217, 119, 6, 0.78);
+  --tree-line-run: rgba(2, 132, 199, 0.76);
 
   --topbar-bg: rgba(255, 255, 255, 0.90);
   --nav-bg: #eef2f7;
@@ -719,7 +723,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   right: -20px;
   top: 48px;
   width: 20px;
-  height: 1.5px;
+  height: 2px;
   background: var(--tree-line);
   pointer-events: none;
 }
@@ -731,7 +735,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 }
 .tree-child {
   position: relative;
-  padding: 0 0 16px 20px;
+  padding: 0 0 14px 24px;
 }
 .tree-child:last-child {
   padding-bottom: 0;
@@ -741,8 +745,8 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   position: absolute;
   left: 0;
   top: 48px;
-  width: 20px;
-  height: 1.5px;
+  width: 22px;
+  height: 2px;
   background: var(--tree-line);
   pointer-events: none;
 }
@@ -752,9 +756,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   left: 0;
   top: 48px;
   bottom: 0;
-  width: 20px;
-  border-left: 1.5px solid var(--tree-line);
-  border-top: 1.5px solid var(--tree-line);
+  width: 22px;
+  border-left: 2px solid var(--tree-line);
+  border-top: 2px solid var(--tree-line);
   pointer-events: none;
 }
 .tree-child:last-child:not(:only-child)::before {
@@ -762,10 +766,10 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   position: absolute;
   left: 0;
   top: 0;
-  height: 49.5px;
-  width: 20px;
-  border-left: 1.5px solid var(--tree-line);
-  border-bottom: 1.5px solid var(--tree-line);
+  height: 50px;
+  width: 22px;
+  border-left: 2px solid var(--tree-line);
+  border-bottom: 2px solid var(--tree-line);
   border-bottom-left-radius: 10px;
   pointer-events: none;
 }
@@ -775,7 +779,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   left: 0;
   top: 0;
   bottom: 0;
-  width: 1.5px;
+  width: 2px;
   background: var(--tree-line);
   pointer-events: none;
 }
@@ -784,21 +788,52 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   position: absolute;
   left: 0;
   top: 48px;
-  width: 20px;
-  height: 1.5px;
+  width: 22px;
+  height: 2px;
   background: var(--tree-line);
   pointer-events: none;
 }
-
+/* Crisp right-pointing arrowheads into child cards */
+.tree-child > .tree-node > .branch-card-wrap::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: 44px;
+  width: 0;
+  height: 0;
+  border-top: 5px solid transparent;
+  border-bottom: 5px solid transparent;
+  border-left: 7px solid var(--tree-line);
+  pointer-events: none;
+}
+.tree-child.child-p0:first-child:not(:only-child)::before {
+  border-top-color: var(--tree-line-p0);
+  border-top-width: 2.5px;
+}
+.tree-child.child-p0:only-child::before,
+.tree-child.child-p0:not(:first-child):not(:last-child)::after {
+  background: var(--tree-line-p0);
+  height: 2.5px;
+}
+.tree-child.child-p0:last-child:not(:only-child)::before {
+  border-bottom-color: var(--tree-line-p0);
+  border-bottom-width: 2.5px;
+}
+.tree-child.child-p0 > .tree-node > .branch-card-wrap::before {
+  border-left-color: var(--tree-line-p0);
+}
 .tree-child.child-running:first-child:not(:only-child)::before {
-  border-top-color: rgba(56, 189, 248, 0.58);
+  border-top-color: var(--tree-line-run);
 }
 .tree-child.child-running:only-child::before,
 .tree-child.child-running:not(:first-child):not(:last-child)::after {
-  background: rgba(56, 189, 248, 0.58);
+  background: var(--tree-line-run);
 }
 .tree-child.child-running:last-child:not(:only-child)::before {
-  border-bottom-color: rgba(56, 189, 248, 0.58);
+  border-bottom-color: var(--tree-line-run);
+}
+.tree-child.child-running > .tree-node > .branch-card-wrap::before {
+  border-left-color: var(--tree-line-run);
 }
 
 /* ---------- BRANCH CARD (6 Distinct Visual States, Responsive, Zero-Noise) ---------- */
@@ -2902,6 +2937,413 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.22); border-radius: 99px; }
 ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.36); }
+
+/* ---------- P1: TAB 0 INLINE SVG FLOW DIAGRAMS & PROGRESSIVE DISCLOSURE ---------- */
+.ov-diagram-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+}
+.ov-svg-wrap {
+  width: 100%;
+  overflow-x: auto;
+  padding: 6px 2px 4px;
+}
+.ov-svg {
+  width: 100%;
+  min-width: 680px;
+  height: auto;
+  display: block;
+}
+.ov-diagram-caption {
+  font-size: 11.5px;
+  color: var(--text-2);
+  line-height: 1.5;
+  padding: 6px 10px;
+  border-radius: 7px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+}
+.ov-fold-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: 9px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+.ov-fold {
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.ov-fold[open] {
+  border-color: var(--border-strong);
+}
+.ov-fold-sum {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  user-select: none;
+  transition: background 0.14s;
+}
+.ov-fold-sum::-webkit-details-marker { display: none; }
+.ov-fold-sum:hover { background: rgba(148, 163, 184, 0.06); }
+.ov-fold-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+.ov-fold-title {
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--text-strong);
+}
+.ov-fold-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+.ov-fold-chev {
+  font-size: 11px;
+  color: var(--sky);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.ov-fold-body {
+  padding: 0 16px 15px;
+  border-top: 1px solid var(--border);
+  padding-top: 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* ---------- P2: TAB 1 BIRD'S-EYE MODE, P0 MAINLINE & HINTS PILL ---------- */
+.branch-card.is-p0-main {
+  border-left: 3px solid var(--amber);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.22), var(--shadow-card);
+}
+.branch-card.status-running.is-p0-main {
+  border-left: 3px solid var(--sky);
+}
+.tree-forest.is-bird {
+  gap: 12px;
+}
+.tree-forest.is-bird .tree-child {
+  padding: 0 0 9px 22px;
+}
+.tree-forest.is-bird .tree-child:last-child {
+  padding-bottom: 0;
+}
+.tree-forest.is-bird .tree-node.has-children > .branch-card-wrap::after,
+.tree-forest.is-bird .tree-child:only-child::before,
+.tree-forest.is-bird .tree-child:first-child:not(:only-child)::before,
+.tree-forest.is-bird .tree-child:not(:first-child):not(:last-child)::after {
+  top: 38px;
+}
+.tree-forest.is-bird .tree-child:last-child:not(:only-child)::before {
+  height: 40px;
+}
+.tree-forest.is-bird .tree-child > .tree-node > .branch-card-wrap::before {
+  top: 34px;
+}
+.tree-forest.is-bird .branch-card,
+.tree-forest.is-bird .branch-card.depth-1,
+.tree-forest.is-bird .branch-card.is-filtered,
+.tree-forest.is-bird .branch-card.has-cmp-table {
+  width: clamp(256px, 20.5vw, 294px);
+  padding: 8.5px 10.5px 8px;
+  gap: 5px;
+  border-radius: 10px;
+}
+.branch-card.is-bird .bc-top-row {
+  gap: 4px;
+}
+.branch-card.is-bird .bc-badges {
+  gap: 3.5px;
+}
+.branch-card.is-bird .pill {
+  font-size: 9.8px;
+  padding: 1px 5.5px;
+}
+.branch-card.is-bird .period-chip {
+  font-size: 9.2px;
+  padding: 0.5px 5px;
+}
+.branch-card.is-bird .bc-actions {
+  gap: 2px;
+  opacity: 0.72;
+}
+.branch-card.is-bird .bc-act-btn {
+  font-size: 9.5px;
+  padding: 1px 4.5px;
+}
+.branch-card.is-bird .bc-title {
+  font-size: 12.8px;
+  line-height: 1.26;
+}
+.bird-kpi-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.3;
+  cursor: pointer;
+}
+.bird-kpi-line:hover {
+  border-color: var(--sky-border);
+  background: var(--card-hover);
+}
+.bird-kpi-metric {
+  font-weight: 700;
+  color: var(--text-strong);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.bird-summary {
+  font-size: 10.8px;
+  color: var(--text-2);
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.branch-card.is-bird .subtree-collapse-btn {
+  font-size: 9.8px;
+  padding: 1px 6px;
+  margin-top: 1px;
+}
+.hints-toolbar-pill {
+  border-color: var(--amber-border);
+  color: var(--pill-queue-text);
+  background: var(--amber-bg);
+  height: 29px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.hints-toolbar-pill:hover {
+  border-color: var(--amber);
+  background: rgba(245, 158, 11, 0.2);
+}
+
+/* ---------- P3: INLINE GLOSSARY TOOLTIPS, DRAWER TOC/FOLDS & FIRSTHAND EVIDENCE ---------- */
+.term-tip {
+  border-bottom: 1px dotted var(--sky);
+  cursor: help;
+  border-radius: 2px;
+  transition: background 0.14s, color 0.14s;
+}
+.term-tip:hover,
+.term-tip:focus {
+  background: var(--sky-bg);
+  color: var(--text-strong);
+  outline: none;
+}
+.term-tooltip {
+  position: fixed;
+  z-index: 92;
+  pointer-events: none;
+  display: none;
+  background: var(--tooltip-bg);
+  border: 1px solid var(--sky-border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  width: min(320px, 90vw);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
+  font-size: 11.5px;
+  line-height: 1.48;
+  color: var(--text);
+}
+.term-tooltip.show { display: block; }
+.term-tooltip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.term-tooltip-title {
+  font-family: var(--font-mono);
+  font-weight: 700;
+  color: var(--pill-run-text);
+  font-size: 12px;
+}
+.term-tooltip-full {
+  font-size: 10.5px;
+  color: var(--text-2);
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.term-tooltip-desc {
+  color: var(--text-body);
+  font-size: 11.5px;
+}
+.term-tooltip-foot {
+  margin-top: 5px;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.drawer-toc {
+  position: sticky;
+  top: -14px;
+  z-index: 6;
+  margin: -14px -18px 0;
+  padding: 8px 18px;
+  background: var(--drawer-head-bg);
+  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.drawer-toc-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-sub);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 550;
+  padding: 2px 8px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.drawer-toc-btn:hover {
+  background: var(--sky-bg);
+  border-color: var(--sky-border);
+  color: var(--pill-run-text);
+}
+.drawer-fold {
+  padding: 0 !important;
+  gap: 0 !important;
+  overflow: hidden;
+}
+.drawer-fold-sum {
+  list-style: none;
+  cursor: pointer;
+  padding: 10px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  user-select: none;
+}
+.drawer-fold-sum::-webkit-details-marker { display: none; }
+.drawer-fold-sum:hover { background: rgba(148, 163, 184, 0.06); }
+.drawer-fold-body {
+  padding: 0 13px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
+.case-evidence-fold {
+  margin-top: 3px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--log-bg);
+  overflow: hidden;
+}
+.case-evidence-sum {
+  list-style: none;
+  cursor: pointer;
+  padding: 5px 9px;
+  font-size: 10.8px;
+  font-weight: 600;
+  color: var(--pill-run-text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  user-select: none;
+}
+.case-evidence-sum::-webkit-details-marker { display: none; }
+.case-evidence-sum:hover { background: var(--sky-bg); }
+.case-evidence-pre {
+  margin: 0;
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  font-size: 10.5px;
+  line-height: 1.48;
+  color: var(--text-body);
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 280px;
+  overflow: auto;
+}
+.case-evidence-note {
+  padding: 5px 10px 7px;
+  border-top: 1px dashed var(--border);
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+
+/* ---------- P3: TAB 2 VIEW ORDER SWITCH & QUICK JUMP BAR ---------- */
+.compare-view-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  border: 1px solid var(--border);
+}
+.compare-jump-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.compare-charts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+#view-compare #compare-view-bar { order: 0; }
+#view-compare #compare-matrices-slot { order: 1; }
+#view-compare #compare-warnings-slot { order: 2; }
+#view-compare #compare-charts-group { order: 3; }
+#view-compare.charts-first #compare-charts-group { order: 1; }
+#view-compare.charts-first #compare-warnings-slot { order: 2; }
+#view-compare.charts-first #compare-matrices-slot { order: 3; }
 
 @media (max-width: 1100px) {
   .topbar { grid-template-columns: 1fr; height: auto; padding: 10px 16px; gap: 8px; }
