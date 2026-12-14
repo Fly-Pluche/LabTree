@@ -443,6 +443,67 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertIn("Motivation: Cut frontier cloud cost by 50%", brief_txt)
         self.assertIn("North-Star Goal: Reach >=65% clean pass", brief_txt)
 
+    def test_structured_glossary_normalization_and_backward_compat(self) -> None:
+        raw = json.loads(self.store.state_path.read_text(encoding="utf-8"))
+        raw["glossary"] = [
+            {"term": "LegacyTerm", "full": "Old Plain Entry", "category": "Metric", "desc": "Still works untouched."},
+            {
+                "term": "Cascade Router",
+                "scope": "project",
+                "aliases": ["RuleRouter", "Cascade Router", "rule_router"],
+                "short": "Starts cheap locally and escalates only on alarms",
+                "full": "Deterministic Cascade Routing",
+                "category": "Routing",
+                "desc": "Runs small model first and hands off flagged tasks to large model.",
+                "example": "34 local ($0) + 16 large = 62% pass at $4.10.",
+                "pitfall": "Tight thinking caps cause false escalations.",
+                "related": ["LegacyTerm", "Cascade Router"],
+                "diagram": {
+                    "kind": "flow",
+                    "caption": "Local-first routing",
+                    "nodes": [
+                        {"badge": "STEP 1", "title": "Draft", "sub": "Local model", "tone": "emerald"},
+                        {"badge": "STEP 2", "title": "Escalate", "sub": "Cloud model", "tone": "indigo"},
+                    ],
+                    "feedback": {"from": 1, "to": 0, "label": "Pass locally", "tone": "emerald"},
+                },
+            },
+            {
+                "term": "Compare Lanes",
+                "scope": "general",
+                "desc": "Compares two execution modes.",
+                "diagram": {
+                    "kind": "compare_flow",
+                    "lanes": [
+                        {
+                            "badge": "A",
+                            "label": "Mode A",
+                            "tone": "emerald",
+                            "nodes": [{"title": "Run A", "sub": "fast"}],
+                            "outcome": {"label": "Pass", "sub": "valid", "tone": "emerald"},
+                        }
+                    ],
+                },
+            },
+            {"term": "BadDiagram", "desc": "Invalid diagram ignored safely.", "diagram": {"kind": "unknown_kind"}},
+        ]
+        self.store.state_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        merged = self.store.get_merged_payload()
+        gl = merged["state"]["glossary"]
+        self.assertEqual(len(gl), 4)
+        self.assertEqual(gl[0]["term"], "LegacyTerm")
+        self.assertNotIn("diagram", gl[0])
+        self.assertNotIn("scope", gl[0])
+        self.assertEqual(gl[1]["scope"], "project")
+        self.assertEqual(gl[1]["aliases"], ["RuleRouter", "rule_router"])
+        self.assertEqual(gl[1]["related"], ["LegacyTerm"])
+        self.assertEqual(gl[1]["diagram"]["kind"], "flow")
+        self.assertEqual(len(gl[1]["diagram"]["nodes"]), 2)
+        self.assertEqual(gl[2]["scope"], "general")
+        self.assertEqual(gl[2]["diagram"]["kind"], "compare_flow")
+        self.assertNotIn("diagram", gl[3])
+
 
 if __name__ == "__main__":
     unittest.main()

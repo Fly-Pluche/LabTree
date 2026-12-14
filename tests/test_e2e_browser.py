@@ -200,6 +200,63 @@ class TestBrowserE2E(unittest.TestCase):
             page.wait_for_selector("#ops-hints-panel")
             self.assertIn("OLD_WEB_LEAK", page.content())
 
+            # Visual Glossary Modal: scope filter (project vs general), mini SVG diagrams (0 clipping), related jump, narrow viewport
+            page.click("#btn-glossary")
+            page.wait_for_selector("#glossary-modal-backdrop.open .gloss-card.has-diagram svg.gloss-svg")
+            self.assertEqual(page.locator('#glossary-cats [data-gscope="project"]').count(), 1)
+            self.assertEqual(page.locator('#glossary-cats [data-gscope="general"]').count(), 1)
+            self.assertGreaterEqual(page.locator("#glossary-list-body .gloss-scope-pill.is-project").count(), 3)
+            self.assertGreaterEqual(page.locator("#glossary-list-body .gloss-scope-pill.is-general").count(), 1)
+            self.assertGreaterEqual(page.locator("#glossary-list-body .gloss-card.has-diagram svg.gloss-svg").count(), 2)
+            self.assertGreaterEqual(page.locator("#glossary-list-body .gloss-short").count(), 4)
+            self.assertGreaterEqual(page.locator("#glossary-list-body .gloss-example").count(), 4)
+            self.assertGreaterEqual(page.locator("#glossary-list-body .gloss-pitfall").count(), 4)
+            # Filter by general scope only -> only general cards visible
+            page.click('#glossary-cats [data-gscope="general"]')
+            page.wait_for_timeout(60)
+            self.assertEqual(page.locator("#glossary-list-body .gloss-card.scope-project").count(), 0)
+            self.assertEqual(page.locator("#glossary-list-body .gloss-card.scope-general").count(), 1)
+            page.click('#glossary-cats [data-gscope="all"]')
+            page.wait_for_timeout(60)
+            svg_clip_issues = page.evaluate("""() => {
+                const issues = [];
+                document.querySelectorAll('#glossary-list-body svg.gloss-svg').forEach((svg, si) => {
+                    const vb = (svg.getAttribute('viewBox') || '').split(/\\s+/).map(Number);
+                    const vbW = vb[2] || 0, vbH = vb[3] || 0;
+                    const sr = svg.getBoundingClientRect();
+                    svg.querySelectorAll('text').forEach((t) => {
+                        const bb = t.getBBox();
+                        if (bb.x < -2 || bb.y < -2 || bb.x + bb.width > vbW + 2 || bb.y + bb.height > vbH + 2) {
+                            issues.push(`svg${si}:bbox:${t.textContent}`);
+                        }
+                        const tr = t.getBoundingClientRect();
+                        if (tr.right > sr.right + 2 || tr.left < sr.left - 2) {
+                            issues.push(`svg${si}:rect:${t.textContent}`);
+                        }
+                    });
+                });
+                return issues;
+            }""")
+            self.assertEqual(svg_clip_issues, [], f"Glossary SVG clipping: {svg_clip_issues}")
+            # Click related term chip to jump & verify exact-hit sorting
+            first_rel = page.locator("#glossary-list-body [data-gloss-jump]").first
+            target_term = first_rel.get_attribute("data-gloss-jump")
+            first_rel.click()
+            page.wait_for_timeout(80)
+            self.assertEqual(page.input_value("#glossary-search-input"), target_term)
+            self.assertTrue(page.locator("#glossary-list-body .gloss-card.is-exact-hit").first.is_visible())
+            # Narrow viewport 756x900 check: 0 horizontal overflow in glossary modal
+            page.set_viewport_size({"width": 756, "height": 900})
+            page.wait_for_timeout(80)
+            narrow_overflow = page.evaluate("""() => {
+                const body = document.getElementById('glossary-list-body');
+                return body ? (body.scrollWidth - body.clientWidth) : 0;
+            }""")
+            self.assertLessEqual(narrow_overflow, 2, f"Glossary modal overflow at 756px: {narrow_overflow}px")
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.click("#glossary-modal-close")
+            page.wait_for_timeout(60)
+
             # Verify offline exported HTML opens cleanly via file:// with optimizer diagnostics default-expanded
             html_str, _ = self.srv.store.export_static_html()
             snap_file = self.tmp / "snapshot.html"
@@ -213,6 +270,10 @@ class TestBrowserE2E(unittest.TestCase):
             page2.wait_for_selector("#tree-diag-panel")
             page2.click("#btn-close-diag")
             self.assertEqual(page2.locator("#tree-diag-panel").count(), 0)
+            # Offline export renders glossary SVGs too
+            page2.click("#btn-glossary")
+            page2.wait_for_selector("#glossary-modal-backdrop.open .gloss-card.has-diagram svg.gloss-svg")
+            page2.click("#glossary-modal-close")
             # Offline export renders Tab 0 Charter without edit button
             page2.click("#tab-btn-overview")
             page2.wait_for_selector("#ov-charter-panel .ov-charter-grid")

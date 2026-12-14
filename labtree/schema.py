@@ -374,6 +374,163 @@ def normalize_charter(val: Any) -> dict[str, Any] | None:
     return out if has_any else None
 
 
+def normalize_glossary_diagram(val: Any) -> dict[str, Any] | None:
+    """Normalize optional mini SVG diagram spec on a glossary entry (flow | compare_flow)."""
+    if not isinstance(val, dict):
+        return None
+    kind = str(val.get("kind") or "flow").strip().lower()
+    if kind not in ("flow", "compare_flow"):
+        return None
+    out: dict[str, Any] = {"kind": kind}
+    caption = str(val.get("caption") or "").strip()
+    if caption:
+        out["caption"] = caption
+    if kind == "flow":
+        raw_nodes = val.get("nodes")
+        nodes: list[dict[str, str]] = []
+        if isinstance(raw_nodes, list):
+            for nd in raw_nodes:
+                if not isinstance(nd, dict):
+                    continue
+                title = str(nd.get("title") or "").strip()
+                sub = str(nd.get("sub") or "").strip()
+                if not title and not sub:
+                    continue
+                rec: dict[str, str] = {"title": title}
+                if sub:
+                    rec["sub"] = sub
+                for opt in ("step", "badge", "tone", "metric"):
+                    ov = str(nd.get(opt) or "").strip()
+                    if ov:
+                        rec[opt] = ov
+                nodes.append(rec)
+        if not nodes:
+            return None
+        out["nodes"] = nodes
+        fb = val.get("feedback") if isinstance(val.get("feedback"), dict) else val.get("loop_back")
+        if isinstance(fb, dict):
+            fb_clean: dict[str, Any] = {}
+            lbl = str(fb.get("label") or "").strip()
+            if lbl:
+                fb_clean["label"] = lbl
+            for idx_k in ("from", "to"):
+                iv = fb.get(idx_k)
+                if isinstance(iv, int) and not isinstance(iv, bool):
+                    fb_clean[idx_k] = iv
+            tone = str(fb.get("tone") or "").strip()
+            if tone:
+                fb_clean["tone"] = tone
+            if fb_clean:
+                out["feedback"] = fb_clean
+    else:
+        raw_lanes = val.get("lanes")
+        lanes: list[dict[str, Any]] = []
+        if isinstance(raw_lanes, list):
+            for ln in raw_lanes:
+                if not isinstance(ln, dict):
+                    continue
+                label = str(ln.get("label") or "").strip()
+                raw_ln_nodes = ln.get("nodes")
+                ln_nodes: list[dict[str, str]] = []
+                if isinstance(raw_ln_nodes, list):
+                    for nd in raw_ln_nodes:
+                        if not isinstance(nd, dict):
+                            continue
+                        t = str(nd.get("title") or "").strip()
+                        s = str(nd.get("sub") or "").strip()
+                        if not t and not s:
+                            continue
+                        rec = {"title": t}
+                        if s:
+                            rec["sub"] = s
+                        tone = str(nd.get("tone") or "").strip()
+                        if tone:
+                            rec["tone"] = tone
+                        ln_nodes.append(rec)
+                if not label and not ln_nodes:
+                    continue
+                lane_rec: dict[str, Any] = {"label": label, "nodes": ln_nodes}
+                for opt in ("badge", "tone"):
+                    ov = str(ln.get(opt) or "").strip()
+                    if ov:
+                        lane_rec[opt] = ov
+                raw_out = ln.get("outcome")
+                if isinstance(raw_out, dict):
+                    o_clean: dict[str, str] = {}
+                    for ok in ("label", "sub", "tone"):
+                        ov = str(raw_out.get(ok) or "").strip()
+                        if ov:
+                            o_clean[ok] = ov
+                    if o_clean:
+                        lane_rec["outcome"] = o_clean
+                lanes.append(lane_rec)
+        if not lanes:
+            return None
+        out["lanes"] = lanes
+    return out
+
+
+def normalize_glossary_item(item: Any) -> dict[str, Any] | None:
+    """Normalize a glossary entry (backward-compatible with {term, full, category, desc})."""
+    if not isinstance(item, dict):
+        return None
+    term = str(item.get("term") or "").strip()
+    desc = str(item.get("desc") or "").strip()
+    if not term and not desc:
+        return None
+    out: dict[str, Any] = {
+        "term": term,
+        "full": str(item.get("full") or "").strip(),
+        "category": str(item.get("category") or "").strip(),
+        "desc": desc,
+    }
+    raw_scope = str(item.get("scope") or "").strip().lower()
+    if raw_scope in ("project", "general"):
+        out["scope"] = raw_scope
+    raw_aliases = item.get("aliases")
+    if isinstance(raw_aliases, str):
+        aliases = [x.strip() for x in raw_aliases.split(",") if x.strip()]
+    elif isinstance(raw_aliases, list):
+        aliases = [str(x).strip() for x in raw_aliases if isinstance(x, str) and str(x).strip()]
+    else:
+        aliases = []
+    if aliases:
+        seen_a: set[str] = set()
+        dedup_a: list[str] = []
+        for a in aliases:
+            ak = a.lower()
+            if ak != term.lower() and ak not in seen_a:
+                seen_a.add(ak)
+                dedup_a.append(a)
+        if dedup_a:
+            out["aliases"] = dedup_a
+    for k in ("short", "example", "pitfall"):
+        v = str(item.get(k) or "").strip()
+        if v:
+            out[k] = v
+    raw_rel = item.get("related")
+    if isinstance(raw_rel, str):
+        rels = [x.strip() for x in raw_rel.split(",") if x.strip()]
+    elif isinstance(raw_rel, list):
+        rels = [str(x).strip() for x in raw_rel if isinstance(x, str) and str(x).strip()]
+    else:
+        rels = []
+    if rels:
+        seen_r: set[str] = set()
+        dedup_r: list[str] = []
+        for r in rels:
+            rk = r.lower()
+            if rk != term.lower() and rk not in seen_r:
+                seen_r.add(rk)
+                dedup_r.append(r)
+        if dedup_r:
+            out["related"] = dedup_r
+    diag = normalize_glossary_diagram(item.get("diagram"))
+    if diag is not None:
+        out["diagram"] = diag
+    return out
+
+
 def normalize_belief_record(belief: dict[str, Any], default_stamp: str) -> dict[str, Any]:
     """Normalize a Research Belief record while preserving unknown forward-compatible fields."""
     out = copy.deepcopy(belief)
@@ -738,7 +895,15 @@ def migrate_v3_to_v4(
             state["overview"].pop("charter", None)
     if "glossary" in state:
         raw_gl = state.get("glossary")
-        state["glossary"] = [g for g in raw_gl if isinstance(g, dict)] if isinstance(raw_gl, list) else []
+        if isinstance(raw_gl, list):
+            clean_gl: list[dict[str, Any]] = []
+            for g in raw_gl:
+                ng = normalize_glossary_item(g)
+                if ng is not None:
+                    clean_gl.append(ng)
+            state["glossary"] = clean_gl
+        else:
+            state["glossary"] = []
     if "cluster_snapshot" in state and state["cluster_snapshot"] is not None and not isinstance(state["cluster_snapshot"], dict):
         state["cluster_snapshot"] = None
     if "methodology_warnings" in state:

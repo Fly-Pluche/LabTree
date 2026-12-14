@@ -70,6 +70,7 @@
     axisFilter: null,
     decayShowAll: false,
     glossaryQuery: "",
+    glossaryScope: "all",
     glossaryCategory: "all",
     branchFilter: "all", // "all" | "p0" | "running" | "pending" | "completed" | "negative"
     searchQuery: "",
@@ -212,6 +213,263 @@
     el.setAttribute("aria-hidden", open ? "false" : "true");
   }
 
+  function _glossTextUnits(str) {
+    let w = 0;
+    for (const ch of String(str || "")) {
+      const code = ch.charCodeAt(0);
+      if (code > 127) w += 1.04;
+      else if (/[MW@#%&]/.test(ch)) w += 0.78;
+      else if (/[A-Z]/.test(ch)) w += 0.66;
+      else if (/[il1.,:;|! ]/.test(ch)) w += 0.36;
+      else w += 0.56;
+    }
+    return w;
+  }
+
+  function _glossSvgWrap(text, maxUnits, maxLines = 3) {
+    const s = String(text || "").trim();
+    if (!s) return [];
+    const lim = Math.max(4, maxUnits);
+    const rawTokens = s.match(/[A-Za-z0-9_$%.:=+\-/()]+|\s+|[^\sA-Za-z0-9_$%.:=+\-/()]/g) || [s];
+    const tokens = [];
+    for (const tok of rawTokens) {
+      if (_glossTextUnits(tok) <= lim || tok.length <= 2) {
+        tokens.push(tok);
+      } else {
+        let piece = "";
+        let pw = 0;
+        for (const ch of tok) {
+          const cw = _glossTextUnits(ch);
+          if (piece && pw + cw > lim) {
+            tokens.push(piece);
+            piece = ch;
+            pw = cw;
+          } else {
+            piece += ch;
+            pw += cw;
+          }
+        }
+        if (piece) tokens.push(piece);
+      }
+    }
+    const out = [];
+    let cur = "";
+    let weight = 0;
+    for (const tok of tokens) {
+      if (!cur && /^\s+$/.test(tok)) continue;
+      const w = _glossTextUnits(tok);
+      if (cur && weight + w > lim) {
+        if (out.length < maxLines - 1) {
+          out.push(cur.trimEnd());
+          cur = /^\s+$/.test(tok) ? "" : tok;
+          weight = /^\s+$/.test(tok) ? 0 : w;
+        } else {
+          let trimmed = cur.trimEnd();
+          while (trimmed.length > 1 && _glossTextUnits(trimmed + "…") > lim) {
+            trimmed = trimmed.slice(0, -1);
+          }
+          out.push(trimmed + "…");
+          return out;
+        }
+      } else {
+        cur += tok;
+        weight += w;
+      }
+    }
+    if (cur.trim()) out.push(cur.trimEnd());
+    return out.slice(0, maxLines);
+  }
+
+  function renderGlossaryMiniDiagram(diag, idx) {
+    if (!diag || typeof diag !== "object") return "";
+    const kind = String(diag.kind || "flow").toLowerCase();
+    const mkId = `gl-arr-${idx}`;
+    const mkFbId = `gl-arr-fb-${idx}`;
+    let W = 780;
+    let H = 140;
+    let svgInner = "";
+
+    if (kind === "flow") {
+      const nodes = Array.isArray(diag.nodes) ? diag.nodes : [];
+      if (!nodes.length) return "";
+      if (nodes.length >= 5) W = 860;
+      const padX = 12;
+      const gap = nodes.length >= 5 ? 20 : 24;
+      const cardW = Math.floor((W - padX * 2 - gap * (nodes.length - 1)) / nodes.length);
+      const innerW = Math.max(84, cardW - 20);
+      const titleUnits = innerW / 12.6;
+      const subUnits = innerW / 10.8;
+
+      const pre = nodes.map((nd, i) => {
+        const tLines = _glossSvgWrap(nd.title || "", titleUnits, 3);
+        const sLines = _glossSvgWrap(nd.sub || "", subUnits, 3);
+        const needH = 26 + 10 + tLines.length * 16 + (sLines.length ? 4 + sLines.length * 14 : 0) + 10;
+        return { nd, i, tLines, sLines, needH };
+      });
+      const cardH = Math.max(84, ...pre.map((p) => p.needH));
+      const cardY = 12;
+      const fb = diag.feedback || diag.loop_back;
+      const hasFb = Boolean(fb && typeof fb === "object");
+      H = cardY + cardH + (hasFb ? 56 : 14);
+
+      const cardsHtml = pre.map(({ nd, i, tLines, sLines }) => {
+        const x = padX + i * (cardW + gap);
+        const tc = _ovToneColors(nd.tone);
+        const badgeTxt = nd.badge || nd.step || `STEP ${i + 1}`;
+        const badgeFit = _glossSvgWrap(badgeTxt, (cardW - 18) / 10.6, 1)[0] || badgeTxt;
+        const metricTxt = nd.metric ? (_glossSvgWrap(nd.metric, Math.max(4, (cardW - 18) / 10.4 - _glossTextUnits(badgeFit) - 1.2), 1)[0] || "") : "";
+        const showMetric = Boolean(nd.metric && _glossTextUnits(badgeFit) + _glossTextUnits(nd.metric) + 1.4 <= (cardW - 18) / 10.4);
+        const arrowHtml = i < nodes.length - 1
+          ? `<line x1="${x + cardW + 3}" y1="${cardY + cardH / 2}" x2="${x + cardW + gap - 5}" y2="${cardY + cardH / 2}" stroke="var(--sky)" stroke-width="1.9" marker-end="url(#${mkId})" />`
+          : "";
+        return `
+          <g>
+            <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="10" fill="var(--card)" stroke="${tc.stroke}" stroke-width="1.5" />
+            <rect x="${x}" y="${cardY}" width="${cardW}" height="22" rx="10" fill="${tc.fill}" />
+            <rect x="${x}" y="${cardY + 12}" width="${cardW}" height="10" fill="${tc.fill}" />
+            <text x="${x + 10}" y="${cardY + 15}" fill="${tc.text}" font-size="10.2" font-weight="700" class="mono">${esc(badgeFit)}</text>
+            ${showMetric ? `<text x="${x + cardW - 10}" y="${cardY + 15}" text-anchor="end" fill="${tc.text}" font-size="9.8" font-weight="650" class="mono">${esc(nd.metric)}</text>` : ""}
+            ${tLines.map((ln, li) => `<text x="${x + 10}" y="${cardY + 41 + li * 16}" fill="var(--text-strong)" font-size="12.2" font-weight="700">${esc(ln)}</text>`).join("")}
+            ${sLines.map((ln, li) => `<text x="${x + 10}" y="${cardY + 44 + tLines.length * 16 + li * 14}" fill="var(--text-2)" font-size="10.5">${esc(ln)}</text>`).join("")}
+          </g>
+          ${arrowHtml}`;
+      }).join("");
+
+      let fbHtml = "";
+      if (hasFb) {
+        const fromIdx = Math.max(0, Math.min(nodes.length - 1, typeof fb.from === "number" ? fb.from : (nodes.length - 1)));
+        const toIdx = Math.max(0, Math.min(nodes.length - 1, typeof fb.to === "number" ? fb.to : 0));
+        const fromX = padX + fromIdx * (cardW + gap) + cardW / 2;
+        const toX = padX + toIdx * (cardW + gap) + cardW / 2;
+        const yBot = cardY + cardH + 34;
+        const midX = (fromX + toX) / 2;
+        const dir = fromX >= toX ? -1 : 1;
+        const lbl = String(fb.label || "").trim();
+        const fbTone = _ovToneColors(fb.tone || "emerald");
+        const maxPillW = W - 40;
+        const lblFit = lbl ? (_glossSvgWrap(lbl, (maxPillW - 24) / 10.8, 1)[0] || lbl) : "";
+        const lblW = lblFit ? Math.min(maxPillW, Math.max(120, Math.ceil(_glossTextUnits(lblFit) * 10.8 + 24))) : 0;
+        const clampedMidX = lblW ? Math.max(lblW / 2 + 12, Math.min(W - lblW / 2 - 12, midX)) : midX;
+        fbHtml = `
+          <path d="M ${fromX} ${cardY + cardH + 2} L ${fromX} ${yBot - 10} Q ${fromX} ${yBot} ${fromX + dir * 10} ${yBot} L ${toX - dir * 10} ${yBot} Q ${toX} ${yBot} ${toX} ${yBot - 10} L ${toX} ${cardY + cardH + 7}" fill="none" stroke="${fbTone.stroke}" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#${mkFbId})" />
+          ${lblFit ? `
+            <rect x="${clampedMidX - lblW / 2}" y="${yBot - 11}" width="${lblW}" height="21" rx="10.5" fill="var(--bg-elev)" stroke="${fbTone.stroke}" stroke-width="1.15" />
+            <text x="${clampedMidX}" y="${yBot + 3}" text-anchor="middle" fill="${fbTone.text}" font-size="10.5" font-weight="650">${esc(lblFit)}</text>
+          ` : ""}`;
+      }
+      svgInner = cardsHtml + fbHtml;
+    } else if (kind === "compare_flow") {
+      const lanes = Array.isArray(diag.lanes) ? diag.lanes : [];
+      if (!lanes.length) return "";
+      W = 820;
+      const padX = 10;
+      const railW = 136;
+      const outW = 152;
+      const flowStart = padX + railW + 14;
+      const flowEnd = W - padX - outW - 16;
+      const laneGap = 10;
+
+      let cursorY = 10;
+      const renderedLanes = lanes.map((lane, lIdx) => {
+        const ltc = _ovToneColors(lane.tone || (lIdx === 0 ? "slate" : "emerald"));
+        const nodes = Array.isArray(lane.nodes) ? lane.nodes : [];
+        const nCount = Math.max(1, nodes.length);
+        const gap = nCount >= 3 ? 16 : 20;
+        const cardW = Math.floor((flowEnd - flowStart - gap * (nCount - 1)) / nCount);
+        const innerW = Math.max(76, cardW - 16);
+        const railInnerW = railW - 22;
+        const outInnerW = outW - 16;
+
+        const laneTitleLines = _glossSvgWrap(lane.label || "", railInnerW / 12.2, 3);
+        const badgeFit = lane.badge ? (_glossSvgWrap(lane.badge, railInnerW / 10.4, 1)[0] || lane.badge) : "";
+        const railNeedH = (badgeFit ? 24 : 10) + laneTitleLines.length * 15 + 12;
+
+        const preNodes = nodes.map((nd) => {
+          const tLines = _glossSvgWrap(nd.title || "", innerW / 12.0, 2);
+          const sLines = _glossSvgWrap(nd.sub || "", innerW / 10.4, 3);
+          const h = 14 + tLines.length * 15 + (sLines.length ? 3 + sLines.length * 13 : 0) + 10;
+          return { nd, tLines, sLines, h };
+        });
+
+        const out = lane.outcome || {};
+        const outLines = _glossSvgWrap(out.label || "", outInnerW / 12.2, 2);
+        const outSubLines = _glossSvgWrap(out.sub || "", outInnerW / 10.4, 3);
+        const outNeedH = 14 + outLines.length * 15 + (outSubLines.length ? 3 + outSubLines.length * 13 : 0) + 10;
+
+        const cardH = Math.max(64, railNeedH, outNeedH, ...preNodes.map((p) => p.h));
+        const laneH = cardH + 16;
+        const y0 = cursorY;
+        cursorY += laneH + laneGap;
+        const cardY = y0 + 8;
+        const midY = cardY + cardH / 2;
+
+        const stepsHtml = preNodes.map(({ nd, tLines, sLines }, i) => {
+          const x = flowStart + i * (cardW + gap);
+          const ntc = _ovToneColors(nd.tone || lane.tone);
+          const textBlockH = tLines.length * 15 + (sLines.length ? 3 + sLines.length * 13 : 0);
+          const textStartY = cardY + Math.max(18, (cardH - textBlockH) / 2 + 11);
+          const arr = i < nodes.length - 1
+            ? `<line x1="${x + cardW + 2}" y1="${midY}" x2="${x + cardW + gap - 5}" y2="${midY}" stroke="${ltc.stroke}" stroke-width="1.6" marker-end="url(#${mkId})" />`
+            : `<line x1="${x + cardW + 2}" y1="${midY}" x2="${flowEnd + 11}" y2="${midY}" stroke="${ltc.stroke}" stroke-width="1.6" marker-end="url(#${mkId})" />`;
+          return `
+            <rect x="${x}" y="${cardY}" width="${cardW}" height="${cardH}" rx="8" fill="var(--card)" stroke="${ntc.stroke}" stroke-width="1.35" />
+            ${tLines.map((ln, li) => `<text x="${x + 8}" y="${textStartY + li * 15}" fill="var(--text-strong)" font-size="11.6" font-weight="700">${esc(ln)}</text>`).join("")}
+            ${sLines.map((ln, li) => `<text x="${x + 8}" y="${textStartY + tLines.length * 15 + 3 + li * 13}" fill="var(--text-2)" font-size="10.2">${esc(ln)}</text>`).join("")}
+            ${arr}`;
+        }).join("");
+
+        const otc = _ovToneColors(out.tone || lane.tone);
+        const outX = flowEnd + 16;
+        const outBlockH = outLines.length * 15 + (outSubLines.length ? 3 + outSubLines.length * 13 : 0);
+        const outStartY = cardY + Math.max(18, (cardH - outBlockH) / 2 + 11);
+        const railTitleY = badgeFit ? (cardY + 34) : (cardY + Math.max(20, (cardH - laneTitleLines.length * 15) / 2 + 12));
+
+        return `
+          <g>
+            <rect x="${padX}" y="${y0}" width="${W - padX * 2}" height="${laneH}" rx="10" fill="var(--card)" fill-opacity="0.5" stroke="${ltc.stroke}" stroke-opacity="0.4" stroke-width="1.15" />
+            <rect x="${padX + 8}" y="${cardY}" width="${railW - 8}" height="${cardH}" rx="8" fill="${ltc.fill}" stroke="${ltc.stroke}" stroke-width="1.35" />
+            ${badgeFit ? `<text x="${padX + 16}" y="${cardY + 17}" fill="${ltc.text}" font-size="10" font-weight="700" class="mono">${esc(badgeFit)}</text>` : ""}
+            ${laneTitleLines.map((ln, li) => `<text x="${padX + 16}" y="${railTitleY + li * 15}" fill="var(--text-strong)" font-size="11.8" font-weight="700">${esc(ln)}</text>`).join("")}
+            ${stepsHtml}
+            <rect x="${outX}" y="${cardY}" width="${outW}" height="${cardH}" rx="8" fill="${otc.fill}" stroke="${otc.stroke}" stroke-width="1.45" />
+            ${outLines.map((ln, li) => `<text x="${outX + outW / 2}" y="${outStartY + li * 15}" text-anchor="middle" fill="${otc.text}" font-size="11.6" font-weight="750">${esc(ln)}</text>`).join("")}
+            ${outSubLines.map((ln, li) => `<text x="${outX + outW / 2}" y="${outStartY + outLines.length * 15 + 3 + li * 13}" text-anchor="middle" fill="var(--text-2)" font-size="10.1">${esc(ln)}</text>`).join("")}
+          </g>`;
+      }).join("");
+      H = cursorY;
+      svgInner = renderedLanes;
+    } else {
+      return "";
+    }
+
+    const fbToneStroke = (diag.feedback && diag.feedback.tone) ? _ovToneColors(diag.feedback.tone).stroke : "var(--emerald)";
+    return `
+      <div class="gloss-diagram-wrap">
+        <svg class="gloss-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(diag.caption || L("术语流程示意图", "Glossary flow diagram"))}">
+          <defs>
+            <marker id="${mkId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="var(--sky)" />
+            </marker>
+            <marker id="${mkFbId}" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="${fbToneStroke}" />
+            </marker>
+          </defs>
+          ${svgInner}
+        </svg>
+        ${diag.caption ? `<div class="gloss-diagram-caption">${esc(diag.caption)}</div>` : ""}
+      </div>`;
+  }
+
+  function glossaryScopeBadgeHtml(scope) {
+    if (scope === "project") {
+      return `<span class="pill gloss-scope-pill is-project">🏷️ ${L("项目自定", "Project Plan")}</span>`;
+    }
+    if (scope === "general") {
+      return `<span class="pill gloss-scope-pill is-general">📚 ${L("业界通识", "General")}</span>`;
+    }
+    return "";
+  }
+
   function renderGlossaryModalBody() {
     const items = getGlossary();
     const catsEl = $("glossary-cats");
@@ -219,9 +477,18 @@
     const cntEl = $("glossary-count-badge");
     if (!bodyEl) return;
 
+    const projectCnt = items.filter((g) => g && g.scope === "project").length;
+    const generalCnt = items.filter((g) => g && g.scope === "general").length;
+    const hasScopes = projectCnt > 0 || generalCnt > 0;
+    if (!hasScopes) ui.glossaryScope = "all";
+
+    const scopePool = hasScopes && ui.glossaryScope !== "all"
+      ? items.filter((g) => g && g.scope === ui.glossaryScope)
+      : items;
+
     const cats = [];
     const seenCat = new Set();
-    for (const g of items) {
+    for (const g of scopePool) {
       const c = String(g.category || "通用").trim();
       if (c && !seenCat.has(c)) { seenCat.add(c); cats.push(c); }
     }
@@ -229,13 +496,31 @@
       ui.glossaryCategory = "all";
     }
     if (catsEl) {
-      catsEl.innerHTML = [
-        `<button type="button" class="filter-pill ${ui.glossaryCategory === "all" ? "active" : ""}" data-gcat="all">${L("全部", "All")} <span class="cnt mono">${items.length}</span></button>`,
-        ...cats.map((c) => {
-          const n = items.filter((g) => String(g.category || "通用").trim() === c).length;
-          return `<button type="button" class="filter-pill ${ui.glossaryCategory === c ? "active" : ""}" data-gcat="${esc(c)}">${esc(c)} <span class="cnt mono">${n}</span></button>`;
-        }),
-      ].join("");
+      const scopeRowHtml = hasScopes ? `
+        <div class="glossary-scope-row">
+          <div class="gloss-scope-tabs" role="tablist" aria-label="${L("术语来源筛选", "Glossary scope filter")}">
+            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "all" ? "active" : ""}" data-gscope="all">${L("全部", "All")} <span class="cnt mono">${items.length}</span></button>
+            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "project" ? "active" : ""}" data-gscope="project">🏷️ ${L("本项目自定代号", "Project Plan Codes")} <span class="cnt mono">${projectCnt}</span></button>
+            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "general" ? "active" : ""}" data-gscope="general">📚 ${L("业界通识", "General Concepts")} <span class="cnt mono">${generalCnt}</span></button>
+          </div>
+          <span class="gloss-scope-hint">${L("区分「本项目实验计划自定编号」与「通用 ML/RL 术语」", "Separates project-local plan codes from general ML/RL concepts")}</span>
+        </div>` : "";
+      const catRowHtml = `
+        <div class="glossary-cat-row">
+          <button type="button" class="filter-pill ${ui.glossaryCategory === "all" ? "active" : ""}" data-gcat="all">${L("全部分类", "All Categories")} <span class="cnt mono">${scopePool.length}</span></button>
+          ${cats.map((c) => {
+            const n = scopePool.filter((g) => String(g.category || "通用").trim() === c).length;
+            return `<button type="button" class="filter-pill ${ui.glossaryCategory === c ? "active" : ""}" data-gcat="${esc(c)}">${esc(c)} <span class="cnt mono">${n}</span></button>`;
+          }).join("")}
+        </div>`;
+      catsEl.innerHTML = scopeRowHtml + catRowHtml;
+      catsEl.querySelectorAll("[data-gscope]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          ui.glossaryScope = btn.dataset.gscope || "all";
+          ui.glossaryCategory = "all";
+          renderGlossaryModalBody();
+        });
+      });
       catsEl.querySelectorAll("[data-gcat]").forEach((btn) => {
         btn.addEventListener("click", () => {
           ui.glossaryCategory = btn.dataset.gcat;
@@ -245,43 +530,103 @@
     }
 
     const q = (ui.glossaryQuery || "").trim().toLowerCase();
-    const filtered = items.filter((g) => {
+    const scored = [];
+    scopePool.forEach((g, origIdx) => {
       const c = String(g.category || "通用").trim();
-      if (ui.glossaryCategory !== "all" && c !== ui.glossaryCategory) return false;
-      if (!q) return true;
-      return [g.term, g.full, g.category, g.desc].some((f) => f && String(f).toLowerCase().includes(q));
+      if (ui.glossaryCategory !== "all" && c !== ui.glossaryCategory) return;
+      const aliases = Array.isArray(g.aliases) ? g.aliases : [];
+      const related = Array.isArray(g.related) ? g.related : [];
+      if (!q) {
+        scored.push({ g, origIdx, score: 0, exact: false });
+        return;
+      }
+      const termL = String(g.term || "").toLowerCase();
+      const aliasLs = aliases.map((a) => String(a || "").toLowerCase());
+      const exact = termL === q || aliasLs.includes(q);
+      const prefix = termL.startsWith(q) || aliasLs.some((a) => a.startsWith(q));
+      const inHead = termL.includes(q) || aliasLs.some((a) => a.includes(q)) || String(g.short || "").toLowerCase().includes(q);
+      const inBody = [g.full, g.category, g.desc, g.example, g.pitfall, ...related].some((f) => f && String(f).toLowerCase().includes(q));
+      if (!exact && !prefix && !inHead && !inBody) return;
+      const score = exact ? 4 : (prefix ? 3 : (inHead ? 2 : 1));
+      scored.push({ g, origIdx, score, exact });
     });
+    if (q) {
+      scored.sort((a, b) => (b.score - a.score) || (a.origIdx - b.origIdx));
+    }
 
-    if (cntEl) cntEl.textContent = `${filtered.length}/${items.length} ${L("词", "terms")}`;
+    if (cntEl) cntEl.textContent = `${scored.length}/${items.length} ${L("词", "terms")}`;
 
-    if (!filtered.length) {
+    if (!scored.length) {
       bodyEl.innerHTML = `<div style="padding:28px;text-align:center;color:var(--text-3);">${L("未找到匹配术语", "No matching glossary terms")}</div>`;
       return;
     }
 
     bodyEl.innerHTML = `
       <div class="glossary-grid">
-        ${filtered.map((g) => `
-          <div class="gloss-card">
-            <div class="gloss-card-head">
-              <span class="gloss-term">${esc(g.term || "")}</span>
-              ${g.category ? `<span class="pill pill-muted">${esc(g.category)}</span>` : ""}
-            </div>
-            ${g.full ? `<div class="gloss-full">${esc(g.full)}</div>` : ""}
-            <div class="gloss-desc">${esc(g.desc || "")}</div>
-          </div>
-        `).join("")}
+        ${scored.map(({ g, exact }, idx) => {
+          const hasDiag = Boolean(g.diagram && typeof g.diagram === "object");
+          const aliases = Array.isArray(g.aliases) ? g.aliases : [];
+          const termParts = new Set(String(g.term || "").split(/[\/·|()（）,，]+/).map((s) => s.trim().toLowerCase()).filter(Boolean));
+          const displayAliases = aliases.filter((a) => !termParts.has(String(a || "").trim().toLowerCase()));
+          const related = Array.isArray(g.related) ? g.related : [];
+          const showFull = Boolean(g.full && g.full !== g.short);
+          const scopeCls = g.scope === "project" ? "scope-project" : (g.scope === "general" ? "scope-general" : "");
+          return `
+            <div class="gloss-card ${scopeCls} ${hasDiag ? "has-diagram" : ""} ${exact ? "is-exact-hit" : ""}">
+              <div class="gloss-card-head">
+                <div class="gloss-head-left">
+                  <span class="gloss-term">${esc(g.term || "")}</span>
+                  ${displayAliases.length ? `<span class="gloss-aliases">${L("又叫", "aka")} ${esc(displayAliases.slice(0, 4).join(" / "))}</span>` : ""}
+                </div>
+                <div class="gloss-head-right">
+                  ${glossaryScopeBadgeHtml(g.scope)}
+                  ${hasDiag ? `<span class="pill gloss-diag-badge">📊 ${L("含图解", "Diagram")}</span>` : ""}
+                  ${g.category ? `<span class="pill pill-muted">${esc(g.category)}</span>` : ""}
+                </div>
+              </div>
+              ${g.short ? `<div class="gloss-short">🎯 ${esc(g.short)}</div>` : ""}
+              ${showFull ? `<div class="gloss-full">${esc(g.full)}</div>` : ""}
+              <div class="gloss-desc">${esc(g.desc || "")}</div>
+              ${hasDiag ? renderGlossaryMiniDiagram(g.diagram, idx) : ""}
+              ${g.example ? `<div class="gloss-example"><span class="gloss-box-lbl">💡 ${L("举个例子", "Example")}</span><span>${esc(g.example)}</span></div>` : ""}
+              ${g.pitfall ? `<div class="gloss-pitfall"><span class="gloss-box-lbl">⚠️ ${L("注意 / 演进", "Watch out")}</span><span>${esc(g.pitfall)}</span></div>` : ""}
+              ${related.length ? `
+                <div class="gloss-related">
+                  <span class="gloss-rel-lbl">🔗 ${L("关联术语", "Related")}</span>
+                  ${related.map((r) => `<button type="button" class="gloss-rel-chip" data-gloss-jump="${esc(r)}">${esc(r)}</button>`).join("")}
+                </div>` : ""}
+            </div>`;
+        }).join("")}
       </div>`;
+
+    bodyEl.querySelectorAll("[data-gloss-jump]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const target = btn.dataset.glossJump || "";
+        ui.glossaryScope = "all";
+        ui.glossaryCategory = "all";
+        ui.glossaryQuery = target;
+        const inp = $("glossary-search-input");
+        if (inp) inp.value = target;
+        renderGlossaryModalBody();
+        bodyEl.scrollTop = 0;
+      });
+    });
   }
 
   function openGlossaryModal(open, initialQuery = null) {
     const el = $("glossary-modal-backdrop");
     if (!el) return;
     if (open) {
-      if (typeof initialQuery === "string") ui.glossaryQuery = initialQuery;
+      if (typeof initialQuery === "string") {
+        ui.glossaryScope = "all";
+        ui.glossaryCategory = "all";
+        ui.glossaryQuery = initialQuery;
+      }
       const inp = $("glossary-search-input");
       if (inp) inp.value = ui.glossaryQuery;
       renderGlossaryModalBody();
+      const bodyEl = $("glossary-list-body");
+      if (bodyEl) bodyEl.scrollTop = 0;
     }
     el.classList.toggle("open", Boolean(open));
     el.setAttribute("aria-hidden", open ? "false" : "true");
@@ -479,6 +824,12 @@
       for (const p of parts) {
         if (p.length >= 2) registerToken(p, g);
       }
+      if (Array.isArray(g.aliases)) {
+        for (const a of g.aliases) {
+          const al = String(a || "").trim();
+          if (al.length >= 2) registerToken(al, g);
+        }
+      }
     }
     const entries = [...tokenMap.values()].sort((a, b) => b.token.length - a.token.length);
     _glossIndexCache = { src: raw, entries };
@@ -566,14 +917,20 @@
     const item = getGlossary().find((g) => g && g.term === termName);
     if (!item) return;
     _activeTermEl = el;
+    const rawDesc = String(item.desc || "").trim();
+    const descPreview = rawDesc.length > 150 ? `${rawDesc.slice(0, 149)}…` : rawDesc;
+    const hasDiag = Boolean(item.diagram && typeof item.diagram === "object");
     tip.innerHTML = `
       <div class="term-tooltip-head">
         <span class="term-tooltip-title">${esc(item.term)}</span>
-        ${item.category ? `<span class="pill pill-muted">${esc(item.category)}</span>` : ""}
+        <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;">
+          ${glossaryScopeBadgeHtml(item.scope)}
+          ${item.category ? `<span class="pill pill-muted">${esc(item.category)}</span>` : ""}
+        </span>
       </div>
-      ${item.full ? `<div class="term-tooltip-full">${esc(item.full)}</div>` : ""}
-      <div class="term-tooltip-desc">${esc(item.desc || "")}</div>
-      <div class="term-tooltip-foot">${L("点击在术语词典中定位完整词条", "Click to open in Glossary")}</div>
+      ${item.short ? `<div class="term-tooltip-short">🎯 ${esc(item.short)}</div>` : (item.full ? `<div class="term-tooltip-full">${esc(item.full)}</div>` : "")}
+      <div class="term-tooltip-desc">${esc(descPreview)}</div>
+      <div class="term-tooltip-foot">${hasDiag ? L("📊 含流程图解 · 点击打开完整词条 →", "📊 Includes diagram · Click to open →") : L("点击在术语词典中查看完整词条 →", "Click to open in Glossary →")}</div>
     `;
     tip.classList.add("show");
     const rect = el.getBoundingClientRect();
