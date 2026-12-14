@@ -14,9 +14,20 @@ import re
 from collections import Counter
 from typing import Any
 
+from .schema import DEFAULT_EXPLORATION_AXES, parse_iso_ts
+
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _ASCII_SUB_RE = re.compile(r"[A-Za-z0-9]+")
 _CJK_RUN_RE = re.compile(r"[\u4e00-\u9fff]+")
+
+_GENERIC_STOPWORDS = frozenset({
+    "模型", "实验", "基线", "评测", "通过", "效果", "结果", "测试", "方案", "分支",
+    "任务", "数据", "训练", "推理", "验证", "策略", "问题", "方法", "系统", "状态",
+    "对比", "评估", "指标", "样本", "分数", "成本", "时间", "运行", "阶段", "版本",
+    "model", "test", "eval", "run", "base", "task", "data", "train", "branch",
+    "baseline", "result", "score", "metric", "experiment", "policy", "check", "with",
+    "from", "that", "this", "only", "still", "next", "after", "before", "into",
+})
 
 _BELIEF_ICON = {
     "supported": "✓",
@@ -194,6 +205,13 @@ def recall_memory(
 
     for br in branches:
         bid = str(br.get("id") or "")
+        sp = br.get("step_plan") if isinstance(br.get("step_plan"), dict) else {}
+        pf = br.get("preflight") if isinstance(br.get("preflight"), dict) else {}
+        pf_notes = " ".join(
+            str(w.get("note") or "")
+            for w in (pf.get("warnings") or [])
+            if isinstance(w, dict)
+        )
         text = " ".join(
             [
                 bid,
@@ -204,6 +222,12 @@ def recall_memory(
                 " ".join(br.get("findings") or []),
                 str(br.get("decision_gate") or ""),
                 " ".join(br.get("node_ids") or []),
+                " ".join(br.get("axes") or []),
+                str(sp.get("warmup_probe") or ""),
+                str(sp.get("full_step") or ""),
+                str(sp.get("stop_loss_gate") or ""),
+                str(sp.get("rollback_anchor") or ""),
+                pf_notes,
             ]
         )
         prior = 1.0
@@ -481,6 +505,453 @@ def recall_memory(
     }
 
 
+def _domain_tokens(text: str) -> set[str]:
+    out: set[str] = set()
+    for tok in tokenize(text):
+        if len(tok) < 2 or tok in _GENERIC_STOPWORDS:
+            continue
+        if tok.isdigit():
+            continue
+        out.add(tok)
+    return out
+
+
+def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
+    """Muon-style orthogonal axis coverage & collinearity detector (zero fabrication)."""
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    raw_axes = state.get("exploration_axes")
+    axes_defs = [a for a in raw_axes if isinstance(a, dict) and a.get("id")] if isinstance(raw_axes, list) and raw_axes else [dict(a) for a in DEFAULT_EXPLORATION_AXES]
+
+    axis_map: dict[str, dict[str, Any]] = {}
+    ordered_ids: list[str] = []
+    for ad in axes_defs:
+        aid = str(ad["id"]).strip().lower()
+        if not aid or aid in axis_map:
+            continue
+        ordered_ids.append(aid)
+        axis_map[aid] = {
+            "id": aid,
+            "label": str(ad.get("label") or aid),
+            "en": str(ad.get("en") or ad.get("label") or aid),
+            "desc": str(ad.get("desc") or ""),
+            "total": 0,
+            "completed": 0,
+            "running": 0,
+            "planned": 0,
+            "positive": 0,
+            "diminishing_or_negative": 0,
+            "branch_ids": [],
+        }
+
+    neg_belief_branches: set[str] = set()
+    for bel in beliefs:
+        if bel.get("status") in ("refuted", "weakened"):
+            for bid in bel.get("branch_ids") or []:
+                neg_belief_branches.add(str(bid))
+
+    tagged_branches = 0
+    for br in branches:
+        bid = str(br.get("id") or "")
+        st = str(br.get("status") or "planned")
+        b_axes = br.get("axes") if isinstance(br.get("axes"), list) else []
+        clean_axes = [str(a).strip().lower() for a in b_axes if isinstance(a, str) and str(a).strip()]
+        if not clean_axes:
+            continue
+        tagged_branches += 1
+        is_dim = (
+            st in ("failed", "abandoned")
+            or (st == "paused" and br.get("hygiene_status") != "parked_intentional")
+            or (bid in neg_belief_branches)
+        )
+        is_pos = st == "completed" and not is_dim
+        for aid in clean_axes:
+            if aid not in axis_map:
+                ordered_ids.append(aid)
+                axis_map[aid] = {
+                    "id": aid,
+                    "label": aid,
+                    "en": aid,
+                    "desc": "",
+                    "total": 0,
+                    "completed": 0,
+                    "running": 0,
+                    "planned": 0,
+                    "positive": 0,
+                    "diminishing_or_negative": 0,
+                    "branch_ids": [],
+                }
+            slot = axis_map[aid]
+            slot["total"] += 1
+            if bid and bid not in slot["branch_ids"]:
+                slot["branch_ids"].append(bid)
+            if st == "completed":
+                slot["completed"] += 1
+            elif st == "running":
+                slot["running"] += 1
+            elif st in ("planned", "paused"):
+                slot["planned"] += 1
+            if is_pos:
+                slot["positive"] += 1
+            if is_dim:
+                slot["diminishing_or_negative"] += 1
+
+    denom = max(1, tagged_branches)
+    rows: list[dict[str, Any]] = []
+    collinear_axes: list[str] = []
+    blank_axes: list[str] = []
+    covered = 0
+    for aid in ordered_ids:
+        slot = axis_map[aid]
+        share = round(slot["total"] / denom, 3) if tagged_branches > 0 else 0.0
+        slot["share"] = share
+        if slot["total"] >= 3 and (slot["diminishing_or_negative"] >= 2 or (share >= 0.4 and slot["diminishing_or_negative"] >= 1)):
+            status = "collinear"
+            collinear_axes.append(aid)
+        elif slot["positive"] >= 1 and slot["diminishing_or_negative"] == 0:
+            status = "breakthrough"
+        elif slot["total"] == 0 or slot["completed"] == 0:
+            status = "blank"
+            blank_axes.append(aid)
+        else:
+            status = "balanced"
+        if slot["completed"] > 0 or slot["running"] > 0:
+            covered += 1
+        slot["status"] = status
+        rows.append(slot)
+
+    return {
+        "has_axes_tagged": tagged_branches > 0,
+        "tagged_branches": tagged_branches,
+        "total_branches": len(branches),
+        "covered_count": covered,
+        "total_axes": len(rows),
+        "collinear_axes": collinear_axes,
+        "blank_axes": blank_axes,
+        "axes": rows,
+    }
+
+
+def compute_preflight_warnings(
+    state: dict[str, Any],
+    nodes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Nesterov lookahead pre-flight trap matching (Explicit -> Lineage -> Guarded lexical fallback)."""
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
+    node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
+
+    grave_nodes = [n for n in nodes if n.get("is_graveyard") or n.get("status") == "invalidated"]
+    neg_beliefs = [b for b in beliefs if b.get("status") in ("refuted", "weakened")]
+
+    out: list[dict[str, Any]] = []
+    for br in branches:
+        bid = str(br.get("id") or "")
+        st = str(br.get("status") or "planned")
+        if st not in ("running", "planned", "paused"):
+            continue
+        pf = br.get("preflight") if isinstance(br.get("preflight"), dict) else {}
+        checked = {str(x) for x in (pf.get("checked_traps") or []) if isinstance(x, str)}
+        explicit_warns = [w for w in (pf.get("warnings") or []) if isinstance(w, dict)]
+
+        items: list[dict[str, Any]] = []
+        seen_refs: set[str] = set()
+
+        # Priority 1: Explicit branch.preflight.warnings
+        for w in explicit_warns:
+            ref_id = str(w.get("ref_id") or "")
+            if ref_id:
+                seen_refs.add(ref_id)
+            items.append({
+                "branch_id": bid,
+                "branch_title": br.get("title") or bid,
+                "ref_id": ref_id,
+                "ref_kind": w.get("ref_kind") or "belief",
+                "severity": w.get("severity") or "warn",
+                "source": "explicit",
+                "note": str(w.get("note") or ""),
+            })
+
+        # Priority 2: Lineage hits (self + ancestors linked refuted/weakened beliefs & graveyard nodes)
+        anc_chain = _branch_ancestors(branch_by_id, bid) + [bid]
+        anc_set = set(anc_chain)
+        for bel in neg_beliefs:
+            bel_id = str(bel.get("id") or "")
+            if not bel_id or bel_id in seen_refs or bel_id in checked:
+                continue
+            bel_branches = {str(x) for x in (bel.get("branch_ids") or [])}
+            if bel_branches & anc_set:
+                seen_refs.add(bel_id)
+                items.append({
+                    "branch_id": bid,
+                    "branch_title": br.get("title") or bid,
+                    "ref_id": bel_id,
+                    "ref_kind": "belief",
+                    "severity": "blocker" if bel.get("status") == "refuted" else "warn",
+                    "source": "lineage",
+                    "note": str(bel.get("claim") or "")[:140],
+                })
+
+        for abid in anc_chain:
+            ab = branch_by_id.get(abid)
+            if not ab:
+                continue
+            for nid in ab.get("node_ids") or []:
+                nd = node_by_id.get(str(nid))
+                if nd and (nd.get("is_graveyard") or nd.get("status") == "invalidated"):
+                    if str(nid) in seen_refs or str(nid) in checked:
+                        continue
+                    seen_refs.add(str(nid))
+                    items.append({
+                        "branch_id": bid,
+                        "branch_title": br.get("title") or bid,
+                        "ref_id": str(nid),
+                        "ref_kind": "graveyard",
+                        "severity": "warn",
+                        "source": "lineage",
+                        "note": str(nd.get("graveyard_reason") or nd.get("plain_name") or nid)[:140],
+                    })
+
+        # Priority 3: Guarded lexical overlap fallback ONLY when no explicit preflight warnings exist
+        if not explicit_warns:
+            br_text = " ".join([
+                str(br.get("title") or ""),
+                str(br.get("rationale") or ""),
+                str(br.get("changes") or ""),
+                str(br.get("decision_gate") or ""),
+            ])
+            br_toks = _domain_tokens(br_text)
+            auto_added = 0
+            if len(br_toks) >= 2:
+                for gnd in grave_nodes:
+                    gid = str(gnd.get("id") or "")
+                    if not gid or gid in seen_refs or gid in checked:
+                        continue
+                    ovt = gnd.get("old_vs_truth") if isinstance(gnd.get("old_vs_truth"), dict) else {}
+                    g_toks = _domain_tokens(" ".join([
+                        str(gnd.get("plain_name") or ""),
+                        str(gnd.get("graveyard_reason") or ""),
+                        str(ovt.get("truth") or ""),
+                    ]))
+                    shared = br_toks & g_toks
+                    if len(shared) >= 2:
+                        seen_refs.add(gid)
+                        items.append({
+                            "branch_id": bid,
+                            "branch_title": br.get("title") or bid,
+                            "ref_id": gid,
+                            "ref_kind": "graveyard",
+                            "severity": "warn",
+                            "source": "auto_hint",
+                            "note": f"自动提示（重叠词 {', '.join(sorted(shared)[:3])}）：{str(gnd.get('graveyard_reason') or gnd.get('plain_name') or gid)[:110]}",
+                        })
+                        auto_added += 1
+                        if auto_added >= 2:
+                            break
+                if auto_added < 2:
+                    for bel in neg_beliefs:
+                        bel_id = str(bel.get("id") or "")
+                        if not bel_id or bel_id in seen_refs or bel_id in checked:
+                            continue
+                        b_toks = _domain_tokens(str(bel.get("claim") or "") + " " + " ".join(bel.get("tags") or []))
+                        shared = br_toks & b_toks
+                        if len(shared) >= 2:
+                            seen_refs.add(bel_id)
+                            items.append({
+                                "branch_id": bid,
+                                "branch_title": br.get("title") or bid,
+                                "ref_id": bel_id,
+                                "ref_kind": "belief",
+                                "severity": "warn",
+                                "source": "auto_hint",
+                                "note": f"自动提示（重叠词 {', '.join(sorted(shared)[:3])}）：{str(bel.get('claim') or '')[:110]}",
+                            })
+                            auto_added += 1
+                            if auto_added >= 2:
+                                break
+        out.extend(items)
+    sev_rank = {"blocker": 0, "warn": 1, "info": 2}
+    out.sort(key=lambda x: (sev_rank.get(str(x.get("severity")), 2), str(x.get("branch_id"))))
+    return out
+
+
+def compute_weight_decay_items(
+    state: dict[str, Any],
+    nodes: list[dict[str, Any]],
+    sessions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """AdamW Decoupled Weight Decay hygiene: strictly 5 high-SNR smells, clocked off state.updated_at."""
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
+    node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
+    session_by_id = {str(s.get("session_id")): s for s in sessions if s.get("session_id")}
+    graveyard_ids = {str(n.get("id")) for n in nodes if n.get("id") and (n.get("is_graveyard") or n.get("status") == "invalidated")}
+    ref_ts = parse_iso_ts(state.get("updated_at"))
+
+    items: list[dict[str, Any]] = []
+
+    # 1. graveyard_leak
+    for bel in beliefs:
+        bid = str(bel.get("id") or "")
+        st = str(bel.get("status") or "hypothesis")
+        bad_sup = [str(nid) for nid in (bel.get("supporting_nodes") or []) if str(nid) in graveyard_ids]
+        if bad_sup and st not in ("refuted", "superseded"):
+            items.append({
+                "kind": "graveyard_leak",
+                "severity": "blocker",
+                "target_kind": "belief",
+                "target_id": bid,
+                "branch_id": (bel.get("branch_ids") or [None])[0],
+                "title": f"信念 {bid} 引用了墓地节点 {', '.join(bad_sup)}",
+                "action": "降级为 weakened/refuted 或移除无效支持节点",
+            })
+    for br in branches:
+        if br.get("status") not in ("running", "planned", "paused"):
+            continue
+        bad = [str(nid) for nid in (br.get("node_ids") or []) if str(nid) in graveyard_ids]
+        if bad:
+            items.append({
+                "kind": "graveyard_leak",
+                "severity": "info",
+                "target_kind": "branch",
+                "target_id": str(br.get("id") or ""),
+                "branch_id": str(br.get("id") or ""),
+                "title": f"分支 {br.get('title') or br.get('id')} 仍关联已作废节点 {', '.join(bad)}",
+                "action": "确认是否仅作反面对照，否则移出活跃分支列表",
+            })
+
+    # 2. belief_drift
+    for bel in beliefs:
+        bid = str(bel.get("id") or "")
+        st = str(bel.get("status") or "hypothesis")
+        sup = [str(x) for x in (bel.get("supporting_nodes") or [])]
+        con = [str(x) for x in (bel.get("contradicting_nodes") or [])]
+        if con and not sup and st in ("supported", "hypothesis", "weakened"):
+            items.append({
+                "kind": "belief_drift",
+                "severity": "warn",
+                "target_kind": "belief",
+                "target_id": bid,
+                "branch_id": (bel.get("branch_ids") or [None])[0],
+                "title": f"信念 {bid} 仅存反证 ({', '.join(con)}) 却仍停在 {st}",
+                "action": "衰减状态为 refuted 或补充正例证据",
+            })
+        unrun_sup = []
+        for nid in sup:
+            nd = node_by_id.get(nid)
+            if not nd:
+                continue
+            m = nd.get("metrics") if isinstance(nd.get("metrics"), dict) else {}
+            comp = m.get("completed")
+            if nd.get("status") == "planned" or (nd.get("status") in ("paused", "queued") and (not isinstance(comp, (int, float)) or comp <= 0)):
+                unrun_sup.append(nid)
+        if unrun_sup:
+            items.append({
+                "kind": "belief_drift",
+                "severity": "warn",
+                "target_kind": "belief",
+                "target_id": bid,
+                "branch_id": (bel.get("branch_ids") or [None])[0],
+                "title": f"信念 {bid} 将未运行节点 {', '.join(unrun_sup)} 作为实证支持",
+                "action": "移出 supporting_nodes，改记为静态审计/前置依据",
+            })
+
+    # 3. zombie_branch (skip hygiene_status == "parked_intentional")
+    for br in branches:
+        bid = str(br.get("id") or "")
+        st = str(br.get("status") or "planned")
+        if st not in ("paused", "planned"):
+            continue
+        if br.get("hygiene_status") == "parked_intentional":
+            continue
+        pid = br.get("parent_id")
+        parent = branch_by_id.get(str(pid)) if pid else None
+        if not parent or parent.get("status") != "completed":
+            continue
+        nids = [str(x) for x in (br.get("node_ids") or [])]
+        any_progress = False
+        for nid in nids:
+            nd = node_by_id.get(nid)
+            if not nd:
+                continue
+            m = nd.get("metrics") if isinstance(nd.get("metrics"), dict) else {}
+            comp = m.get("completed")
+            if nd.get("status") in ("completed", "done", "running") or (isinstance(comp, (int, float)) and comp > 0):
+                any_progress = True
+                break
+        if not any_progress and br.get("priority") in ("low", "normal"):
+            items.append({
+                "kind": "zombie_branch",
+                "severity": "warn",
+                "target_kind": "branch",
+                "target_id": bid,
+                "branch_id": bid,
+                "title": f"滞留分支 {br.get('title') or bid} ({st}, 0 进展)，父分支已完成",
+                "action": "启动验证、归档关闭，或显式标为「有意暂缓 (parked_intentional)」",
+            })
+
+    # 4. stale_node_label
+    stale_lbl_re = re.compile(r"实时|运行中|刚纳管")
+    for nd in nodes:
+        nid = str(nd.get("id") or "")
+        st = str(nd.get("status") or "")
+        if nd.get("is_graveyard") or st == "invalidated":
+            continue
+        m = nd.get("metrics") if isinstance(nd.get("metrics"), dict) else {}
+        comp = m.get("completed")
+        is_zero_idle = st in ("planned", "paused") and (not isinstance(comp, (int, float)) or comp <= 0)
+        is_terminal = st in ("completed", "done", "stopped")
+        conf = str(nd.get("confidence") or "")
+        clbl = str(nd.get("confidence_label") or "")
+        if (is_terminal or is_zero_idle) and (conf == "live" or stale_lbl_re.search(clbl)):
+            items.append({
+                "kind": "stale_node_label",
+                "severity": "warn",
+                "target_kind": "node",
+                "target_id": nid,
+                "title": f"节点 {nid} ({st}) 仍挂过期标记 confidence={conf or '-'} / {clbl or '-'}",
+                "action": "刷新为 verified/planned 并清理陈旧实时文案",
+            })
+
+    # 5. stale_session
+    for br in branches:
+        oid = br.get("owner_session_id")
+        if not oid:
+            continue
+        sess = session_by_id.get(str(oid))
+        if sess and sess.get("status") in ("handed_off", "closed"):
+            items.append({
+                "kind": "stale_session",
+                "severity": "warn",
+                "target_kind": "branch",
+                "target_id": str(br.get("id") or ""),
+                "branch_id": str(br.get("id") or ""),
+                "title": f"分支 {br.get('title') or br.get('id')} 仍归属已结束会话 {oid} ({sess.get('status')})",
+                "action": "清空或交接给当前活跃会话",
+            })
+    for sess in sessions:
+        if sess.get("status") != "active":
+            continue
+        hb_ts = parse_iso_ts(sess.get("last_heartbeat_at")) or parse_iso_ts(sess.get("claimed_at"))
+        ttl = sess.get("ttl_sec")
+        if ref_ts is not None and hb_ts is not None and isinstance(ttl, (int, float)) and not isinstance(ttl, bool):
+            if (ref_ts - float(hb_ts)) > float(ttl):
+                items.append({
+                    "kind": "stale_session",
+                    "severity": "warn",
+                    "target_kind": "session",
+                    "target_id": str(sess.get("session_id") or ""),
+                    "title": f"会话 {sess.get('session_id')} 心跳已超期",
+                    "action": "在会话面板确认续约或释放",
+                })
+
+    sev_rank = {"blocker": 0, "warn": 1, "info": 2}
+    items.sort(key=lambda x: (sev_rank.get(str(x.get("severity")), 2), str(x.get("kind")), str(x.get("target_id"))))
+    return items
+
+
 def reflect_memory(
     payload: dict[str, Any],
     *,
@@ -560,7 +1031,7 @@ def reflect_memory(
     # 4. Active branches still linking graveyard nodes
     graveyard_in_active_branches: list[dict[str, Any]] = []
     for br in branches:
-        if br.get("status") in ("abandoned", "failed"):
+        if br.get("status") not in ("running", "planned", "paused"):
             continue
         bad = [str(nid) for nid in (br.get("node_ids") or []) if str(nid) in graveyard_ids]
         if bad:
@@ -631,6 +1102,11 @@ def reflect_memory(
         for s in sessions
         if s.get("is_stale")
     ]
+
+    # 9. Optimizer-inspired deterministic diagnostics (Muon / Nesterov / AdamW Weight Decay)
+    orthogonal_coverage = compute_orthogonal_coverage(state)
+    preflight_warnings = compute_preflight_warnings(state, nodes)
+    weight_decay_items = compute_weight_decay_items(state, nodes, sessions)
 
     # Actionable suggested commands
     suggested_actions: list[str] = []
@@ -751,6 +1227,9 @@ def reflect_memory(
         "ready_planned_branches": ready_planned_branches,
         "unpromoted_findings": unpromoted_findings,
         "stale_sessions": stale_sessions,
+        "orthogonal_coverage": orthogonal_coverage,
+        "preflight_warnings": preflight_warnings,
+        "weight_decay_items": weight_decay_items,
         "suggested_actions": suggested_actions,
         "rendered": rendered,
     }

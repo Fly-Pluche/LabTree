@@ -129,15 +129,38 @@ class TestBrowserE2E(unittest.TestCase):
             page.click("#tab-btn-compare")
             page.wait_for_selector("#scatter-svg circle")
             self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 5)
+            self.assertGreaterEqual(page.locator("#scorecard-body .snr-pill").count(), 3)
             page.click('#sc-filter button[data-filter="all"]')
             self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 10)
+
+            # Tab 1 Optimizer Diagnostics drawer: collapsed by default, bounded height, 4 tabs & axis filter
+            page.click("#tab-btn-tree")
+            page.wait_for_selector("#btn-toggle-diag")
+            self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
+            page.click("#btn-toggle-diag")
+            page.wait_for_selector("#tree-diag-panel")
+            diag_box = page.locator("#tree-diag-panel").bounding_box()
+            self.assertIsNotNone(diag_box)
+            self.assertLessEqual(diag_box["height"], 460, f"Diagnostics panel too tall: {diag_box['height']}")
+            for dtab in ("step", "momentum", "decay", "axes"):
+                page.click(f'[data-diag-tab="{dtab}"]')
+                page.wait_for_timeout(80)
+            # Click first axis card to filter branch tree, then clear
+            first_axis = page.locator(".axis-card").first
+            if first_axis.count() > 0:
+                first_axis.click()
+                page.wait_for_selector("#btn-clear-axis-filter")
+                page.click("#btn-clear-axis-filter")
+                self.assertEqual(page.locator("#btn-clear-axis-filter").count(), 0)
+            page.click("#btn-close-diag")
+            self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
 
             # Tab 3 Ops & Graveyard + External Hints
             page.click("#tab-btn-ops")
             page.wait_for_selector("#ops-hints-panel")
             self.assertIn("OLD_WEB_LEAK", page.content())
 
-            # Verify offline exported HTML opens cleanly via file://
+            # Verify offline exported HTML opens cleanly via file:// including optimizer diagnostics
             html_str, _ = self.srv.store.export_static_html()
             snap_file = self.tmp / "snapshot.html"
             snap_file.write_text(html_str, encoding="utf-8")
@@ -147,6 +170,8 @@ class TestBrowserE2E(unittest.TestCase):
             page2.goto(snap_file.as_uri(), wait_until="networkidle")
             page2.wait_for_selector(".branch-card")
             self.assertTrue(page2.locator("#static-pill").is_visible())
+            page2.click("#btn-toggle-diag")
+            page2.wait_for_selector("#tree-diag-panel")
             self.assertEqual(snap_errors, [])
 
             self.assertEqual(console_errors, [], f"Console errors: {console_errors}")

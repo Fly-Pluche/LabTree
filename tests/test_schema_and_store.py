@@ -332,6 +332,80 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertEqual(len(br["dynamics"]), 1)
         self.assertEqual(br["case_studies"][0]["id"], "ignite-524")
 
+    def test_optimizer_fields_normalization_and_roundtrip(self) -> None:
+        # 1. Branch axes, hygiene_status, step_plan, preflight roundtrip
+        res_b = self.store.update_branch({
+            "id": "br_root",
+            "axes": ["policy", "Policy", "data"],
+            "hygiene_status": "parked_intentional",
+            "step_plan": {
+                "expected_gain": "+4pp on target slice",
+                "cost_estimate": "2h 1xGPU",
+                "gain_score": 4,
+                "cost_score": 2,
+                "risk_level": "medium",
+                "warmup_probe": "10-task smoke",
+                "full_step": "69-task full eval",
+                "stop_loss_gate": "abort if delta <= 0",
+                "rollback_anchor": "N_BASE",
+            },
+            "preflight": {
+                "status": "caution",
+                "checked_traps": ["G1"],
+                "warnings": [
+                    {"ref_id": "bel_1", "ref_kind": "belief", "severity": "blocker", "note": "Do not repeat refuted gate"}
+                ],
+            },
+        })
+        self.assertTrue(res_b["ok"])
+
+        # 2. Node signal + stopped status acceptance
+        res_n = self.store.update_node({
+            "action": "update",
+            "id": "N_BASE",
+            "status": "stopped",
+            "signal": {
+                "tier": "confirmed",
+                "n": 69,
+                "n_units": "tasks",
+                "delta": "+6 / +8.7pp",
+                "p_value": 0.04,
+                "test_name": "McNemar",
+                "verdict": "Confirmed gain on matched 69-task pool",
+            },
+        })
+        self.assertTrue(res_n["ok"])
+
+        # 3. Belief status alias "falsified" -> "refuted"
+        res_bel = self.store.upsert_belief({
+            "id": "bel_alias",
+            "claim": "Legacy falsified alias normalizes cleanly",
+            "status": "falsified",
+            "branch_ids": ["br_root"],
+        })
+        self.assertTrue(res_bel["ok"])
+        self.assertEqual(res_bel["belief"]["status"], "refuted")
+
+        # 4. Top-level exploration_axes roundtrip via merged payload
+        raw = json.loads(self.store.state_path.read_text(encoding="utf-8"))
+        raw["exploration_axes"] = [
+            {"id": "policy", "label": "策略与路由", "en": "Policy"},
+            {"id": "data", "label": "数据配比", "en": "Data"},
+        ]
+        self.store.state_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        merged = self.store.get_merged_payload()
+        self.assertEqual(len(merged["state"]["exploration_axes"]), 2)
+        br = merged["state"]["branches"][0]
+        self.assertEqual(br["axes"], ["policy", "data"])
+        self.assertEqual(br["hygiene_status"], "parked_intentional")
+        self.assertEqual(br["step_plan"]["gain_score"], 4)
+        self.assertEqual(br["preflight"]["warnings"][0]["severity"], "blocker")
+        nd = merged["nodes"][0]
+        self.assertEqual(nd["status"], "stopped")
+        self.assertEqual(nd["signal"]["tier"], "confirmed")
+        self.assertEqual(nd["signal"]["n"], 69)
+
 
 if __name__ == "__main__":
     unittest.main()

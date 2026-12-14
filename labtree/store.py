@@ -30,10 +30,15 @@ from .schema import (
     VIEW_KINDS,
     migrate_v3_to_v4,
     norm_path_key,
+    normalize_axes,
     normalize_belief_record,
     normalize_belief_status,
     normalize_branch_status,
+    normalize_hygiene_status,
     normalize_node_status,
+    normalize_preflight,
+    normalize_signal,
+    normalize_step_plan,
     normalize_str_list,
     now_iso,
     parse_iso_ts,
@@ -67,6 +72,7 @@ ALLOWED_NODE_FIELDS = frozenset({
     "hyperparams",
     "failure_modes",
     "artifacts",
+    "signal",
 })
 
 ALLOWED_BRANCH_FIELDS = frozenset({
@@ -94,6 +100,11 @@ ALLOWED_BRANCH_FIELDS = frozenset({
     "dynamics",
     "case_studies",
     "owner_session_id",
+    "axes",
+    "intervention_axis",
+    "step_plan",
+    "preflight",
+    "hygiene_status",
 })
 
 
@@ -177,6 +188,7 @@ def _default_outcome_badge(node: dict[str, Any]) -> dict[str, str]:
         "running": ("运行中", "running"),
         "completed": ("已完成", "done"),
         "done": ("已完成", "done"),
+        "stopped": ("已收官", "paused"),
         "blocked": ("已阻断", "blocked"),
         "failed": ("失败", "blocked"),
         "paused": ("已暂停", "paused"),
@@ -655,6 +667,7 @@ class CockpitStore:
                 "glossary": copy.deepcopy(state.get("glossary") or []),
                 "cluster_snapshot": copy.deepcopy(state.get("cluster_snapshot")),
                 "methodology_warnings": copy.deepcopy(state.get("methodology_warnings") or []),
+                "exploration_axes": copy.deepcopy(state.get("exploration_axes")),
                 "ignored_ghosts": list(state.get("ignored_ghosts") or []),
             },
             "nodes": merged_nodes,
@@ -836,6 +849,21 @@ class CockpitStore:
                 "created_at": stamp,
                 "updated_at": stamp,
             }
+            if "axes" in body or "intervention_axis" in body:
+                raw_ax = body.get("axes") if "axes" in body else body.get("intervention_axis")
+                branch["axes"] = normalize_axes(raw_ax)
+            if "step_plan" in body:
+                sp = normalize_step_plan(body.get("step_plan"))
+                if sp is not None:
+                    branch["step_plan"] = sp
+            if "preflight" in body:
+                pf = normalize_preflight(body.get("preflight"))
+                if pf is not None:
+                    branch["preflight"] = pf
+            if "hygiene_status" in body:
+                hs = normalize_hygiene_status(body.get("hygiene_status"))
+                if hs:
+                    branch["hygiene_status"] = hs
             branches.append(branch)
             new_rev = self._commit_unlocked(
                 state,
@@ -955,6 +983,32 @@ class CockpitStore:
                         target[key] = val.strip()
                     else:
                         raise ValidationError(f"{key} 必须是字符串或 null")
+                elif key in ("axes", "intervention_axis"):
+                    if key == "intervention_axis" and "axes" in body:
+                        continue
+                    target["axes"] = normalize_axes(val)
+                elif key == "step_plan":
+                    if val is None:
+                        target.pop("step_plan", None)
+                    elif isinstance(val, dict):
+                        target["step_plan"] = normalize_step_plan(val)
+                    else:
+                        raise ValidationError("step_plan 必须是对象或 null")
+                elif key == "preflight":
+                    if val is None:
+                        target.pop("preflight", None)
+                    elif isinstance(val, dict):
+                        target["preflight"] = normalize_preflight(val)
+                    else:
+                        raise ValidationError("preflight 必须是对象或 null")
+                elif key == "hygiene_status":
+                    if val is None or (isinstance(val, str) and not val.strip()):
+                        target.pop("hygiene_status", None)
+                    else:
+                        hs = normalize_hygiene_status(val)
+                        if not hs:
+                            raise ValidationError(f"非法 hygiene_status：{val}")
+                        target["hygiene_status"] = hs
                 elif isinstance(val, str):
                     target[key] = val.strip()
                 elif val is None:
@@ -1510,6 +1564,13 @@ class CockpitStore:
                             target[key] = val
                         else:
                             raise ValidationError(f"{key} 必须是对象或 null")
+                    elif key == "signal":
+                        if val is None:
+                            target.pop("signal", None)
+                        elif isinstance(val, dict):
+                            target["signal"] = normalize_signal(val)
+                        else:
+                            raise ValidationError("signal 必须是对象或 null")
                     elif key in ("breakdowns", "failure_modes", "artifacts"):
                         if val is None:
                             target[key] = []

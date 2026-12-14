@@ -14,6 +14,7 @@ NODE_STATUSES = frozenset({
     "queued",
     "completed",
     "done",
+    "stopped",
     "paused",
     "planned",
     "blocked",
@@ -28,6 +29,20 @@ VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_tab
 BELIEF_STATUSES = frozenset({"hypothesis", "supported", "weakened", "refuted", "superseded"})
 BELIEF_EVIDENCE_KINDS = frozenset({"support", "contradict", "note"})
 MEMORY_EVENT_KINDS = frozenset({"action", "observation", "decision", "caveat", "pivot"})
+SIGNAL_TIERS = frozenset({"confirmed", "directional", "noisy_probe", "falsified", "invalidated"})
+HYGIENE_STATUSES = frozenset({"active", "parked_intentional"})
+PREFLIGHT_STATUSES = frozenset({"clear", "caution", "blocked"})
+RISK_LEVELS = frozenset({"low", "medium", "high"})
+
+DEFAULT_EXPLORATION_AXES: tuple[dict[str, str], ...] = (
+    {"id": "base_model", "label": "基座模型", "en": "Base Model", "desc": "底层预训练/微调基座更换与规模跃迁"},
+    {"id": "algorithm", "label": "训练算法", "en": "Algorithm", "desc": "优化器、损失函数、KL 约束与更新配方"},
+    {"id": "data", "label": "数据与题池", "en": "Data & Pool", "desc": "训练题池扩充、清洗、回放配比与合成数据"},
+    {"id": "protocol", "label": "推理协议与预算", "en": "Protocol / Budget", "desc": "步数上限、输出截断、多阶段协作与采样协议"},
+    {"id": "policy", "label": "路由与协同策略", "en": "Policy / Routing", "desc": "选审策略、动态路由阈值与子代理分工"},
+    {"id": "infra", "label": "工程与安全护栏", "en": "Infra & Safety", "desc": "超时回退、异步并发、容器隔离与流式稳定性"},
+    {"id": "eval", "label": "评测与口径校准", "en": "Eval & Calibration", "desc": "留出集防泄漏、统计门控、基准清洗与归因审计"},
+)
 
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
@@ -107,9 +122,136 @@ def normalize_belief_status(status: Any, *, default: str = "hypothesis") -> str:
     s = status.strip().lower()
     if not s:
         return default
+    if s == "falsified":
+        s = "refuted"
     if s not in BELIEF_STATUSES:
         raise ValueError(f"非法信念状态：{status!r}，允许值：{sorted(BELIEF_STATUSES)}")
     return s
+
+
+def normalize_axes(val: Any) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, str):
+        raw_list = [p.strip() for p in re.split(r"[,;\n]+", val) if p.strip()]
+    elif isinstance(val, list):
+        raw_list = [str(x).strip() for x in val if isinstance(x, str) and str(x).strip()]
+    else:
+        return []
+    seen: set[str] = set()
+    out: list[str] = []
+    for item in raw_list:
+        key = item.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(key)
+    return out
+
+
+def normalize_hygiene_status(val: Any) -> str | None:
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        return None
+    s = val.strip().lower()
+    return s if s in HYGIENE_STATUSES else None
+
+
+def normalize_signal(val: Any) -> dict[str, Any] | None:
+    if not isinstance(val, dict):
+        return None
+    out: dict[str, Any] = {}
+    tier = str(val.get("tier") or "").strip().lower()
+    if tier in SIGNAL_TIERS:
+        out["tier"] = tier
+    raw_n = val.get("n")
+    if isinstance(raw_n, (int, float)) and not isinstance(raw_n, bool) and raw_n >= 0:
+        out["n"] = int(raw_n) if float(raw_n).is_integer() else float(raw_n)
+    for k in ("n_units", "delta", "std", "ci_95", "test_name", "verdict"):
+        v = val.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip()
+        elif v is None and k in val:
+            out[k] = None
+    pv = val.get("p_value")
+    if isinstance(pv, (int, float)) and not isinstance(pv, bool) and 0.0 <= float(pv) <= 1.0:
+        out["p_value"] = round(float(pv), 6)
+    elif isinstance(pv, str) and pv.strip():
+        out["p_value"] = pv.strip()
+    elif pv is None and "p_value" in val:
+        out["p_value"] = None
+    return out or None
+
+
+def normalize_step_plan(val: Any) -> dict[str, Any] | None:
+    if not isinstance(val, dict):
+        return None
+    out: dict[str, Any] = {}
+    for k in ("expected_gain", "cost_estimate", "risk_note", "warmup_probe", "full_step", "stop_loss_gate", "rollback_anchor"):
+        v = val.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip()
+    for sk in ("gain_score", "cost_score"):
+        sv = val.get(sk)
+        if isinstance(sv, (int, float)) and not isinstance(sv, bool):
+            clamped = max(1, min(5, int(round(float(sv)))))
+            out[sk] = clamped
+    rl = str(val.get("risk_level") or "").strip().lower()
+    if rl in RISK_LEVELS:
+        out["risk_level"] = rl
+    return out or None
+
+
+def normalize_preflight(val: Any) -> dict[str, Any] | None:
+    if not isinstance(val, dict):
+        return None
+    out: dict[str, Any] = {}
+    st = str(val.get("status") or "").strip().lower()
+    if st in PREFLIGHT_STATUSES:
+        out["status"] = st
+    traps = val.get("checked_traps")
+    if isinstance(traps, list):
+        out["checked_traps"] = [str(x).strip() for x in traps if isinstance(x, str) and str(x).strip()]
+    warns = val.get("warnings")
+    if isinstance(warns, list):
+        clean_w: list[dict[str, Any]] = []
+        for w in warns:
+            if not isinstance(w, dict):
+                continue
+            note = str(w.get("note") or "").strip()
+            ref_id = str(w.get("ref_id") or "").strip()
+            if not note and not ref_id:
+                continue
+            sev = str(w.get("severity") or "warn").strip().lower()
+            if sev not in ("warn", "blocker", "info"):
+                sev = "warn"
+            rk = str(w.get("ref_kind") or "belief").strip().lower()
+            if rk not in ("graveyard", "belief", "branch", "node"):
+                rk = "belief"
+            clean_w.append({"ref_id": ref_id, "ref_kind": rk, "severity": sev, "note": note})
+        out["warnings"] = clean_w
+    return out or None
+
+
+def normalize_exploration_axes(val: Any) -> list[dict[str, str]]:
+    if not isinstance(val, list):
+        return []
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in val:
+        if not isinstance(item, dict):
+            continue
+        aid = str(item.get("id") or "").strip().lower()
+        if not aid or aid in seen:
+            continue
+        seen.add(aid)
+        out.append({
+            "id": aid,
+            "label": str(item.get("label") or aid).strip(),
+            "en": str(item.get("en") or item.get("label") or aid).strip(),
+            "desc": str(item.get("desc") or "").strip(),
+        })
+    return out
 
 
 def normalize_belief_record(belief: dict[str, Any], default_stamp: str) -> dict[str, Any]:
@@ -313,6 +455,21 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
         raw_cs = out["case_studies"]
         out["case_studies"] = [c for c in raw_cs if isinstance(c, dict)] if isinstance(raw_cs, list) else []
 
+    if "axes" in out or "intervention_axis" in out:
+        raw_axes = out.get("axes") if out.get("axes") is not None else out.get("intervention_axis")
+        out["axes"] = normalize_axes(raw_axes)
+        out.pop("intervention_axis", None)
+    if "step_plan" in out:
+        out["step_plan"] = normalize_step_plan(out.get("step_plan"))
+    if "preflight" in out:
+        out["preflight"] = normalize_preflight(out.get("preflight"))
+    if "hygiene_status" in out:
+        hs = normalize_hygiene_status(out.get("hygiene_status"))
+        if hs:
+            out["hygiene_status"] = hs
+        else:
+            out.pop("hygiene_status", None)
+
     owner = out.get("owner_session_id")
     out["owner_session_id"] = str(owner).strip() if isinstance(owner, str) and owner.strip() else None
     out["created_at"] = str(out.get("created_at") or default_stamp)
@@ -357,6 +514,8 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
     if "artifacts" in out:
         raw_art = out["artifacts"]
         out["artifacts"] = [x for x in raw_art if isinstance(x, (str, dict))] if isinstance(raw_art, list) else []
+    if "signal" in out:
+        out["signal"] = normalize_signal(out.get("signal"))
     return out
 
 
@@ -461,5 +620,7 @@ def migrate_v3_to_v4(
         state["methodology_warnings"] = [w for w in raw_mw if isinstance(w, (str, dict))] if isinstance(raw_mw, list) else []
     if "comparison_guide" in state and state["comparison_guide"] is not None and not isinstance(state["comparison_guide"], dict):
         state["comparison_guide"] = None
+    if "exploration_axes" in state:
+        state["exploration_axes"] = normalize_exploration_axes(state.get("exploration_axes"))
 
     return state

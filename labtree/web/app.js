@@ -63,6 +63,10 @@
     cardDensity: null, // null (auto) | "bird" | "compact" | "detailed"
     compareOrder: "tables", // "tables" | "charts"
     ovAllExpanded: false,
+    diagOpen: false,
+    diagTab: "axes", // "axes" | "step" | "momentum" | "decay"
+    axisFilter: null,
+    decayShowAll: false,
     glossaryQuery: "",
     glossaryCategory: "all",
     branchFilter: "all", // "all" | "p0" | "running" | "pending" | "completed" | "negative"
@@ -963,6 +967,773 @@
     }
   }
 
+  /* ---------- Optimizer-Inspired Deterministic Diagnostics Engine (Zero-LLM, Offline Parity) ---------- */
+  const DEFAULT_EXPLORATION_AXES = [
+    { id: "base_model", label: "基座模型", en: "Base Model", desc: "底层预训练/微调基座更换与规模跃迁" },
+    { id: "algorithm",  label: "训练算法", en: "Algorithm", desc: "优化器、损失函数、KL 约束与更新配方" },
+    { id: "data",       label: "数据与题池", en: "Data & Pool", desc: "训练题池扩充、清洗、回放配比与合成数据" },
+    { id: "protocol",   label: "推理协议与预算", en: "Protocol / Budget", desc: "步数上限、输出截断、多阶段协作与采样协议" },
+    { id: "policy",     label: "路由与协同策略", en: "Policy / Routing", desc: "选审策略、动态路由阈值与子代理分工" },
+    { id: "infra",      label: "工程与安全护栏", en: "Infra & Safety", desc: "超时回退、异步并发、容器隔离与流式稳定性" },
+    { id: "eval",       label: "评测与口径校准", en: "Eval & Calibration", desc: "留出集防泄漏、统计门控、基准清洗与归因审计" },
+  ];
+
+  const OPT_STOPWORDS = new Set([
+    "模型", "实验", "基线", "评测", "通过", "效果", "结果", "测试", "方案", "分支",
+    "任务", "数据", "训练", "推理", "验证", "策略", "问题", "方法", "系统", "状态",
+    "对比", "评估", "指标", "样本", "分数", "成本", "时间", "运行", "阶段", "版本",
+    "model", "test", "eval", "run", "base", "task", "data", "train", "branch",
+    "baseline", "result", "score", "metric", "experiment", "policy", "check", "with",
+    "from", "that", "this", "only", "still", "next", "after", "before", "into",
+  ]);
+
+  function getExplorationAxes() {
+    const raw = ui.payload && ui.payload.state && ui.payload.state.exploration_axes;
+    const list = (Array.isArray(raw) && raw.length) ? raw : DEFAULT_EXPLORATION_AXES;
+    return list.filter((a) => a && a.id).map((a) => ({
+      id: String(a.id).trim().toLowerCase(),
+      label: String(a.label || a.id),
+      en: String(a.en || a.label || a.id),
+      desc: String(a.desc || ""),
+    }));
+  }
+
+  function axisLabelById(axisId) {
+    const k = String(axisId || "").trim().toLowerCase();
+    const hit = getExplorationAxes().find((a) => a.id === k);
+    return hit ? L(hit.label, hit.en) : k;
+  }
+
+  function _extractDomainTokens(text) {
+    const s = String(text || "");
+    const out = new Set();
+    const asc = s.match(/[A-Za-z0-9][A-Za-z0-9._/-]*/g) || [];
+    for (const raw of asc) {
+      const tok = raw.toLowerCase().replace(/^[._/-]+|[._/-]+$/g, "");
+      if (tok.length >= 2 && !/^\d+$/.test(tok) && !OPT_STOPWORDS.has(tok)) out.add(tok);
+      const parts = tok.split(/[._/-]+/);
+      if (parts.length > 1) {
+        for (const p of parts) {
+          if (p.length >= 2 && !/^\d+$/.test(p) && !OPT_STOPWORDS.has(p)) out.add(p);
+        }
+      }
+    }
+    const cjkRuns = s.match(/[\u4e00-\u9fff]{2,}/g) || [];
+    for (const run of cjkRuns) {
+      for (let i = 0; i < run.length - 1; i++) {
+        const bg = run.slice(i, i + 2);
+        if (!OPT_STOPWORDS.has(bg)) out.add(bg);
+      }
+    }
+    return out;
+  }
+
+  /* ① SGD Signal-to-Noise Badge (Zero fabricated p/std; preserves effectiveDenom) */
+  function resolveNodeSignal(node) {
+    if (!node) return null;
+    const pm = getMeta().primary_metric;
+    const compKey = pm.completed_key || "completed";
+    const m = node.metrics || {};
+    const comp = m[compKey];
+    const st = String(node.status || "");
+    const sig = (node.signal && typeof node.signal === "object") ? node.signal : null;
+    if (sig && sig.tier) {
+      return { ...sig, tier: String(sig.tier).toLowerCase() };
+    }
+    if (isGraveNode(node)) return { tier: "invalidated", verdict: node.graveyard_reason || L("已作废", "Invalidated") };
+    if ((st === "planned" || st === "queued" || st === "paused") && (!isNum(comp) || comp <= 0) && primaryScore(node) === null) {
+      return null;
+    }
+    const nVal = effectiveDenom(node);
+    if (st === "failed" || st === "blocked") {
+      return { tier: "falsified", n: nVal, verdict: node.confidence_label || L("未过门控 / 阻断", "Blocked / Failed") };
+    }
+    if (isPartialNode(node) || isSmallSampleNode(node)) {
+      return { tier: "noisy_probe", n: nVal, verdict: L("小样本或进行中，暂不宜直接拍板", "Small/in-flight probe; do not over-index") };
+    }
+    if (activeCaveats(node).length > 0) {
+      return { tier: "directional", n: nVal, verdict: activeCaveats(node)[0] };
+    }
+    if (primaryScore(node) !== null) {
+      return { tier: "confirmed", n: nVal, verdict: node.confidence_label || L("完整实测样本", "Full verified run") };
+    }
+    return null;
+  }
+
+  function renderSignalPill(node, opts = {}) {
+    const sig = resolveNodeSignal(node);
+    if (!sig) return "";
+    const metaMap = {
+      confirmed:   { icon: "●", zh: "已确证", en: "Confirmed" },
+      directional: { icon: "◐", zh: "趋势",   en: "Directional" },
+      noisy_probe: { icon: "◔", zh: "探针",   en: "Probe" },
+      falsified:   { icon: "✕", zh: "未过门控", en: "Falsified" },
+      invalidated: { icon: "✕", zh: "已作废", en: "Invalidated" },
+    };
+    const info = metaMap[sig.tier] || metaMap.directional;
+    let suffix = "";
+    if (!opts.compact) {
+      if (sig.p_value !== undefined && sig.p_value !== null && sig.p_value !== "") {
+        suffix = ` p=${sig.p_value}`;
+      } else if (isNum(sig.n) && sig.n > 0) {
+        suffix = ` n=${sig.n}`;
+      }
+    }
+    const tipParts = [
+      sig.verdict || "",
+      isNum(sig.n) ? `n=${sig.n}${sig.n_units ? ` ${sig.n_units}` : ""}` : "",
+      sig.delta ? `Δ=${sig.delta}` : "",
+      sig.std ? `std=${sig.std}` : "",
+      (sig.p_value !== undefined && sig.p_value !== null && sig.p_value !== "") ? `${sig.test_name ? `${sig.test_name} ` : ""}p=${sig.p_value}` : "",
+      sig.ci_95 ? `95%CI=${sig.ci_95}` : "",
+    ].filter(Boolean);
+    return `<span class="snr-pill snr-${esc(sig.tier)} mono" title="${esc(tipParts.join(" · "))}">${info.icon} ${L(info.zh, info.en)}${esc(suffix)}</span>`;
+  }
+
+  /* ④ Muon Orthogonal Coverage & Collinearity Detector */
+  function computeMuonCoverage() {
+    const branches = getBranches();
+    const beliefs = getBeliefs();
+    const defs = getExplorationAxes();
+    const axisMap = new Map();
+    const order = [];
+    for (const ad of defs) {
+      order.push(ad.id);
+      axisMap.set(ad.id, {
+        ...ad,
+        total: 0, completed: 0, running: 0, planned: 0,
+        positive: 0, diminishing: 0, branchIds: [], dots: [],
+      });
+    }
+    const negBelBranches = new Set();
+    for (const bel of beliefs) {
+      if (bel.status === "refuted" || bel.status === "weakened") {
+        (bel.branch_ids || []).forEach((bid) => negBelBranches.add(String(bid)));
+      }
+    }
+    let tagged = 0;
+    for (const br of branches) {
+      const st = normBranchStatus(br.status);
+      const bAxes = Array.isArray(br.axes) ? br.axes.map((x) => String(x).trim().toLowerCase()).filter(Boolean) : [];
+      if (!bAxes.length) continue;
+      tagged += 1;
+      const isDim = st === "failed" || st === "abandoned" || (st === "paused" && br.hygiene_status !== "parked_intentional") || negBelBranches.has(br.id);
+      const isPos = st === "completed" && !isDim;
+      for (const aid of bAxes) {
+        if (!axisMap.has(aid)) {
+          order.push(aid);
+          axisMap.set(aid, { id: aid, label: aid, en: aid, desc: "", total: 0, completed: 0, running: 0, planned: 0, positive: 0, diminishing: 0, branchIds: [], dots: [] });
+        }
+        const slot = axisMap.get(aid);
+        slot.total += 1;
+        if (!slot.branchIds.includes(br.id)) slot.branchIds.push(br.id);
+        if (st === "completed") slot.completed += 1;
+        else if (st === "running") slot.running += 1;
+        else if (st === "planned" || st === "paused") slot.planned += 1;
+        if (isPos) slot.positive += 1;
+        if (isDim) slot.diminishing += 1;
+        slot.dots.push(st === "running" ? "var(--sky)" : (isPos ? "var(--emerald)" : (isDim ? "var(--rose)" : "var(--indigo)")));
+      }
+    }
+    const denom = Math.max(1, tagged);
+    const axes = [];
+    const collinear = [];
+    const blank = [];
+    let covered = 0;
+    for (const aid of order) {
+      const slot = axisMap.get(aid);
+      slot.share = tagged > 0 ? slot.total / denom : 0;
+      if (slot.total >= 3 && (slot.diminishing >= 2 || (slot.share >= 0.4 && slot.diminishing >= 1))) {
+        slot.status = "collinear";
+        collinear.push(slot);
+      } else if (slot.positive >= 1 && slot.diminishing === 0) {
+        slot.status = "breakthrough";
+      } else if (slot.total === 0 || slot.completed === 0) {
+        slot.status = "blank";
+        blank.push(slot);
+      } else {
+        slot.status = "balanced";
+      }
+      if (slot.completed > 0 || slot.running > 0) covered += 1;
+      axes.push(slot);
+    }
+    return { hasAxes: tagged > 0, tagged, totalBranches: branches.length, covered, totalAxes: axes.length, collinear, blank, axes };
+  }
+
+  /* ③ AdamW Step-Plan Ranking (NO fake decimal ROI shown in UI; plain-language tier only!) */
+  function computeStepPlanVerdict(branch) {
+    const sp = (branch && branch.step_plan && typeof branch.step_plan === "object") ? branch.step_plan : null;
+    if (!sp) return { score: -1, tier: "missing", label: L("待补录", "TBD"), pillCls: "pill-muted" };
+    const gs = isNum(sp.gain_score) ? sp.gain_score : null;
+    const cs = isNum(sp.cost_score) ? sp.cost_score : null;
+    if (gs === null || cs === null) {
+      return { score: 0, tier: "missing", label: L("待补录", "TBD"), pillCls: "pill-muted" };
+    }
+    const rf = sp.risk_level === "high" ? 2.5 : (sp.risk_level === "medium" ? 1.6 : 1.0);
+    const internalRank = gs / Math.sqrt(Math.max(1, cs) * rf);
+    if (internalRank >= 2.2) return { score: internalRank, tier: "high", label: L("高性价比优先", "High Value"), pillCls: "pill-done" };
+    if (internalRank >= 1.3) return { score: internalRank, tier: "probe", label: L("先小步探路", "Small Probe First"), pillCls: "pill-running" };
+    return { score: internalRank, tier: "defer", label: L("高风险暂缓", "High Risk · Defer"), pillCls: "pill-queued" };
+  }
+
+  function renderStepPlanGatesHtml(branch, nodeMap) {
+    const sp = (branch && branch.step_plan && typeof branch.step_plan === "object") ? branch.step_plan : {};
+    const anchorRaw = String(sp.rollback_anchor || "").trim();
+    const anchorToken = anchorRaw.split(/[\s/(（·]+/)[0];
+    const anchorNode = anchorToken && nodeMap.has(anchorToken) ? nodeMap.get(anchorToken) : null;
+    const anchorHtml = anchorRaw
+      ? (anchorNode
+        ? `<button type="button" class="parent-link-chip" data-open-node="${esc(anchorNode.id)}" style="margin-top:2px;">⚓ ${esc(anchorRaw)}</button>`
+        : `<div class="step-gate-v">${esc(anchorRaw)}</div>`)
+      : `<div class="step-gate-v is-missing">${L("待补录", "TBD")}</div>`;
+
+    const gateCell = (k, val) => `
+      <div class="step-gate-box">
+        <span class="step-gate-k">${k}</span>
+        ${val ? `<div class="step-gate-v">${esc(val)}</div>` : `<div class="step-gate-v is-missing">${L("待补录", "TBD")}</div>`}
+      </div>`;
+
+    return `
+      <div class="step-gates-4">
+        ${gateCell(L("① 预热探针", "① Warmup Probe"), sp.warmup_probe)}
+        ${gateCell(L("② 全量步长", "② Full Step"), sp.full_step)}
+        ${gateCell(L("③ 止损红线", "③ Stop-Loss Gate"), sp.stop_loss_gate)}
+        <div class="step-gate-box">
+          <span class="step-gate-k">${L("④ 回滚锚点", "④ Rollback Anchor")}</span>
+          ${anchorHtml}
+        </div>
+      </div>`;
+  }
+
+  /* ② Momentum Chain (Auto parent -> child trajectory) */
+  function computeMomentumChain(branchId) {
+    const bMap = getBranchMap();
+    const chain = [];
+    const seen = new Set();
+    let cur = bMap.get(branchId);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      chain.unshift(cur);
+      cur = cur.parent_id ? bMap.get(cur.parent_id) : null;
+    }
+    const negSet = new Set();
+    for (const bel of getBeliefs()) {
+      if (bel.status === "refuted" || bel.status === "weakened") {
+        (bel.branch_ids || []).forEach((bid) => negSet.add(bid));
+      }
+    }
+    let posCnt = 0;
+    let negCnt = 0;
+    const hops = chain.map((b) => {
+      const st = normBranchStatus(b.status);
+      let dir = "neutral";
+      if (st === "failed" || st === "abandoned" || negSet.has(b.id)) { dir = "neg"; negCnt += 1; }
+      else if (st === "completed") { dir = "pos"; posCnt += 1; }
+      return { id: b.id, title: b.title || b.id, status: st, dir };
+    });
+    let label = L("◎ 初始探索段", "◎ Initial Exploration");
+    let tone = "pill-muted";
+    if (hops.length >= 2) {
+      if (posCnt >= 2 && negCnt === 0) { label = L("↗ 持续正向加速", "↗ Positive Momentum"); tone = "pill-done"; }
+      else if (negCnt >= 2 && posCnt === 0) { label = L("━ 停滞归零警戒", "━ Diminishing / Stalled"); tone = "pill-failed"; }
+      else if (posCnt >= 1 && negCnt >= 1) { label = L("⇄ 震荡变轨", "⇄ Oscillating Pivot"); tone = "pill-queued"; }
+    }
+    return { hops, label, tone };
+  }
+
+  /* ② Nesterov Pre-Flight Trap Matching (Strict 3-Tier Priority: Explicit -> Lineage -> Guarded Lexical <=2) */
+  function computeNesterovPreflight(branch) {
+    if (!branch) return [];
+    const bMap = getBranchMap();
+    const nodeMap = getNodeMap();
+    const beliefs = getBeliefs();
+    const graveNodes = getNodes().filter(isGraveNode);
+    const negBeliefs = beliefs.filter((bel) => bel.status === "refuted" || bel.status === "weakened");
+
+    const pf = (branch.preflight && typeof branch.preflight === "object") ? branch.preflight : {};
+    const checked = new Set(Array.isArray(pf.checked_traps) ? pf.checked_traps.map(String) : []);
+    const explicitWarns = Array.isArray(pf.warnings) ? pf.warnings.filter((w) => w && typeof w === "object") : [];
+
+    const items = [];
+    const seenRefs = new Set();
+
+    // Priority 1: Explicit branch.preflight.warnings
+    for (const w of explicitWarns) {
+      const refId = String(w.ref_id || "");
+      if (refId) seenRefs.add(refId);
+      items.push({
+        branch_id: branch.id,
+        branch_title: branch.title || branch.id,
+        ref_id: refId,
+        ref_kind: w.ref_kind || "belief",
+        severity: w.severity || "warn",
+        source: "explicit",
+        note: String(w.note || ""),
+      });
+    }
+
+    // Priority 2: Lineage hits (self + ancestors)
+    const ancIds = [];
+    let cur = branch;
+    const guard = new Set();
+    while (cur && !guard.has(cur.id)) {
+      guard.add(cur.id);
+      ancIds.push(cur.id);
+      cur = cur.parent_id ? bMap.get(cur.parent_id) : null;
+    }
+    const ancSet = new Set(ancIds);
+    for (const bel of negBeliefs) {
+      if (!bel.id || seenRefs.has(bel.id) || checked.has(bel.id)) continue;
+      if ((bel.branch_ids || []).some((bid) => ancSet.has(bid))) {
+        seenRefs.add(bel.id);
+        items.push({
+          branch_id: branch.id,
+          branch_title: branch.title || branch.id,
+          ref_id: bel.id,
+          ref_kind: "belief",
+          severity: bel.status === "refuted" ? "blocker" : "warn",
+          source: "lineage",
+          note: String(bel.claim || "").slice(0, 140),
+        });
+      }
+    }
+    for (const abid of ancIds) {
+      const ab = bMap.get(abid);
+      if (!ab) continue;
+      for (const nid of (ab.node_ids || [])) {
+        const nd = nodeMap.get(nid);
+        if (nd && isGraveNode(nd) && !seenRefs.has(nid) && !checked.has(nid)) {
+          seenRefs.add(nid);
+          items.push({
+            branch_id: branch.id,
+            branch_title: branch.title || branch.id,
+            ref_id: nid,
+            ref_kind: "graveyard",
+            severity: "warn",
+            source: "lineage",
+            note: String(nd.graveyard_reason || plainName(nd)).slice(0, 140),
+          });
+        }
+      }
+    }
+
+    // Priority 3: Lexical overlap fallback ONLY when branch has NO explicit preflight warnings (cap <= 2)
+    if (explicitWarns.length === 0) {
+      const brToks = _extractDomainTokens(`${branch.title || ""} ${formatBranchRationale(branch)} ${formatBranchChanges(branch)} ${branch.decision_gate || ""}`);
+      let autoCnt = 0;
+      if (brToks.size >= 2) {
+        for (const gn of graveNodes) {
+          if (autoCnt >= 2) break;
+          if (!gn.id || seenRefs.has(gn.id) || checked.has(gn.id)) continue;
+          const ovt = (gn.old_vs_truth && typeof gn.old_vs_truth === "object") ? gn.old_vs_truth : {};
+          const gToks = _extractDomainTokens(`${plainName(gn)} ${gn.graveyard_reason || ""} ${ovt.truth || ""}`);
+          const shared = [...brToks].filter((t) => gToks.has(t));
+          if (shared.length >= 2) {
+            seenRefs.add(gn.id);
+            items.push({
+              branch_id: branch.id,
+              branch_title: branch.title || branch.id,
+              ref_id: gn.id,
+              ref_kind: "graveyard",
+              severity: "warn",
+              source: "auto_hint",
+              note: `${L("自动提示", "Auto hint")} (${shared.slice(0, 3).join(", ")})：${String(gn.graveyard_reason || plainName(gn)).slice(0, 105)}`,
+            });
+            autoCnt += 1;
+          }
+        }
+        for (const bel of negBeliefs) {
+          if (autoCnt >= 2) break;
+          if (!bel.id || seenRefs.has(bel.id) || checked.has(bel.id)) continue;
+          const bToks = _extractDomainTokens(`${bel.claim || ""} ${(bel.tags || []).join(" ")}`);
+          const shared = [...brToks].filter((t) => bToks.has(t));
+          if (shared.length >= 2) {
+            seenRefs.add(bel.id);
+            items.push({
+              branch_id: branch.id,
+              branch_title: branch.title || branch.id,
+              ref_id: bel.id,
+              ref_kind: "belief",
+              severity: "warn",
+              source: "auto_hint",
+              note: `${L("自动提示", "Auto hint")} (${shared.slice(0, 3).join(", ")})：${String(bel.claim || "").slice(0, 105)}`,
+            });
+            autoCnt += 1;
+          }
+        }
+      }
+    }
+    return items;
+  }
+
+  function computeAllPreflightWarnings() {
+    const out = [];
+    for (const b of getBranches()) {
+      const st = normBranchStatus(b.status);
+      if (st === "running" || st === "planned" || st === "paused") {
+        out.push(...computeNesterovPreflight(b));
+      }
+    }
+    const rank = { blocker: 0, warn: 1, info: 2 };
+    out.sort((a, b) => (rank[a.severity] ?? 2) - (rank[b.severity] ?? 2));
+    return out;
+  }
+
+  /* ③ AdamW Weight Decay Hygiene: Strictly 5 high-SNR smells clocked off state.updated_at */
+  function computeWeightDecayItems() {
+    const state = (ui.payload && ui.payload.state) || {};
+    const branches = getBranches();
+    const bMap = getBranchMap();
+    const nodes = getNodes();
+    const nodeMap = getNodeMap();
+    const beliefs = getBeliefs();
+    const sessions = getSessions();
+    const sessMap = getSessionMap();
+    const graveIds = new Set(nodes.filter(isGraveNode).map((n) => n.id));
+    const refTs = Date.parse(state.updated_at || "");
+    const pm = getMeta().primary_metric;
+    const compKey = pm.completed_key || "completed";
+
+    const items = [];
+
+    // 1. graveyard_leak
+    for (const bel of beliefs) {
+      const badSup = (bel.supporting_nodes || []).filter((nid) => graveIds.has(nid));
+      if (badSup.length && bel.status !== "refuted" && bel.status !== "superseded") {
+        items.push({
+          kind: "graveyard_leak",
+          severity: "blocker",
+          target_kind: "belief",
+          target_id: bel.id,
+          branch_id: (bel.branch_ids || [])[0] || null,
+          title: L(`信念 ${bel.id} 引用了墓地节点 ${badSup.join(", ")}`, `Belief ${bel.id} cites graveyard node ${badSup.join(", ")}`),
+          action: L("降级为 weakened/refuted 或移除无效支持节点", "Downgrade belief or drop invalidated node"),
+        });
+      }
+    }
+    for (const br of branches) {
+      const st = normBranchStatus(br.status);
+      if (st !== "running" && st !== "planned" && st !== "paused") continue;
+      const bad = (br.node_ids || []).filter((nid) => graveIds.has(nid));
+      if (bad.length) {
+        items.push({
+          kind: "graveyard_leak",
+          severity: "info",
+          target_kind: "branch",
+          target_id: br.id,
+          branch_id: br.id,
+          title: L(`分支「${br.title}」仍关联已作废节点 ${bad.join(", ")}`, `Branch "${br.title}" still links graveyard ${bad.join(", ")}`),
+          action: L("确认仅作反面对照，否则从活跃列表移出", "Verify counter-example role or unlink"),
+        });
+      }
+    }
+
+    // 2. belief_drift
+    for (const bel of beliefs) {
+      const sup = bel.supporting_nodes || [];
+      const con = bel.contradicting_nodes || [];
+      if (con.length && !sup.length && (bel.status === "supported" || bel.status === "hypothesis" || bel.status === "weakened")) {
+        items.push({
+          kind: "belief_drift",
+          severity: "warn",
+          target_kind: "belief",
+          target_id: bel.id,
+          branch_id: (bel.branch_ids || [])[0] || null,
+          title: L(`信念 ${bel.id} 仅存反证 (${con.join(", ")}) 却仍停在 ${bel.status}`, `Belief ${bel.id} has only contradicting evidence (${con.join(", ")})`),
+          action: L("衰减状态为 refuted 或补充正例证据", "Decay to refuted or add supporting evidence"),
+        });
+      }
+      const unrunSup = sup.filter((nid) => {
+        const nd = nodeMap.get(nid);
+        if (!nd) return false;
+        const comp = nd.metrics && nd.metrics[compKey];
+        return nd.status === "planned" || ((nd.status === "paused" || nd.status === "queued") && (!isNum(comp) || comp <= 0));
+      });
+      if (unrunSup.length) {
+        items.push({
+          kind: "belief_drift",
+          severity: "warn",
+          target_kind: "belief",
+          target_id: bel.id,
+          branch_id: (bel.branch_ids || [])[0] || null,
+          title: L(`信念 ${bel.id} 将未运行节点 ${unrunSup.join(", ")} 当作实证支持`, `Belief ${bel.id} cites unrun node ${unrunSup.join(", ")} as proof`),
+          action: L("移出 supporting_nodes，改标为静态审计依据", "Remove unrun node from supporting_nodes"),
+        });
+      }
+    }
+
+    // 3. zombie_branch (strictly skip hygiene_status === "parked_intentional")
+    for (const br of branches) {
+      const st = normBranchStatus(br.status);
+      if (st !== "paused" && st !== "planned") continue;
+      if (br.hygiene_status === "parked_intentional") continue;
+      const parent = br.parent_id ? bMap.get(br.parent_id) : null;
+      if (!parent || normBranchStatus(parent.status) !== "completed") continue;
+      const anyProg = (br.node_ids || []).some((nid) => {
+        const nd = nodeMap.get(nid);
+        if (!nd) return false;
+        const comp = nd.metrics && nd.metrics[compKey];
+        return nd.status === "completed" || nd.status === "done" || nd.status === "running" || (isNum(comp) && comp > 0);
+      });
+      if (!anyProg && (br.priority === "low" || br.priority === "normal")) {
+        items.push({
+          kind: "zombie_branch",
+          severity: "warn",
+          target_kind: "branch",
+          target_id: br.id,
+          branch_id: br.id,
+          title: L(`滞留分支「${br.title}」(${st}, 0 进展)，父分支已完成`, `Stalled branch "${br.title}" (${st}, 0 progress) after completed parent`),
+          action: L("启动验证、归档关闭，或标为「有意暂缓」", "Start, archive, or mark parked_intentional"),
+        });
+      }
+    }
+
+    // 4. stale_node_label
+    for (const nd of nodes) {
+      if (isGraveNode(nd)) continue;
+      const st = String(nd.status || "");
+      const comp = nd.metrics && nd.metrics[compKey];
+      const isZeroIdle = (st === "planned" || st === "paused") && (!isNum(comp) || comp <= 0);
+      const isTerminal = st === "completed" || st === "done" || st === "stopped";
+      const conf = String(nd.confidence || "");
+      const clbl = String(nd.confidence_label || "");
+      if ((isTerminal || isZeroIdle) && (conf === "live" || /实时|运行中|刚纳管/.test(clbl))) {
+        items.push({
+          kind: "stale_node_label",
+          severity: "warn",
+          target_kind: "node",
+          target_id: nd.id,
+          title: L(`节点 ${nd.id} (${st}) 仍挂过期标记 ${conf || "-"} / ${clbl || "-"}`, `Node ${nd.id} (${st}) still has stale live label`),
+          action: L("修正为 verified/planned 并清理陈旧文案", "Update confidence & clear stale live wording"),
+        });
+      }
+    }
+
+    // 5. stale_session (clocked off state.updated_at for offline snapshot parity)
+    for (const br of branches) {
+      if (!br.owner_session_id) continue;
+      const sess = sessMap.get(br.owner_session_id);
+      if (sess && (sess.status === "handed_off" || sess.status === "closed")) {
+        items.push({
+          kind: "stale_session",
+          severity: "warn",
+          target_kind: "branch",
+          target_id: br.id,
+          branch_id: br.id,
+          title: L(`分支「${br.title}」仍归属已结束会话 ${br.owner_session_id} (${sess.status})`, `Branch "${br.title}" still owned by ${sess.status} session ${br.owner_session_id}`),
+          action: L("清空或交接给当前活跃会话", "Clear or hand off owner_session_id"),
+        });
+      }
+    }
+    if (!Number.isNaN(refTs)) {
+      for (const s of sessions) {
+        if (s.status !== "active") continue;
+        const hbTs = Date.parse(s.last_heartbeat_at || s.claimed_at || "");
+        if (!Number.isNaN(hbTs) && isNum(s.ttl_sec) && (refTs - hbTs) / 1000 > s.ttl_sec) {
+          items.push({
+            kind: "stale_session",
+            severity: "warn",
+            target_kind: "session",
+            target_id: s.session_id,
+            title: L(`会话 ${s.session_id} 心跳已超期`, `Session ${s.session_id} heartbeat expired`),
+            action: L("在会话面板续约或释放", "Renew or release session"),
+          });
+        }
+      }
+    }
+
+    const rank = { blocker: 0, warn: 1, info: 2 };
+    items.sort((a, b) => (rank[a.severity] ?? 2) - (rank[b.severity] ?? 2));
+    return items;
+  }
+
+  function renderTreeDiagPanel(muon, preflightAll, decayAll, nodeMap) {
+    if (!ui.diagOpen) return "";
+    const branches = getBranches();
+    const tabDefs = [
+      { key: "axes",     label: L("🧭 正交维度", "🧭 Orthogonal Axes"), cnt: `${muon.covered}/${muon.totalAxes}` },
+      { key: "step",     label: L("📊 成本收益与止损", "📊 Step Plan & Gates"), cnt: branches.filter((b) => { const s = normBranchStatus(b.status); return s === "running" || s === "planned" || Boolean(b.step_plan); }).length },
+      { key: "momentum", label: L("🔭 动量与避坑", "🔭 Momentum & Traps"), cnt: preflightAll.length },
+      { key: "decay",    label: L("🧹 衰减清理", "🧹 Weight Decay"), cnt: decayAll.length },
+    ];
+
+    let bodyHtml = "";
+    if (ui.diagTab === "axes") {
+      if (!muon.hasAxes) {
+        bodyHtml = `<div class="diag-insight-line">${L("当前项目尚未给分支标注探索维度 (axes)。点击任意分支「编辑」即可 1 键打标，自动检测过密共线与正交空白。", "No branches tagged with exploration axes yet. Edit any branch to tag axes and detect collinearity.")}</div>`;
+      } else {
+        const colNames = muon.collinear.map((a) => L(a.label, a.en)).join(" / ");
+        const blkNames = muon.blank.map((a) => L(a.label, a.en)).join(" / ");
+        const insight = [
+          colNames ? L(`🔴 过密共线：${colNames}（同轴多支边际递减或占比 ≥40%）`, `🔴 Collinear: ${colNames}`) : L("✓ 暂无过密共线轴", "✓ No collinear cluster"),
+          blkNames ? L(`🔵 正交空白：${blkNames}`, `🔵 Unexplored: ${blkNames}`) : L("✓ 全部维度已有实测覆盖", "✓ All axes covered"),
+        ].join(" · ");
+        const stBadge = {
+          collinear:    { zh: "🔴 过密共线", en: "🔴 Collinear", cls: "pill-failed" },
+          breakthrough: { zh: "🟢 已突破",   en: "🟢 Breakthrough", cls: "pill-done" },
+          blank:        { zh: "🔵 正交空白", en: "🔵 Blank", cls: "pill-planned" },
+          balanced:     { zh: "⚪ 均衡推进", en: "⚪ Balanced", cls: "pill-muted" },
+        };
+        bodyHtml = `
+          <div class="diag-insight-line">${esc(insight)} <span style="color:var(--text-3);">· ${L("点击任意轴卡直接筛选下方分支树", "Click any axis card to filter the branch tree")}</span></div>
+          <div class="axis-grid">
+            ${muon.axes.map((ax) => {
+              const sb = stBadge[ax.status] || stBadge.balanced;
+              const isAct = ui.axisFilter === ax.id;
+              return `
+                <button type="button" class="axis-card st-${esc(ax.status)} ${isAct ? "is-active" : ""}" data-axis-filter="${esc(ax.id)}" title="${esc(ax.desc || "")}">
+                  <div class="axis-card-top">
+                    <span class="axis-card-name">${esc(L(ax.label, ax.en))}</span>
+                    <span class="pill ${sb.cls}">${L(sb.zh, sb.en)}</span>
+                  </div>
+                  <div class="axis-card-meta mono">
+                    <span>${ax.total} ${L("支", "br")} · ${ax.completed}${L("完", "d")}/${ax.running}${L("跑", "r")}/${ax.planned}${L("待", "p")}</span>
+                    <span>${Math.round(ax.share * 100)}%</span>
+                  </div>
+                  <div class="axis-dots">
+                    ${ax.dots.length ? ax.dots.map((c) => `<span class="axis-dot" style="background:${c};"></span>`).join("") : `<span style="font-size:10px;color:var(--text-3);">${L("尚未实测", "Untested")}</span>`}
+                  </div>
+                </button>`;
+            }).join("")}
+          </div>`;
+      }
+    } else if (ui.diagTab === "step") {
+      const cands = branches
+        .filter((b) => {
+          const st = normBranchStatus(b.status);
+          return st === "running" || st === "planned" || Boolean(b.step_plan);
+        })
+        .map((b) => ({ b, v: computeStepPlanVerdict(b) }))
+        .sort((a, b) => (b.v.score - a.v.score) || (a.b.priority === "P0" ? -1 : 1));
+      if (!cands.length) {
+        bodyHtml = `<div class="diag-insight-line">${L("暂无进行中或待启动的候选分支。", "No active or planned candidate branches.")}</div>`;
+      } else {
+        bodyHtml = `
+          <div class="diag-insight-line">${L("按预期收益 / 成本 / 风险分档排序（拒绝伪精确小数，直接展示真实收益预期、成本与 4 段式止损回滚门控；缺项标「待补录」）。", "Candidates grouped by qualitative gain/cost/risk tier with 4-stage warmup → full step → stop-loss → rollback gates.")}</div>
+          <div class="step-list">
+            ${cands.map(({ b, v }) => {
+              const sp = (b.step_plan && typeof b.step_plan === "object") ? b.step_plan : {};
+              const riskMap = { low: L("低风险", "Low Risk"), medium: L("中风险", "Med Risk"), high: L("高风险", "High Risk") };
+              const riskCls = sp.risk_level === "high" ? "pill-failed" : (sp.risk_level === "medium" ? "pill-queued" : "pill-muted");
+              return `
+                <div class="step-card">
+                  <div class="step-card-head">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span class="pill ${v.pillCls}">${esc(v.label)}</span>
+                      <span class="pill ${(BRANCH_STATUS_META[normBranchStatus(b.status)] || BRANCH_STATUS_META.planned).pill}">${branchStatusLabel(normBranchStatus(b.status))}</span>
+                      <span class="step-card-title" data-inspect-branch="${esc(b.id)}">${esc(b.title)}</span>
+                    </div>
+                    ${sp.risk_level ? `<span class="pill ${riskCls}">${esc(riskMap[sp.risk_level] || sp.risk_level)}</span>` : ""}
+                  </div>
+                  <div class="step-meta-row">
+                    <span>🎯 <b>${L("预期收益：", "Gain: ")}</b>${esc(sp.expected_gain || L("待补录", "TBD"))}</span>
+                    <span>·</span>
+                    <span>💰 <b>${L("预估成本：", "Cost: ")}</b>${esc(sp.cost_estimate || L("待补录", "TBD"))}</span>
+                  </div>
+                  ${renderStepPlanGatesHtml(b, nodeMap)}
+                </div>`;
+            }).join("")}
+          </div>`;
+      }
+    } else if (ui.diagTab === "momentum") {
+      const focusBranches = branches.filter((b) => {
+        const st = normBranchStatus(b.status);
+        return st === "running" || st === "planned" || b.priority === "P0";
+      }).slice(0, 8);
+      const momHtml = focusBranches.map((b) => {
+        const mom = computeMomentumChain(b.id);
+        return `
+          <div class="mom-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+              <span style="font-size:12px;font-weight:650;color:var(--text-strong);cursor:pointer;" data-inspect-branch="${esc(b.id)}">${esc(b.title)}</span>
+              <span class="pill ${mom.tone}">${esc(mom.label)}</span>
+            </div>
+            <div class="mom-trail">
+              ${mom.hops.map((h, idx) => `${idx > 0 ? "<span>→</span>" : ""}<button type="button" class="mom-hop" data-inspect-branch="${esc(h.id)}">${esc(h.title.length > 20 ? `${h.title.slice(0, 19)}…` : h.title)}</button>`).join("")}
+            </div>
+          </div>`;
+      }).join("");
+      const trapsHtml = preflightAll.length ? `
+        <div class="trap-list">
+          ${preflightAll.slice(0, 10).map((w) => {
+            const sevCls = w.severity === "blocker" ? "pill-failed" : (w.severity === "warn" ? "pill-queued" : "pill-muted");
+            const srcLbl = w.source === "explicit" ? L("登记避坑", "Pre-Flight") : (w.source === "lineage" ? L("血缘避坑", "Lineage") : L("自动提示", "Auto Hint"));
+            const jumpAttr = (w.ref_kind === "graveyard" || w.ref_kind === "node") && nodeMap.has(w.ref_id)
+              ? `data-open-node="${esc(w.ref_id)}"`
+              : `data-inspect-branch="${esc(w.branch_id)}"`;
+            return `
+              <div class="trap-row sev-${esc(w.severity)}">
+                <div class="trap-main">
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <span class="pill ${sevCls}">${w.severity === "blocker" ? L("阻断红线", "Blocker") : L("前瞻预警", "Caution")}</span>
+                    <span class="pill pill-muted">${srcLbl}</span>
+                    <span style="font-weight:600;color:var(--text-strong);">${esc(w.branch_title)}</span>
+                    ${w.ref_id ? `<span class="code-tag">${esc(w.ref_id)}</span>` : ""}
+                  </div>
+                  <div class="trap-note">${esc(w.note)}</div>
+                </div>
+                <button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("定位 →", "Inspect →")}</button>
+              </div>`;
+          }).join("")}
+        </div>` : `<div class="diag-insight-line">✓ ${L("当前进行中与待启动分支暂无未处理的前瞻避坑预警。", "No open pre-flight trap warnings.")}</div>`;
+      bodyHtml = `
+        <div class="diag-insight-line">${L("动量脉络追踪父→子连续增益/变轨方向；前瞻避坑在开跑前拦截历史墓地陷阱与已证伪信念。", "Momentum tracks parent→child trajectory; Pre-Flight flags known graveyard traps & refuted beliefs before spending compute.")}</div>
+        ${momHtml ? `<div class="mom-grid">${momHtml}</div>` : ""}
+        ${trapsHtml}`;
+    } else if (ui.diagTab === "decay") {
+      if (!decayAll.length) {
+        bodyHtml = `<div class="diag-insight-line" style="color:var(--pill-done-text);border-color:var(--emerald-border);background:var(--emerald-bg);">✓ ${L("权重衰减体检通过：0 墓地污染、0 信念漂移、0 僵尸滞留、0 过期标签、0 死会话归属。", "Weight Decay hygiene clean: 0 graveyard leaks, 0 belief drift, 0 zombies, 0 stale labels, 0 stale sessions.")}</div>`;
+      } else {
+        const shown = ui.decayShowAll ? decayAll : decayAll.slice(0, 6);
+        const kindLbl = {
+          graveyard_leak:   L("墓地泄漏", "Graveyard Leak"),
+          belief_drift:     L("信念漂移", "Belief Drift"),
+          zombie_branch:    L("僵尸滞留", "Zombie Branch"),
+          stale_node_label: L("过期标签", "Stale Label"),
+          stale_session:    L("死会话归属", "Stale Session"),
+        };
+        bodyHtml = `
+          <div class="diag-insight-line">${L(`共检出 ${decayAll.length} 条高信噪比坏味（严格限定 5 类 · 离线零误报），点击右侧只读定位核查。`, `${decayAll.length} high-SNR hygiene item(s) detected across 5 decay checks.`)}</div>
+          <div class="decay-list">
+            ${shown.map((d) => {
+              const sevCls = d.severity === "blocker" ? "pill-failed" : (d.severity === "warn" ? "pill-queued" : "pill-muted");
+              let jumpAttr = "";
+              if (d.target_kind === "node" && nodeMap.has(d.target_id)) jumpAttr = `data-open-node="${esc(d.target_id)}"`;
+              else if (d.branch_id) jumpAttr = `data-inspect-branch="${esc(d.branch_id)}"`;
+              else if (d.target_kind === "session") jumpAttr = `data-open-sessions="1"`;
+              return `
+                <div class="decay-row sev-${esc(d.severity)}">
+                  <div class="decay-main">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span class="pill ${sevCls}">${esc(kindLbl[d.kind] || d.kind)}</span>
+                      <span style="font-weight:600;color:var(--text-strong);">${esc(d.title)}</span>
+                    </div>
+                    <div class="decay-act">💡 ${esc(d.action)}</div>
+                  </div>
+                  ${jumpAttr ? `<button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("查看 →", "Open →")}</button>` : ""}
+                </div>`;
+            }).join("")}
+          </div>
+          ${decayAll.length > 6 ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-decay-more" style="align-self:flex-start;">${ui.decayShowAll ? L("▴ 仅看前 6 条", "▴ Show Top 6") : L(`▾ 展开其余 ${decayAll.length - 6} 条`, `▾ Show ${decayAll.length - 6} more`)}</button>` : ""}`;
+      }
+    }
+
+    return `
+      <div class="panel diag-panel" id="tree-diag-panel">
+        <div class="diag-head">
+          <div class="diag-tabs" role="tablist">
+            ${tabDefs.map((t) => `
+              <button type="button" class="diag-tab ${ui.diagTab === t.key ? "active" : ""}" data-diag-tab="${t.key}">
+                <span>${t.label}</span>
+                <span class="tab-count mono">${esc(t.cnt)}</span>
+              </button>`).join("")}
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-close-diag" title="${L("收起探索诊断面板 (d)", "Collapse diagnostics (d)")}">▴ ${L("收起", "Hide")}</button>
+        </div>
+        <div class="diag-body">${bodyHtml}</div>
+      </div>`;
+  }
+
   /* ---------- TAB 1: 实验分支树 ---------- */
   function branchMatchesFilter(b, filterKey) {
     const st = normBranchStatus(b.status);
@@ -1484,19 +2255,25 @@
     } else if (kind === "timeline") {
       const steps = Array.isArray(diag.steps) ? diag.steps : [];
       if (!steps.length) return "";
-      H = 148;
-      const padX = 32;
+      const edgePad = 92;
       const lineY = 66;
-      const span = W - padX * 2;
-      const stepW = span / Math.max(1, steps.length - 1);
+      const span = W - edgePad * 2;
+      const stepRoom = steps.length > 1 ? (span / (steps.length - 1)) - 12 : span;
+      const computed = steps.map((st, i) => {
+        const cx = steps.length === 1 ? W / 2 : (edgePad + (span * i) / (steps.length - 1));
+        const edgeRoom = Math.min(cx, W - cx) * 2 - 16;
+        const maxSubChars = Math.max(9, Math.floor(Math.min(edgeRoom, stepRoom) / 10.8));
+        const subLines = _svgWrapLines(st.sub || "", maxSubChars);
+        return { st, cx, subLines };
+      });
+      const maxLines = Math.max(1, ...computed.map((c) => c.subLines.length));
+      H = 148 + Math.max(0, maxLines - 2) * 14;
       const trackHtml = steps.length > 1
-        ? `<line x1="${padX + 46}" y1="${lineY}" x2="${W - padX - 46}" y2="${lineY}" stroke="var(--border-strong)" stroke-width="2.5" stroke-dasharray="4 3" />`
+        ? `<line x1="${edgePad}" y1="${lineY}" x2="${W - edgePad}" y2="${lineY}" stroke="var(--border-strong)" stroke-width="2.5" stroke-dasharray="4 3" />`
         : "";
-      const nodesHtml = steps.map((st, i) => {
-        const cx = steps.length === 1 ? W / 2 : (padX + 46 + ((span - 92) * i) / (steps.length - 1));
+      const nodesHtml = computed.map(({ st, cx, subLines }, i) => {
         const tc = _ovToneColors(st.tone || "sky");
         const r = st.active ? 16 : 13.5;
-        const subLines = _svgWrapLines(st.sub || "", Math.max(11, Math.floor((stepW - 14) / 10.6)));
         return `
           <g>
             ${st.metric ? `
@@ -1726,7 +2503,40 @@
         </div>
       </details>` : "";
 
-    const hasFolds = Boolean(foldedSectionsHtml || datasetHtml || handoffHtml || glossaryPreviewHtml);
+    const muonOv = computeMuonCoverage();
+    const pfOv = computeAllPreflightWarnings();
+    const decayOv = computeWeightDecayItems();
+    const colOvTxt = muonOv.collinear.length ? muonOv.collinear.map((a) => L(a.label, a.en)).join(" / ") : L("无过密共线", "None");
+    const blkOvTxt = muonOv.blank.length ? muonOv.blank.slice(0, 3).map((a) => L(a.label, a.en)).join(" / ") : L("已覆盖", "Covered");
+    const optPulseFoldHtml = `
+      <details class="ov-fold" id="ov-optimizer-fold" ${foldOpenAttr}>
+        <summary class="ov-fold-sum">
+          <div class="ov-fold-title-wrap">
+            <span class="ov-fold-title">🧭 ${L("探索效率与风控脉冲（正交维度 / 避坑 / 衰减清理）", "Exploration & Risk Pulse (Axes / Traps / Hygiene)")}</span>
+            <span class="ov-fold-sub mono">${L(`正交覆盖 ${muonOv.covered}/${muonOv.totalAxes} · 避坑预警 ${pfOv.length} · 衰减待清 ${decayOv.length}`, `Axes ${muonOv.covered}/${muonOv.totalAxes} · Traps ${pfOv.length} · Decay ${decayOv.length}`)}</span>
+          </div>
+          <span class="ov-fold-chev mono">${L("点击展开", "Toggle")} ▾</span>
+        </summary>
+        <div class="ov-fold-body">
+          <div class="ov-pulse-grid">
+            <div class="ov-pulse-tile">
+              <span class="ov-pulse-k">🧭 ${L("正交探索覆盖", "Orthogonal Coverage")}</span>
+              <span class="ov-pulse-v mono">${muonOv.covered}/${muonOv.totalAxes} ${L("维已实测", "axes tested")}</span>
+              <span class="ov-pulse-sub">${L("过密：", "Collinear: ")}${esc(colOvTxt)} · ${L("空白：", "Blank: ")}${esc(blkOvTxt)}</span>
+            </div>
+            <div class="ov-pulse-tile">
+              <span class="ov-pulse-k">🔭 ${L("前瞻避坑与衰减清理", "Pre-Flight & Hygiene")}</span>
+              <span class="ov-pulse-v mono">${pfOv.length} ${L("条避坑", "traps")} · ${decayOv.length} ${L("条待清", "decay")}</span>
+              <span class="ov-pulse-sub">${decayOv.length ? esc(decayOv[0].title) : L("看板数据健康，无高危腐坏项", "Board hygiene is clean")}</span>
+            </div>
+          </div>
+          <div style="display:flex;justify-content:flex-end;">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-ov-open-diag">🧭 ${L("前往分支树打开完整探索诊断面板 →", "Open Full Diagnostics in Branch Tree →")}</button>
+          </div>
+        </div>
+      </details>`;
+
+    const hasFolds = Boolean(foldedSectionsHtml || datasetHtml || handoffHtml || glossaryPreviewHtml || optPulseFoldHtml);
     const foldBarHtml = hasFolds ? `
       <div class="ov-fold-bar">
         <span>📑 ${L("深度技术明细默认折叠以保持首屏清爽 · 悬停任意带蓝色虚线的术语即可查看白话释义", "Deep technical details are collapsed by default · Hover dotted terms anywhere for instant definitions")}</span>
@@ -1735,7 +2545,7 @@
         </button>
       </div>` : "";
 
-    container.innerHTML = `<div class="ov-wrap">${heroHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}</div>`;
+    container.innerHTML = `<div class="ov-wrap">${heroHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}${optPulseFoldHtml}</div>`;
 
     container.querySelectorAll("[data-ov-jump]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.ovJump));
@@ -1766,6 +2576,13 @@
     if (ovGlossAll) ovGlossAll.addEventListener("click", () => openGlossaryModal(true));
     const ovBrief = $("btn-ov-brief");
     if (ovBrief) ovBrief.addEventListener("click", () => openBriefModal(true));
+    const ovOpenDiag = $("btn-ov-open-diag");
+    if (ovOpenDiag) {
+      ovOpenDiag.addEventListener("click", () => {
+        ui.diagOpen = true;
+        switchTab("tree");
+      });
+    }
 
     annotateGlossaryTerms(container);
   }
@@ -1783,6 +2600,35 @@
     const hints = getLedgerHints();
     const anyCmpTables = branches.some((b) => b && b.comparison_table && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0);
     const density = getEffectiveDensity();
+
+    // Optimizer diagnostics (Muon axes, Nesterov pre-flight, AdamW weight decay)
+    const muon = computeMuonCoverage();
+    const preflightAll = computeAllPreflightWarnings();
+    const decayAll = computeWeightDecayItems();
+    const branchAlertMap = new Map();
+    for (const w of preflightAll) {
+      if (!w.branch_id) continue;
+      const cur = branchAlertMap.get(w.branch_id);
+      if (!cur || (cur.severity !== "blocker" && w.severity === "blocker")) {
+        branchAlertMap.set(w.branch_id, {
+          severity: w.severity || "warn",
+          title: w.note || "",
+          label: w.severity === "blocker" ? L("⚠️ 避坑", "⚠️ Trap") : L("⚠️ 预警", "⚠️ Caution"),
+        });
+      }
+    }
+    for (const d of decayAll) {
+      if (!d.branch_id) continue;
+      const cur = branchAlertMap.get(d.branch_id);
+      if (!cur || (cur.severity !== "blocker" && d.severity === "blocker")) {
+        branchAlertMap.set(d.branch_id, {
+          severity: d.severity || "warn",
+          title: d.title || "",
+          label: L("🧹 待清理", "🧹 Decay"),
+        });
+      }
+    }
+    const diagAlertCnt = preflightAll.length + decayAll.length;
 
     const heroQuestion = ns.p0_question || story.hero_question || meta.title || "实验分支总览";
     const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? story.hero_question : "");
@@ -1827,6 +2673,7 @@
               <span class="cnt mono">${f.cnt}</span>
             </button>
           `).join("")}
+          ${ui.axisFilter ? `<button type="button" class="axis-active-pill" id="btn-clear-axis-filter" title="${L("点击清除探索维度筛选", "Clear exploration axis filter")}">🧭 ${esc(axisLabelById(ui.axisFilter))} ×</button>` : ""}
         </div>
         <div class="toolbar-right-controls">
           ${branches.length >= 2 ? `
@@ -1835,6 +2682,9 @@
               <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
               <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
             </div>` : ""}
+          <button type="button" class="btn btn-sm diag-toggle-btn ${ui.diagOpen ? "active" : ""}" id="btn-toggle-diag" title="${L("展开/收起探索诊断面板：正交维度 / 成本收益与止损 / 动量避坑 / 衰减清理 (d)", "Toggle Exploration Diagnostics panel (d)")}">
+            🧭 ${L("探索诊断", "Diagnostics")}${diagAlertCnt > 0 ? `<span class="diag-badge mono">${diagAlertCnt}</span>` : ""}
+          </button>
           ${hintsPillInToolbar}
           <div class="search-box">
             <span style="font-size:11.5px;color:var(--text-3);">🔍</span>
@@ -1891,15 +2741,19 @@
       `;
     }
 
-    // Divergent Recursive Branch Tree (Filter + Search + Subtree Collapse)
-    // Status filter retains causal ancestors (visually dimmed with explicit badge) so tree topology stays clear;
+    const diagPanelHtml = renderTreeDiagPanel(muon, preflightAll, decayAll, nodeMap);
+
+    // Divergent Recursive Branch Tree (Filter + Axis + Search + Subtree Collapse)
+    // Status/Axis filter retains causal ancestors (visually dimmed with explicit badge) so tree topology stays clear;
     // Search keeps strict direct matches so instant lookup stays razor-sharp.
     const directMatched = branches.filter(
-      (b) => branchMatchesFilter(b, ui.branchFilter) && branchMatchesSearch(b, qTrim, nodeMap)
+      (b) => branchMatchesFilter(b, ui.branchFilter)
+        && (!ui.axisFilter || (Array.isArray(b.axes) && b.axes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter)))
+        && branchMatchesSearch(b, qTrim, nodeMap)
     );
     const directMatchedIds = new Set(directMatched.map((b) => b.id));
     const ancestorCtxIds = new Set();
-    if (ui.branchFilter !== "all" && !qTrim) {
+    if ((ui.branchFilter !== "all" || ui.axisFilter) && !qTrim) {
       for (const b of directMatched) {
         let curPid = b.parent_id;
         const guard = new Set();
@@ -1928,7 +2782,7 @@
     }
 
     const visitedInTree = new Set();
-    const isFiltered = ui.branchFilter !== "all" || Boolean(qTrim);
+    const isFiltered = ui.branchFilter !== "all" || Boolean(ui.axisFilter) || Boolean(qTrim);
 
     function renderTreeNode(branch, depth) {
       if (visitedInTree.has(branch.id)) return "";
@@ -1943,7 +2797,7 @@
       return `
         <div class="tree-node ${showKids ? "has-children" : ""}">
           <div class="branch-card-wrap">
-            ${renderBranchCard(branch, depth, nodeMap, sessionMap, missingParent, isFiltered, kids.length, isCollapsed, Boolean(qTrim), density, isAncestorCtx)}
+            ${renderBranchCard(branch, depth, nodeMap, sessionMap, missingParent, isFiltered, kids.length, isCollapsed, Boolean(qTrim), density, isAncestorCtx, branchAlertMap)}
           </div>
           ${showKids ? `
             <div class="tree-children">
@@ -1977,7 +2831,7 @@
         </div>`;
     }
 
-    const filterCountNote = (ui.branchFilter !== "all" && !qTrim && ancestorCtxIds.size > 0)
+    const filterCountNote = ((ui.branchFilter !== "all" || ui.axisFilter) && !qTrim && ancestorCtxIds.size > 0)
       ? `<span class="mono" style="color:var(--pill-run-text);">命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）</span>`
       : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与一手证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect tables & evidence") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & nodes inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`;
 
@@ -2006,11 +2860,55 @@
       </div>
     `;
 
-    container.innerHTML = `${heroHtml}${toolbarHtml}${syncBannerHtml}${treeBodyHtml}${legendStripHtml}${footHtml}`;
+    container.innerHTML = `${heroHtml}${toolbarHtml}${diagPanelHtml}${syncBannerHtml}${treeBodyHtml}${legendStripHtml}${footHtml}`;
     applyTreeZoom();
     wireTreeCanvasInteractions(container.querySelector(".tree-viewport"));
 
     // Wire events
+    const diagToggleBtn = $("btn-toggle-diag");
+    if (diagToggleBtn) {
+      diagToggleBtn.addEventListener("click", () => {
+        ui.diagOpen = !ui.diagOpen;
+        renderTreeTab();
+      });
+    }
+    const diagCloseBtn = $("btn-close-diag");
+    if (diagCloseBtn) {
+      diagCloseBtn.addEventListener("click", () => {
+        ui.diagOpen = false;
+        renderTreeTab();
+      });
+    }
+    const clearAxisBtn = $("btn-clear-axis-filter");
+    if (clearAxisBtn) {
+      clearAxisBtn.addEventListener("click", () => {
+        ui.axisFilter = null;
+        renderTreeTab();
+      });
+    }
+    container.querySelectorAll("[data-diag-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.diagTab = btn.dataset.diagTab;
+        renderTreeTab();
+      });
+    });
+    container.querySelectorAll("[data-axis-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const aid = btn.dataset.axisFilter;
+        ui.axisFilter = (ui.axisFilter === aid) ? null : aid;
+        renderTreeTab();
+      });
+    });
+    const decayMoreBtn = $("btn-decay-more");
+    if (decayMoreBtn) {
+      decayMoreBtn.addEventListener("click", () => {
+        ui.decayShowAll = !ui.decayShowAll;
+        renderTreeTab();
+      });
+    }
+    container.querySelectorAll("[data-open-sessions]").forEach((btn) => {
+      btn.addEventListener("click", () => openSessionsDrawer());
+    });
     container.querySelectorAll("[data-density]").forEach((btn) => {
       btn.addEventListener("click", () => {
         ui.cardDensity = btn.dataset.density;
@@ -2239,7 +3137,7 @@
       </div>`;
   }
 
-  function renderBranchCard(b, depth, nodeMap, sessionMap, missingParent, isFiltered, childCount = 0, isCollapsed = false, isSearchHit = false, density = "detailed", isAncestorCtx = false) {
+  function renderBranchCard(b, depth, nodeMap, sessionMap, missingParent, isFiltered, childCount = 0, isCollapsed = false, isSearchHit = false, density = "detailed", isAncestorCtx = false, branchAlertMap = null) {
     const st = normBranchStatus(b.status);
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
     const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
@@ -2319,6 +3217,15 @@
     if (branchBeliefs.length > 0) {
       const hasTension = branchBeliefs.some((bel) => bel.status === "weakened" || bel.status === "refuted");
       badges.push(`<span class="belief-pill-chip${hasTension ? " has-tension" : ""}" title="${L("关联研究信念（点击详情查看证据谱系）", "Linked research beliefs (click Details to inspect)")}">🧠 ${branchBeliefs.length} ${L("信念", branchBeliefs.length === 1 ? "belief" : "beliefs")}</span>`);
+    }
+    if (Array.isArray(b.axes) && b.axes.length > 0) {
+      const primaryAxis = b.axes[0];
+      const extraTip = b.axes.length > 1 ? ` (+${b.axes.slice(1).map(axisLabelById).join(", ")})` : "";
+      badges.push(`<span class="axis-mini-chip" title="${L("探索维度：", "Exploration axis: ")}${esc(axisLabelById(primaryAxis))}${esc(extraTip)}">🧭 ${esc(axisLabelById(primaryAxis))}</span>`);
+    }
+    const brAlert = branchAlertMap && branchAlertMap.get(b.id);
+    if (brAlert) {
+      badges.push(`<span class="warn-dot-chip ${brAlert.severity === "blocker" ? "is-blocker" : ""}" title="${esc(brAlert.title)}">${esc(brAlert.label)}</span>`);
     }
 
     const actionsHtml = `
@@ -3406,7 +4313,7 @@
         if (!n) return;
         const secLines = secs.map((s) => `${s.label}: ${fmtSecondaryVal(n, s)}`).join(" · ");
         tip.innerHTML = `
-          <div style="font-weight:700;margin-bottom:4px;">${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span></div>
+          <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span> ${renderSignalPill(n, { compact: true })}</div>
           <div style="color:var(--text-2);" class="mono">
             ${esc(pm.label)}: <b style="color:var(--text)">${esc(fmtPrimaryLabel(n))}</b>
             ${secLines ? `<br/>${esc(secLines)}` : ""}
@@ -3548,6 +4455,8 @@
       if (isAuxDomain(n)) {
         badges.push(`<span class="pill pill-plan" title="${L("非主解题榜口径", "Auxiliary pipeline metric")}">🏷️ ${esc(n.metric_kind)}</span>`);
       }
+      const snrHtml = renderSignalPill(n);
+      if (snrHtml) badges.push(snrHtml);
       badges.push(`<span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>`);
       const nodeCaveats = activeCaveats(n);
       const confLabel = n.confidence_label || "";
@@ -3961,10 +4870,20 @@
       ? ((ownerSess && ownerSess.label) ? `${ownerSess.label} (${b.owner_session_id})` : b.owner_session_id)
       : "未认领";
 
+    const branchAxesChips = (Array.isArray(b.axes) ? b.axes.slice(0, 2) : [])
+      .map((aid) => `<span class="axis-mini-chip">🧭 ${esc(axisLabelById(aid))}</span>`)
+      .join("");
+    const branchMom = computeMomentumChain(b.id);
+    const branchPreflight = computeNesterovPreflight(b);
+    const showOptSection = Boolean(b.step_plan || b.preflight || branchPreflight.length || branchMom.hops.length >= 2 || st === "running" || st === "planned");
+    const stepVerdict = computeStepPlanVerdict(b);
+    const spObj = (b.step_plan && typeof b.step_plan === "object") ? b.step_plan : null;
+
     $("drawer-title-row").innerHTML = `
       <span class="pill ${bm.pill}">${bm.label}</span>
       ${b.priority === "P0" ? `<span class="pill pill-p0">P0 主线</span>` : ""}
       ${b.period ? `<span class="period-chip">📅 ${esc(b.period)}</span>` : ""}
+      ${branchAxesChips}
       <span style="font-size:15px;font-weight:700;">${esc(b.title || b.id)}</span>
       <span class="code-tag">${esc(b.id)}</span>
     `;
@@ -4063,8 +4982,51 @@
           <span class="kv-k">分支依据</span><div class="kv-v">${rationale ? esc(rationale) : `<span style="color:var(--text-3)">—</span>`}</div>
           <span class="kv-k">核心改动</span><div class="kv-v">${changes ? esc(changes) : `<span style="color:var(--text-3)">—</span>`}</div>
           <span class="kv-k">判定门槛</span><div class="kv-v">${b.decision_gate ? esc(stripLeadingLabel(b.decision_gate, "判定门槛")) : `<span style="color:var(--text-3)">—</span>`}</div>
+          ${b.hygiene_status === "parked_intentional" ? `<span class="kv-k">状态说明</span><div class="kv-v"><span class="pill pill-muted">⏸️ ${L("有意暂缓（已豁免僵尸衰减误报）", "Intentionally Parked (Decay Exempt)")}</span></div>` : ""}
         </div>
       </div>
+
+      ${showOptSection ? `
+        <div class="d-section" data-toc-label="${L("门控避坑", "Gates & Traps")}">
+          <div class="d-sec-title">🧭 ${L("动量脉络、止损门控与前瞻避坑", "Momentum, Step Gates & Pre-Flight")}</div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="pill ${branchMom.tone}">${esc(branchMom.label)}</span>
+            <div class="mom-trail">
+              ${branchMom.hops.map((h, idx) => `${idx > 0 ? "<span>→</span>" : ""}<button type="button" class="mom-hop" data-drawer-inspect-branch="${esc(h.id)}">${esc(h.title.length > 22 ? `${h.title.slice(0, 21)}…` : h.title)}</button>`).join("")}
+            </div>
+          </div>
+          ${(spObj || st === "running" || st === "planned") ? `
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--text-2);">
+              <span class="pill ${stepVerdict.pillCls}">${esc(stepVerdict.label)}</span>
+              <span>🎯 ${esc((spObj && spObj.expected_gain) || L("待补录", "TBD"))}</span>
+              <span>·</span>
+              <span>💰 ${esc((spObj && spObj.cost_estimate) || L("待补录", "TBD"))}</span>
+            </div>
+            ${renderStepPlanGatesHtml(b, nodeMap)}
+          ` : ""}
+          ${branchPreflight.length ? `
+            <div class="trap-list">
+              ${branchPreflight.map((w) => {
+                const sevCls = w.severity === "blocker" ? "pill-failed" : (w.severity === "warn" ? "pill-queued" : "pill-muted");
+                const srcLbl = w.source === "explicit" ? L("登记避坑", "Pre-Flight") : (w.source === "lineage" ? L("血缘避坑", "Lineage") : L("自动提示", "Auto Hint"));
+                const jumpAttr = (w.ref_kind === "graveyard" || w.ref_kind === "node") && nodeMap.has(w.ref_id)
+                  ? `data-open-node="${esc(w.ref_id)}"` : "";
+                return `
+                  <div class="trap-row sev-${esc(w.severity)}">
+                    <div class="trap-main">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <span class="pill ${sevCls}">${w.severity === "blocker" ? L("阻断红线", "Blocker") : L("前瞻预警", "Caution")}</span>
+                        <span class="pill pill-muted">${srcLbl}</span>
+                        ${w.ref_id ? `<span class="code-tag">${esc(w.ref_id)}</span>` : ""}
+                      </div>
+                      <div class="trap-note">${esc(w.note)}</div>
+                    </div>
+                    ${jumpAttr ? `<button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("定位 →", "Inspect →")}</button>` : ""}
+                  </div>`;
+              }).join("")}
+            </div>
+          ` : ""}
+        </div>` : ""}
 
       ${(b.comparison_table || (Array.isArray(b.extra_tables) && b.extra_tables.length)) ? `
         <div class="d-section" data-toc-label="${L("数据对照", "Tables")}">
@@ -4229,6 +5191,9 @@
     });
     $("drawer-content").querySelectorAll("[data-open-node]").forEach((row) => {
       row.addEventListener("click", () => openNodeDrawer(row.dataset.openNode));
+    });
+    $("drawer-content").querySelectorAll("[data-drawer-inspect-branch]").forEach((btn) => {
+      btn.addEventListener("click", () => openBranchDrawer(btn.dataset.drawerInspectBranch));
     });
 
     if (!ui.staticMode) {
@@ -4558,6 +5523,9 @@
       ? getBranchFindings(editing).join("\n")
       : (prefill && Array.isArray(prefill.findings) ? prefill.findings.join("\n") : "");
     const curNodeIds = new Set(editing && Array.isArray(editing.node_ids) ? editing.node_ids : []);
+    const curAxes = new Set(editing && Array.isArray(editing.axes) ? editing.axes.map((x) => String(x).toLowerCase()) : []);
+    const curHygiene = editing ? (editing.hygiene_status || "") : "";
+    const allAxesDefs = getExplorationAxes();
     const allNodes = getNodes();
 
     const parentLabel = curParent && bMap.get(curParent) ? bMap.get(curParent).title : "";
@@ -4639,6 +5607,21 @@
             <label>判定门槛（什么结果算成功或放弃？）</label>
             <input name="decision_gate" value="${esc(initGate)}" placeholder="例：若高于基准线阈值则扩量，否则放弃" />
           </div>
+          <div class="field full">
+            <label>探索维度 / 正交轴（点击多选，用于自动检测过密共线与正交空白）</label>
+            <div class="parent-picker" id="branch-axes-picker">
+              ${allAxesDefs.map((ax) => `
+                <span class="pp-chip ${curAxes.has(ax.id) ? "selected" : ""}" data-aid="${esc(ax.id)}" title="${esc(ax.desc || "")}">🧭 ${esc(L(ax.label, ax.en))}</span>
+              `).join("")}
+            </div>
+          </div>
+          <div class="field full">
+            <label>衰减清理策略 (hygiene_status)</label>
+            <select name="hygiene_status">
+              <option value="" ${curHygiene !== "parked_intentional" ? "selected" : ""}>常规活跃（按权重衰减规则正常体检）</option>
+              <option value="parked_intentional" ${curHygiene === "parked_intentional" ? "selected" : ""}>⏸️ 有意暂缓（免僵尸分支误报）</option>
+            </select>
+          </div>
           ${allNodes.length ? `
             <div class="field full">
               <label>关联实验节点（点击切换）</label>
@@ -4660,6 +5643,12 @@
       </div>
     `;
 
+    const axesPicker = $("branch-axes-picker");
+    if (axesPicker) {
+      axesPicker.querySelectorAll(".pp-chip").forEach((c) => {
+        c.onclick = () => c.classList.toggle("selected");
+      });
+    }
     const nodePicker = $("branch-node-picker");
     if (nodePicker) {
       nodePicker.querySelectorAll(".pp-chip").forEach((c) => {
@@ -4677,6 +5666,9 @@
       const findingsList = rawFindings.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const rawParent = String(fd.get("parent_id") || "").trim();
       const nextStatus = String(fd.get("status") || "planned");
+      const pickedAxes = axesPicker
+        ? [...axesPicker.querySelectorAll(".pp-chip.selected")].map((c) => c.dataset.aid)
+        : [];
       const pickedNodes = nodePicker
         ? [...nodePicker.querySelectorAll(".pp-chip.selected")].map((c) => c.dataset.nid)
         : [];
@@ -4693,6 +5685,8 @@
         changes: String(fd.get("changes") || "").trim(),
         findings: findingsList,
         decision_gate: String(fd.get("decision_gate") || "").trim(),
+        axes: pickedAxes,
+        hygiene_status: String(fd.get("hygiene_status") || "").trim(),
         node_ids: pickedNodes,
       };
 
@@ -4991,6 +5985,12 @@
       <div class="d-section" data-toc-label="${L("实测指标", "Metrics")}">
         <div class="d-sec-title">实测指标与统计口径</div>
         <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || "暂无实测指标")}</div>
+        ${(() => {
+          const sig = resolveNodeSignal(n);
+          const snrHtml = renderSignalPill(n);
+          if (!snrHtml) return "";
+          return `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${snrHtml}${sig && sig.verdict ? `<span style="font-size:11.5px;color:var(--text-body);">${esc(sig.verdict)}</span>` : ""}</div>`;
+        })()}
         ${n.control_id && nodeMap.has(n.control_id) ? (() => {
           const ctrl = nodeMap.get(n.control_id);
           const sc = primaryScore(n);
@@ -5136,7 +6136,7 @@
           <div class="field">
             <label>状态</label>
             <select name="status" ${ui.staticMode ? "disabled" : ""}>
-              ${["running", "queued", "completed", "done", "paused", "planned", "blocked", "failed", "invalidated"].map((k) => {
+              ${["running", "queued", "completed", "done", "paused", "stopped", "planned", "blocked", "failed", "invalidated"].map((k) => {
                 const info = NODE_STATUS_META[k];
                 return `<option value="${k}" ${n.status === k ? "selected" : ""}>${info.label} (${k})</option>`;
               }).join("")}
@@ -5688,6 +6688,11 @@
       applyTheme(ui.theme === "dark" ? "light" : "dark");
     } else if ((e.key === "l" || e.key === "L") && !getMeta().hide_lang_toggle) {
       applyLang(ui.lang === "en" ? "zh" : "en");
+    } else if (e.key === "d" || e.key === "D") {
+      e.preventDefault();
+      ui.diagOpen = !ui.diagOpen;
+      if (ui.activeTab !== "tree") switchTab("tree");
+      else renderTreeTab();
     } else if (e.key === "c" || e.key === "C") {
       openBriefModal(true);
     } else if (e.key === "r" || e.key === "R") {

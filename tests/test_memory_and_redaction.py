@@ -296,6 +296,72 @@ class TestMemoryAndRedaction(unittest.TestCase):
         self.assertEqual(cli_main(["belief", "list", "--dir", str(self.tmp)]), 0)
         self.assertEqual(cli_main(["belief", "delete", "--id", "bel_cli_smoke", "--dir", str(self.tmp)]), 0)
 
+    def test_optimizer_reflect_and_nested_redaction(self) -> None:
+        # Write branch with secrets inside step_plan and preflight to verify deep redaction
+        res = self.store.update_branch({
+            "id": "br_budget",
+            "axes": ["policy"],
+            "hygiene_status": "parked_intentional",
+            "step_plan": {
+                "expected_gain": "Check key sk-secret12345678901234567890",
+                "cost_estimate": "1h with token ghp_1234567890abcdefghij123456",
+                "gain_score": 4,
+                "cost_score": 2,
+                "risk_level": "low",
+                "stop_loss_gate": "abort if <=0",
+            },
+            "preflight": {
+                "status": "caution",
+                "warnings": [
+                    {"ref_id": "bel_leak", "ref_kind": "belief", "severity": "blocker", "note": "Avoid Bearer abcdefghijklmnop12345678 leak"}
+                ],
+            },
+        })
+        self.assertTrue(res["ok"])
+        saved_br = next(b for b in self.store.read_state()["branches"] if b["id"] == "br_budget")
+        self.assertNotIn("sk-secret12345678901234567890", saved_br["step_plan"]["expected_gain"])
+        self.assertNotIn("ghp_1234567890abcdefghij123456", saved_br["step_plan"]["cost_estimate"])
+        self.assertNotIn("abcdefghijklmnop12345678", saved_br["preflight"]["warnings"][0]["note"])
+
+        # Add a stale node label and a dead-session branch ownership to verify Weight Decay detection
+        raw = self.store.read_state()
+        raw["updated_at"] = "2026-12-14T12:00:00Z"
+        raw["sessions"].append({
+            "session_id": "codex:dead1",
+            "status": "handed_off",
+            "harness": "codex",
+            "label": "Ended Session",
+            "last_heartbeat_at": "2026-12-01T00:00:00Z",
+        })
+        for b in raw["branches"]:
+            if b["id"] == "br_budget":
+                b["status"] = "paused"
+                b["owner_session_id"] = "codex:dead1"
+        raw["nodes"].append({
+            "id": "N_STALE",
+            "plain_name": "Completed But Live Tagged",
+            "status": "completed",
+            "confidence": "live",
+            "confidence_label": "实时运行中",
+        })
+        self.store.state_path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+
+        ref = self.store.reflect()
+        self.assertTrue(ref["ok"])
+        self.assertIn("orthogonal_coverage", ref)
+        self.assertIn("preflight_warnings", ref)
+        self.assertIn("weight_decay_items", ref)
+
+        decay_kinds = {item["kind"] for item in ref["weight_decay_items"]}
+        self.assertIn("stale_node_label", decay_kinds)
+        self.assertIn("stale_session", decay_kinds)
+        # parked_intentional branch MUST NOT be flagged as zombie_branch (while un-exempted planned child is)
+        zombie_targets = {
+            item["target_id"] for item in ref["weight_decay_items"] if item["kind"] == "zombie_branch"
+        }
+        self.assertNotIn("br_budget", zombie_targets)
+        self.assertIn("br_router_v2", zombie_targets)
+
 
 if __name__ == "__main__":
     unittest.main()
