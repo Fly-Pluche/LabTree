@@ -299,6 +299,22 @@ class TestV03Features(unittest.TestCase):
         with self.assertRaises(ValidationError):
             store.log_run({"id": "BAD_URL", "external_url": "javascript:alert(1)"})
 
+        # Brief truncation strictly respects <= max_chars (no off-by-1)
+        for cap in (120, 200, 300, 500, 1200):
+            txt = store.brief(max_chars=cap)
+            self.assertLessEqual(len(txt), cap, f"brief(max_chars={cap}) exceeded limit: {len(txt)}")
+
+        # finding_to_text uses ASCII brackets for English tags and CJK brackets for Chinese tags
+        from labtree.schema import finding_to_text
+        self.assertEqual(
+            finding_to_text({"tag": "Root Cause", "headline": "4K cap", "detail": "88% truncated"}),
+            "[Root Cause] 4K cap: 88% truncated",
+        )
+        self.assertEqual(
+            finding_to_text({"tag": "根因", "headline": "4K 截断", "detail": "88% 触发"}),
+            "【根因】4K 截断：88% 触发",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

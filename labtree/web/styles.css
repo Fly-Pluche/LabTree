@@ -441,7 +441,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   border-radius: var(--radius);
   border: 1px solid var(--rose-border);
   background: var(--rose-bg);
-  color: #fecdd3;
+  color: var(--pill-fail-text);
   font-size: 12px;
 }
 
@@ -947,8 +947,8 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   white-space: nowrap;
 }
 .bc-act-btn:hover { background: var(--card-hover); color: var(--text); border-color: var(--border-strong); }
-.bc-act-btn.fork:hover { color: #bae6fd; border-color: var(--sky-border); background: var(--sky-bg); }
-.bc-act-btn.del:hover { color: #fecdd3; border-color: var(--rose-border); background: var(--rose-bg); }
+.bc-act-btn.fork:hover { color: var(--pill-run-text); border-color: var(--sky-border); background: var(--sky-bg); }
+.bc-act-btn.del:hover { color: var(--pill-fail-text); border-color: var(--rose-border); background: var(--rose-bg); }
 
 .bc-title {
   font-size: 14.5px;
@@ -3526,7 +3526,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   top: -14px;
   z-index: 6;
   margin: -14px -18px 0;
-  padding: 7px 18px;
+  padding: 7px 26px 7px 18px;
   background: var(--drawer-head-bg);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(10px);
@@ -3534,11 +3534,15 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   align-items: center;
   gap: 5px;
   flex-wrap: nowrap;
+  flex-shrink: 0;
   overflow-x: auto;
   scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
+  mask-image: linear-gradient(to right, #000 calc(100% - 22px), transparent 100%);
 }
 .drawer-toc::-webkit-scrollbar { display: none; }
 .drawer-toc-btn {
+  flex-shrink: 0;
   border: 1px solid var(--border);
   background: var(--surface-sub);
   color: var(--text-2);

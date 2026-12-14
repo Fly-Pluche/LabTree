@@ -864,7 +864,8 @@ def compute_preflight_warnings(
                             "ref_kind": "graveyard",
                             "severity": "warn",
                             "source": "auto_hint",
-                            "note": f"自动提示（重叠词 {', '.join(sorted(shared)[:3])}）：{str(gnd.get('graveyard_reason') or gnd.get('plain_name') or gid)[:110]}",
+                            "note": f"Auto-hint (shared: {', '.join(sorted(shared)[:3])}): {str(gnd.get('graveyard_reason') or gnd.get('plain_name') or gid)[:110]}",
+                            "zh_note": f"自动提示（重叠词 {', '.join(sorted(shared)[:3])}）：{str(gnd.get('graveyard_reason') or gnd.get('plain_name') or gid)[:110]}",
                         })
                         auto_added += 1
                         if auto_added >= 2:
@@ -885,7 +886,8 @@ def compute_preflight_warnings(
                                 "ref_kind": "belief",
                                 "severity": "warn",
                                 "source": "auto_hint",
-                                "note": f"自动提示（重叠词 {', '.join(sorted(shared)[:3])}）：{str(bel.get('claim') or '')[:110]}",
+                                "note": f"Auto-hint (shared: {', '.join(sorted(shared)[:3])}): {str(bel.get('claim') or '')[:110]}",
+                                "zh_note": f"自动提示（重叠词 {', '.join(sorted(shared)[:3])}）：{str(bel.get('claim') or '')[:110]}",
                             })
                             auto_added += 1
                             if auto_added >= 2:
@@ -924,8 +926,10 @@ def compute_weight_decay_items(
                 "target_kind": "belief",
                 "target_id": bid,
                 "branch_id": (bel.get("branch_ids") or [None])[0],
-                "title": f"信念 {bid} 引用了墓地节点 {', '.join(bad_sup)}",
-                "action": "降级为 weakened/refuted 或移除无效支持节点",
+                "title": f"Belief {bid} cites invalidated graveyard node(s): {', '.join(bad_sup)}",
+                "action": "Downgrade to weakened/refuted or remove invalid supporting node(s)",
+                "zh_title": f"信念 {bid} 引用了墓地节点 {', '.join(bad_sup)}",
+                "zh_action": "降级为 weakened/refuted 或移除无效支持节点",
             })
     for br in branches:
         if br.get("status") not in ("running", "planned", "paused"):
@@ -938,8 +942,10 @@ def compute_weight_decay_items(
                 "target_kind": "branch",
                 "target_id": str(br.get("id") or ""),
                 "branch_id": str(br.get("id") or ""),
-                "title": f"分支 {br.get('title') or br.get('id')} 仍关联已作废节点 {', '.join(bad)}",
-                "action": "确认是否仅作反面对照，否则移出活跃分支列表",
+                "title": f"Active branch {br.get('title') or br.get('id')} still references invalidated node(s): {', '.join(bad)}",
+                "action": "Verify if kept intentionally as a counter-example; otherwise detach from active branch",
+                "zh_title": f"分支 {br.get('title') or br.get('id')} 仍关联已作废节点 {', '.join(bad)}",
+                "zh_action": "确认是否仅作反面对照，否则移出活跃分支列表",
             })
 
     # 2. belief_drift
@@ -955,8 +961,10 @@ def compute_weight_decay_items(
                 "target_kind": "belief",
                 "target_id": bid,
                 "branch_id": (bel.get("branch_ids") or [None])[0],
-                "title": f"信念 {bid} 仅存反证 ({', '.join(con)}) 却仍停在 {st}",
-                "action": "衰减状态为 refuted 或补充正例证据",
+                "title": f"Belief {bid} has only contradicting evidence ({', '.join(con)}) while still marked '{st}'",
+                "action": "Decay status to refuted or attach supporting evidence",
+                "zh_title": f"信念 {bid} 仅存反证 ({', '.join(con)}) 却仍停在 {st}",
+                "zh_action": "衰减状态为 refuted 或补充正例证据",
             })
         unrun_sup = []
         for nid in sup:
@@ -974,8 +982,10 @@ def compute_weight_decay_items(
                 "target_kind": "belief",
                 "target_id": bid,
                 "branch_id": (bel.get("branch_ids") or [None])[0],
-                "title": f"信念 {bid} 将未运行节点 {', '.join(unrun_sup)} 作为实证支持",
-                "action": "移出 supporting_nodes，改记为静态审计/前置依据",
+                "title": f"Belief {bid} cites unexecuted node(s) {', '.join(unrun_sup)} as empirical support",
+                "action": "Remove from supporting_nodes and record as static prior/rationale instead",
+                "zh_title": f"信念 {bid} 将未运行节点 {', '.join(unrun_sup)} 作为实证支持",
+                "zh_action": "移出 supporting_nodes，改记为静态审计/前置依据",
             })
 
     # 3. zombie_branch (skip hygiene_status == "parked_intentional")
@@ -1008,8 +1018,10 @@ def compute_weight_decay_items(
                 "target_kind": "branch",
                 "target_id": bid,
                 "branch_id": bid,
-                "title": f"滞留分支 {br.get('title') or bid} ({st}, 0 进展)，父分支已完成",
-                "action": "启动验证、归档关闭，或显式标为「有意暂缓 (parked_intentional)」",
+                "title": f"Stalled branch {br.get('title') or bid} ({st}, 0 progress) after parent completed",
+                "action": "Launch validation, archive/abandon, or mark hygiene_status='parked_intentional'",
+                "zh_title": f"滞留分支 {br.get('title') or bid} ({st}, 0 进展)，父分支已完成",
+                "zh_action": "启动验证、归档关闭，或显式标为「有意暂缓 (parked_intentional)」",
             })
 
     # 4. stale_node_label (bilingual EN + ZH)
@@ -1031,8 +1043,10 @@ def compute_weight_decay_items(
                 "severity": "warn",
                 "target_kind": "node",
                 "target_id": nid,
-                "title": f"节点 {nid} ({st}) 仍挂过期标记 confidence={conf or '-'} / {clbl or '-'}",
-                "action": "刷新为 verified/planned 并清理陈旧实时文案",
+                "title": f"Node {nid} ({st}) still carries stale live label (confidence={conf or '-'} / {clbl or '-'})",
+                "action": "Update confidence to verified/planned and clear stale live wording",
+                "zh_title": f"节点 {nid} ({st}) 仍挂过期标记 confidence={conf or '-'} / {clbl or '-'}",
+                "zh_action": "刷新为 verified/planned 并清理陈旧实时文案",
             })
 
     # 5. stale_session
@@ -1048,8 +1062,10 @@ def compute_weight_decay_items(
                 "target_kind": "branch",
                 "target_id": str(br.get("id") or ""),
                 "branch_id": str(br.get("id") or ""),
-                "title": f"分支 {br.get('title') or br.get('id')} 仍归属已结束会话 {oid} ({sess.get('status')})",
-                "action": "清空或交接给当前活跃会话",
+                "title": f"Branch {br.get('title') or br.get('id')} is still owned by closed session {oid} ({sess.get('status')})",
+                "action": "Clear owner or hand off to an active session",
+                "zh_title": f"分支 {br.get('title') or br.get('id')} 仍归属已结束会话 {oid} ({sess.get('status')})",
+                "zh_action": "清空或交接给当前活跃会话",
             })
     for sess in sessions:
         if sess.get("status") != "active":
@@ -1063,8 +1079,10 @@ def compute_weight_decay_items(
                     "severity": "warn",
                     "target_kind": "session",
                     "target_id": str(sess.get("session_id") or ""),
-                    "title": f"会话 {sess.get('session_id')} 心跳已超期",
-                    "action": "在会话面板确认续约或释放",
+                    "title": f"Session {sess.get('session_id')} heartbeat exceeded TTL",
+                    "action": "Renew or release the claim in the Sessions drawer",
+                    "zh_title": f"会话 {sess.get('session_id')} 心跳已超期",
+                    "zh_action": "在会话面板确认续约或释放",
                 })
 
     sev_rank = {"blocker": 0, "warn": 1, "info": 2}

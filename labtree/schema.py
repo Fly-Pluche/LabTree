@@ -102,26 +102,26 @@ def normalize_str_list(val: Any, field_name: str = "list") -> list[str]:
         out: list[str] = []
         for item in val:
             if not isinstance(item, str):
-                raise ValueError(f"{field_name} 的每一项必须是字符串")
+                raise ValueError(f"Every item in {field_name} must be a string")
             s = item.strip()
             if s:
                 out.append(s)
         return out
-    raise ValueError(f"{field_name} 必须是字符串数组")
+    raise ValueError(f"{field_name} must be a list of strings")
 
 
 def normalize_branch_status(status: Any, *, default: str = "planned") -> str:
     if status is None:
         return default
     if not isinstance(status, str):
-        raise ValueError(f"非法分支状态：{status!r}")
+        raise ValueError(f"Invalid branch status: {status!r}")
     s = status.strip()
     if not s:
         return default
     if s == "done":
         s = "completed"
     if s not in BRANCH_STATUSES:
-        raise ValueError(f"非法分支状态：{status!r}")
+        raise ValueError(f"Invalid branch status: {status!r}")
     return s
 
 
@@ -129,12 +129,12 @@ def normalize_node_status(status: Any, *, default: str = "planned") -> str:
     if status is None:
         return default
     if not isinstance(status, str):
-        raise ValueError(f"非法节点状态：{status!r}")
+        raise ValueError(f"Invalid node status: {status!r}")
     s = status.strip()
     if not s:
         return default
     if s not in NODE_STATUSES:
-        raise ValueError(f"非法节点状态：{status!r}")
+        raise ValueError(f"Invalid node status: {status!r}")
     return s
 
 
@@ -142,14 +142,14 @@ def normalize_belief_status(status: Any, *, default: str = "hypothesis") -> str:
     if status is None:
         return default
     if not isinstance(status, str):
-        raise ValueError(f"非法信念状态：{status!r}")
+        raise ValueError(f"Invalid belief status: {status!r}")
     s = status.strip().lower()
     if not s:
         return default
     if s == "falsified":
         s = "refuted"
     if s not in BELIEF_STATUSES:
-        raise ValueError(f"非法信念状态：{status!r}，允许值：{sorted(BELIEF_STATUSES)}")
+        raise ValueError(f"Invalid belief status: {status!r}; allowed: {sorted(BELIEF_STATUSES)}")
     return s
 
 
@@ -681,8 +681,9 @@ def normalize_finding_item(item: Any) -> str | dict[str, str] | None:
                 return detail
             headline = detail[:80]
             detail = detail[80:].strip() if len(detail) > 80 else ""
+        default_tag = "结论" if re.search(r"[\u4e00-\u9fff]", headline + detail) else "Result"
         rec: dict[str, str] = {
-            "tag": tag or "结论",
+            "tag": tag or default_tag,
             "headline": headline,
         }
         if detail:
@@ -707,12 +708,12 @@ def normalize_findings_list(val: Any, field_name: str = "findings") -> list[str 
             if item is None:
                 continue
             if not isinstance(item, (str, dict)):
-                raise ValueError(f"{field_name}[{idx}] 必须是字符串或结构化发现对象")
+                raise ValueError(f"{field_name}[{idx}] must be a string or structured finding object")
             norm = normalize_finding_item(item)
             if norm is not None:
                 out.append(norm)
         return out
-    raise ValueError(f"{field_name} 必须是数组或换行文本")
+    raise ValueError(f"{field_name} must be a list or newline-delimited string")
 
 
 def finding_to_text(item: Any) -> str:
@@ -723,9 +724,14 @@ def finding_to_text(item: Any) -> str:
         tag = strip_surrogates(item.get("tag")).strip()
         hl = strip_surrogates(item.get("headline") or item.get("title") or item.get("summary")).strip()
         dt = strip_surrogates(item.get("detail") or item.get("body") or item.get("text")).strip()
-        prefix = f"【{tag}】" if tag else ""
+        has_cjk = bool(re.search(r"[\u4e00-\u9fff]", tag or (hl + dt)))
+        if tag:
+            prefix = f"【{tag}】" if has_cjk else f"[{tag}] "
+        else:
+            prefix = ""
+        sep = "：" if has_cjk else ": "
         if hl and dt:
-            return f"{prefix}{hl}：{dt}"
+            return f"{prefix}{hl}{sep}{dt}"
         return f"{prefix}{hl or dt}"
     return strip_surrogates(item).strip()
 

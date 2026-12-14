@@ -75,13 +75,13 @@ class GenericAdapter(ProjectAdapter):
         meta: dict[str, Any] = {
             "project": "project",
             "title": "Experiment Cockpit",
-            "remote_label": "远端同步",
-            "refresh_button_label": "刷新远端",
+            "remote_label": "Live Sync",
+            "refresh_button_label": "Refresh Live",
             "tab_labels": {
-                "overview": "🧭 接手必读",
-                "tree": "🌳 实验分支树",
-                "compare": "📊 指标对比",
-                "ops": "🖥️ 远端队列 & 墓地",
+                "overview": "🧭 Onboarding",
+                "tree": "🌳 Branch Tree",
+                "compare": "📊 Compare",
+                "ops": "🖥️ Ops & Graveyard",
             },
             "primary_metric": {
                 "kind": "ratio",
@@ -95,9 +95,9 @@ class GenericAdapter(ProjectAdapter):
             },
             "secondary_metrics": [],
             "small_sample_threshold": 0,
-            "small_sample_label": "小样本",
-            "baseline_label": "基线",
-            "matrix_default_corner": "行\\列",
+            "small_sample_label": "Small n",
+            "baseline_label": "Baseline",
+            "matrix_default_corner": "Row\\Col",
         }
         _merge_meta_overrides(meta, self.config)
         return meta
@@ -113,7 +113,7 @@ class GenericAdapter(ProjectAdapter):
             "title": meta["title"],
             "updated_at": stamp,
             "north_star": {
-                "p0_question": "尚未初始化实验状态",
+                "p0_question": "Experiment cockpit initialized — add your P0 research question",
                 "hero_sub": "",
                 "latest_pivot": "",
                 "falsification": "",
@@ -123,8 +123,8 @@ class GenericAdapter(ProjectAdapter):
                 "metric_label": metric_label,
             },
             "stages": [
-                {"id": "graveyard", "label": "已作废 / 墓地", "collapsed_by_default": True},
-                {"id": "main", "label": "主实验阶段", "collapsed_by_default": False},
+                {"id": "graveyard", "label": "🪦 Graveyard (Invalidated)", "collapsed_by_default": True},
+                {"id": "main", "label": "Main Experiments", "collapsed_by_default": False},
             ],
             "branches": [],
             "nodes": [],

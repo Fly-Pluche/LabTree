@@ -146,7 +146,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 if not html_path.is_file():
                     self._send_bytes(
                         HTTPStatus.NOT_FOUND,
-                        "<h1>index.html 尚未就绪</h1>".encode("utf-8"),
+                        "<h1>index.html not ready</h1>".encode("utf-8"),
                         "text/html; charset=utf-8",
                     )
                     return
@@ -196,7 +196,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 try:
                     limit_val = int(raw_limit)
                 except ValueError as exc:
-                    raise ValidationError("limit 必须是整数") from exc
+                    raise ValidationError("limit must be an integer") from exc
                 clamped = max(1, min(limit_val, 500))
                 res = self.server.store.get_sessions(limit=clamped)
                 self._send_json(HTTPStatus.OK, res)
@@ -223,7 +223,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                     max_chars = max(256, min(int(raw_max), 20000))
                     top_k = max(1, min(int(raw_topk), 25))
                 except ValueError as exc:
-                    raise ValidationError("max_chars / top_k 必须是整数") from exc
+                    raise ValidationError("max_chars and top_k must be integers") from exc
                 include_graveyard = raw_grave not in ("0", "false", "no", "off")
                 res = self.server.store.recall(
                     q_str,
@@ -471,7 +471,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                     try:
                         body["expected_rev"] = int(qs["expected_rev"][0])
                     except ValueError as exc:
-                        raise ValidationError("expected_rev 必须是整数") from exc
+                        raise ValidationError("expected_rev must be an integer") from exc
                 res = self.server.store.delete_highlight(hid, body)
                 self._send_json(HTTPStatus.OK, res)
                 return
@@ -517,7 +517,7 @@ def create_server(
             last_err = exc
             if exc.errno not in (socket.errno.EADDRINUSE, 48, 98):
                 raise
-    raise RuntimeError(f"端口 {port}-{port + MAX_PORT_TRIES - 1} 均被占用: {last_err}")
+    raise RuntimeError(f"Ports {port}-{port + MAX_PORT_TRIES - 1} are all in use: {last_err}")
 
 
 def run_server(
@@ -540,7 +540,7 @@ def run_server(
     try:
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\n[cockpit] 已停止服务。", flush=True)
+        print("\n[cockpit] Server stopped.", flush=True)
     finally:
         srv.server_close()
     return 0

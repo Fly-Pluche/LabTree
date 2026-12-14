@@ -156,7 +156,7 @@ class ConflictError(Exception):
     ) -> None:
         self.current_rev = current_rev
         self.merged_payload = merged_payload
-        msg = message or f"版本冲突：当前 rev={current_rev}，请基于最新状态重试"
+        msg = message or f"Revision conflict: current rev={current_rev}; refresh and retry"
         super().__init__(msg)
 
     def to_dict(self) -> dict[str, Any]:
@@ -178,7 +178,7 @@ class RefreshBusyError(Exception):
         message: str | None = None,
     ) -> None:
         self.merged_payload = merged_payload
-        msg = message or "远端刷新正在进行中，请稍候再试。"
+        msg = message or "Live refresh already in progress; please retry shortly."
         super().__init__(msg)
 
     def to_dict(self) -> dict[str, Any]:
@@ -209,19 +209,19 @@ def atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 def _default_outcome_badge(node: dict[str, Any]) -> dict[str, str]:
     status = str(node.get("status") or "").strip()
     if node.get("is_graveyard") or status == "invalidated":
-        return {"text": "已作废", "tone": "invalidated"}
+        return {"text": "Invalidated", "tone": "invalidated"}
     mapping = {
-        "running": ("运行中", "running"),
-        "completed": ("已完成", "done"),
-        "done": ("已完成", "done"),
-        "stopped": ("已收官", "paused"),
-        "blocked": ("已阻断", "blocked"),
-        "failed": ("失败", "blocked"),
-        "paused": ("已暂停", "paused"),
-        "queued": ("排队中", "queued"),
-        "planned": ("计划中", "muted"),
+        "running": ("Running", "running"),
+        "completed": ("Completed", "done"),
+        "done": ("Done", "done"),
+        "stopped": ("Stopped", "paused"),
+        "blocked": ("Blocked", "blocked"),
+        "failed": ("Failed", "blocked"),
+        "paused": ("Paused", "paused"),
+        "queued": ("Queued", "queued"),
+        "planned": ("Planned", "muted"),
     }
-    text, tone = mapping.get(status, (status or "未知", "muted"))
+    text, tone = mapping.get(status, (status or "Unknown", "muted"))
     return {"text": text, "tone": tone}
 
 
@@ -411,7 +411,7 @@ class CockpitStore:
         if expected_rev is None:
             return
         if isinstance(expected_rev, bool) or not isinstance(expected_rev, int):
-            raise ValidationError("expected_rev 必须是整数")
+            raise ValidationError("expected_rev must be an integer")
         current_rev = int(state.get("rev") or 1)
         if expected_rev != current_rev:
             live = self._read_json_unlocked(self.live_path)
@@ -817,7 +817,7 @@ class CockpitStore:
             meta = self.adapter.get_meta()
             result = self.adapter.pull_live(state)
             if not isinstance(result, dict):
-                raise RuntimeError("adapter.pull_live 返回格式非法（非 JSON 对象）")
+                raise RuntimeError("adapter.pull_live returned an invalid payload (expected dict)")
             result.setdefault("fetched_at", now_iso())
             result.setdefault("duration_ms", int((time.monotonic() - t0) * 1000))
             result.setdefault("host", meta.get("remote_label") or "remote")
@@ -832,7 +832,7 @@ class CockpitStore:
                     "data": self.get_merged_payload(),
                 }
 
-            err = str(result.get("error") or "远端刷新失败")
+            err = str(result.get("error") or "Live refresh failed")
             if not self.live_path.exists():
                 self.save_live(result)
             return {
@@ -844,7 +844,7 @@ class CockpitStore:
         except RefreshBusyError:
             raise
         except Exception as exc:
-            err = f"刷新异常：{exc}"
+            err = f"Refresh error: {exc}"
             return {
                 "ok": False,
                 "duration_ms": int((time.monotonic() - t0) * 1000),
@@ -878,7 +878,7 @@ class CockpitStore:
 
             title = body.get("title")
             if not isinstance(title, str) or not title.strip():
-                raise ValidationError("分支标题 title 必填且不能为空")
+                raise ValidationError("Branch title is required and cannot be empty")
 
             raw_parent = body.get("parent_id")
             if raw_parent is None or (isinstance(raw_parent, str) and not raw_parent.strip()):
@@ -886,7 +886,7 @@ class CockpitStore:
             elif isinstance(raw_parent, str) and raw_parent.strip() in by_id:
                 parent_id = raw_parent.strip()
             else:
-                raise ValidationError(f"父分支不存在：{raw_parent}")
+                raise ValidationError(f"Parent branch not found: {raw_parent}")
 
             try:
                 status = normalize_branch_status(body.get("status"), default="planned")
@@ -895,11 +895,11 @@ class CockpitStore:
 
             priority = str(body.get("priority") or "normal").strip()
             if priority not in BRANCH_PRIORITY_VALUES:
-                raise ValidationError(f"非法分支优先级：{priority}")
+                raise ValidationError(f"Invalid branch priority: {priority}")
 
             view_kind = str(body.get("view_kind") or "summary").strip()
             if view_kind not in VIEW_KINDS:
-                raise ValidationError(f"非法分支视图类型：{view_kind}")
+                raise ValidationError(f"Invalid branch view_kind: {view_kind}")
 
             raw_findings = body.get("findings") if "findings" in body else body.get("key_details")
             try:
@@ -918,9 +918,9 @@ class CockpitStore:
             if isinstance(raw_id, str) and raw_id.strip():
                 bid = ID_CLEAN_RE.sub("_", raw_id.strip()).strip("._-")[:64]
                 if not bid:
-                    raise ValidationError("非法的分支 id")
+                    raise ValidationError("Invalid branch id")
                 if bid in by_id:
-                    raise ValidationError(f"分支 id 已存在：{bid}")
+                    raise ValidationError(f"Branch id already exists: {bid}")
             else:
                 bid = f"br_{uuid.uuid4().hex[:8]}"
                 while bid in by_id:
@@ -991,7 +991,7 @@ class CockpitStore:
                 harness=harness,
                 action="branch.create",
                 target_id=bid,
-                summary=f"创建分支：{branch['title']}",
+                summary=f"Created branch: {branch['title']}",
             )
             return {"rev": new_rev, "branch": branch}
 
@@ -1009,11 +1009,11 @@ class CockpitStore:
             branches = state.setdefault("branches", [])
             bid = str(body.get("id") or "").strip()
             if not bid:
-                raise ValidationError("缺少分支 id")
+                raise ValidationError("Missing branch id")
             by_id = {str(b.get("id")): b for b in branches if isinstance(b, dict) and b.get("id")}
             target = by_id.get(bid)
             if target is None:
-                raise NotFoundError(f"未找到分支：{bid}")
+                raise NotFoundError(f"Branch not found: {bid}")
             node_ids_set = {str(n.get("id")) for n in (state.get("nodes") or []) if isinstance(n, dict)}
 
             for key, val in body.items():
@@ -1021,7 +1021,7 @@ class CockpitStore:
                     continue
                 if key == "title":
                     if not isinstance(val, str) or not val.strip():
-                        raise ValidationError("分支标题 title 不能为空")
+                        raise ValidationError("Branch title cannot be empty")
                     target["title"] = val.strip()
                 elif key == "parent_id":
                     if val is None or (isinstance(val, str) and not val.strip()):
@@ -1029,12 +1029,12 @@ class CockpitStore:
                     elif isinstance(val, str):
                         new_pid = val.strip()
                         if new_pid not in by_id:
-                            raise ValidationError(f"父分支不存在：{new_pid}")
+                            raise ValidationError(f"Parent branch not found: {new_pid}")
                         if would_create_cycle(branches, bid, new_pid):
-                            raise ValidationError("不能将分支挂到自身或自身后代下（会形成环）")
+                            raise ValidationError("Cannot reparent branch under itself or a descendant (would create a cycle)")
                         target["parent_id"] = new_pid
                     else:
-                        raise ValidationError("parent_id 必须是字符串或 null")
+                        raise ValidationError("parent_id must be a string or null")
                 elif key == "status":
                     try:
                         target["status"] = normalize_branch_status(val)
@@ -1042,11 +1042,11 @@ class CockpitStore:
                         raise ValidationError(str(exc)) from exc
                 elif key == "priority":
                     if not isinstance(val, str) or val.strip() not in BRANCH_PRIORITY_VALUES:
-                        raise ValidationError(f"非法分支优先级：{val}")
+                        raise ValidationError(f"Invalid branch priority: {val}")
                     target["priority"] = val.strip()
                 elif key == "view_kind":
                     if not isinstance(val, str) or val.strip() not in VIEW_KINDS:
-                        raise ValidationError(f"非法分支视图类型：{val}")
+                        raise ValidationError(f"Invalid branch view_kind: {val}")
                     target["view_kind"] = val.strip()
                 elif key in ("rationale", "trigger"):
                     if key == "trigger" and "rationale" in body:
@@ -1076,7 +1076,7 @@ class CockpitStore:
                     elif val is None or isinstance(val, str):
                         target.pop("purpose", None)
                     else:
-                        raise ValidationError("purpose 必须是字符串或 null")
+                        raise ValidationError("purpose must be a string or null")
                 elif key == "takeaway":
                     tv = strip_surrogates(val).strip()[:320] if isinstance(val, str) else ""
                     if tv:
@@ -1084,7 +1084,7 @@ class CockpitStore:
                     elif val is None or isinstance(val, str):
                         target.pop("takeaway", None)
                     else:
-                        raise ValidationError("takeaway 必须是字符串或 null")
+                        raise ValidationError("takeaway must be a string or null")
                 elif key == "execution_notes":
                     try:
                         en_list = [
@@ -1108,14 +1108,14 @@ class CockpitStore:
                     if val is None or isinstance(val, dict):
                         target[key] = val
                     else:
-                        raise ValidationError(f"{key} 必须是对象或 null")
+                        raise ValidationError(f"{key} must be an object or null")
                 elif key == "extra_tables":
                     if val is None:
                         target[key] = []
                     elif isinstance(val, list) and all(isinstance(t, dict) for t in val):
                         target[key] = val
                     else:
-                        raise ValidationError("extra_tables 必须是对象数组或 null")
+                        raise ValidationError("extra_tables must be a list of objects or null")
                 elif key in ("dynamics", "case_studies"):
                     if val is None:
                         target[key] = []
@@ -1124,14 +1124,14 @@ class CockpitStore:
                     elif key == "dynamics" and isinstance(val, dict):
                         target[key] = [val]
                     else:
-                        raise ValidationError(f"{key} 必须是对象数组或 null")
+                        raise ValidationError(f"{key} must be a list of objects or null")
                 elif key in ("highlight_node_id", "owner_session_id"):
                     if val is None or (isinstance(val, str) and not val.strip()):
                         target[key] = None
                     elif isinstance(val, str):
                         target[key] = val.strip()
                     else:
-                        raise ValidationError(f"{key} 必须是字符串或 null")
+                        raise ValidationError(f"{key} must be a string or null")
                 elif key == "highlighted":
                     target["highlighted"] = bool(val)
                     if target["highlighted"] and not target.get("highlight_color"):
@@ -1139,7 +1139,7 @@ class CockpitStore:
                 elif key == "highlight_color":
                     c = str(val or "").strip().lower()
                     if c not in HIGHLIGHT_COLORS:
-                        raise ValidationError(f"非法高亮颜色：{val}（仅支持 amber/emerald/sky/rose）")
+                        raise ValidationError(f"Invalid highlight color: {val} (allowed: amber/emerald/sky/rose)")
                     target["highlight_color"] = c
                 elif key in ("axes", "intervention_axis"):
                     if key == "intervention_axis" and "axes" in body:
@@ -1151,21 +1151,21 @@ class CockpitStore:
                     elif isinstance(val, dict):
                         target["step_plan"] = normalize_step_plan(val)
                     else:
-                        raise ValidationError("step_plan 必须是对象或 null")
+                        raise ValidationError("step_plan must be an object or null")
                 elif key == "preflight":
                     if val is None:
                         target.pop("preflight", None)
                     elif isinstance(val, dict):
                         target["preflight"] = normalize_preflight(val)
                     else:
-                        raise ValidationError("preflight 必须是对象或 null")
+                        raise ValidationError("preflight must be an object or null")
                 elif key == "hygiene_status":
                     if val is None or (isinstance(val, str) and not val.strip()):
                         target.pop("hygiene_status", None)
                     else:
                         hs = normalize_hygiene_status(val)
                         if not hs:
-                            raise ValidationError(f"非法 hygiene_status：{val}")
+                            raise ValidationError(f"Invalid hygiene_status: {val}")
                         target["hygiene_status"] = hs
                 elif isinstance(val, str):
                     target[key] = val.strip()
@@ -1176,10 +1176,10 @@ class CockpitStore:
             appended_text = ""
             if "append_finding" in body and append_finding is not None:
                 if not isinstance(append_finding, (str, dict)):
-                    raise ValidationError("append_finding 必须是非空字符串或结构化发现对象")
+                    raise ValidationError("append_finding must be a non-empty string or structured finding object")
                 norm_af = normalize_finding_item(append_finding)
                 if norm_af is None:
-                    raise ValidationError("append_finding 不能为空")
+                    raise ValidationError("append_finding cannot be empty")
                 cur_findings = target.get("findings")
                 if not isinstance(cur_findings, list):
                     cur_findings = []
@@ -1192,9 +1192,9 @@ class CockpitStore:
             target["updated_at"] = now_iso()
             action_name = "branch.add_finding" if appended_text else "branch.update"
             summary = (
-                f"新增发现：{appended_text[:80]}"
+                f"Added finding: {appended_text[:80]}"
                 if action_name == "branch.add_finding"
-                else f"更新分支：{target.get('title', bid)}"
+                else f"Updated branch: {target.get('title', bid)}"
             )
             new_rev = self._commit_unlocked(
                 state,
@@ -1240,15 +1240,15 @@ class CockpitStore:
             branches = state.setdefault("branches", [])
             bid = str(body.get("id") or "").strip()
             if not bid:
-                raise ValidationError("缺少分支 id")
+                raise ValidationError("Missing branch id")
             mode = str(body.get("mode") or "reparent").strip()
             if mode not in ("reparent", "cascade"):
-                raise ValidationError("mode 必须为 reparent 或 cascade")
+                raise ValidationError("mode must be reparent or cascade")
 
             by_id = {str(b.get("id")): b for b in branches if isinstance(b, dict) and b.get("id")}
             target = by_id.get(bid)
             if target is None:
-                raise NotFoundError(f"未找到分支：{bid}")
+                raise NotFoundError(f"Branch not found: {bid}")
 
             if mode == "reparent":
                 old_parent = target.get("parent_id")
@@ -1281,7 +1281,7 @@ class CockpitStore:
                 harness=harness,
                 action="branch.delete",
                 target_id=bid,
-                summary=f"删除分支 ({mode})：{', '.join(deleted_ids)}",
+                summary=f"Deleted branch ({mode}): {', '.join(deleted_ids)}",
             )
             return {"rev": new_rev, "mode": mode, "deleted_ids": deleted_ids}
 
@@ -1352,7 +1352,7 @@ class CockpitStore:
                     harness=harness,
                     action="north_star.update",
                     target_id="north_star",
-                    summary="更新研究北极星目标",
+                    summary="Updated research north star",
                 )
                 return {"rev": new_rev, "action": action, "north_star": ns}
 
@@ -1360,7 +1360,7 @@ class CockpitStore:
                 ghost_id = str(body.get("ghost_id") or body.get("id") or "").strip()
                 raw_id = str(body.get("node_id") or ghost_id).strip()
                 if not raw_id:
-                    raise ValidationError("认领幽灵队列时必须提供 node_id 或 ghost_id")
+                    raise ValidationError("node_id or ghost_id is required to claim a ghost queue")
                 clean_id = ID_CLEAN_RE.sub("_", raw_id).strip("._-")[:48] or f"GHOST_{int(time.time())}"
                 existing_ids = {str(n.get("id")) for n in nodes}
                 base_id = clean_id
@@ -1412,7 +1412,7 @@ class CockpitStore:
                     "config_diff": body.get("config_diff") or "",
                     "metrics": copy.deepcopy(body["metrics"]) if isinstance(body.get("metrics"), dict) else {},
                     "confidence": "live",
-                    "confidence_label": "刚纳管远端队列",
+                    "confidence_label": "Just adopted remote queue",
                     "caveats": [],
                     "retries": 0,
                     "remote": {
@@ -1437,7 +1437,7 @@ class CockpitStore:
                         None,
                     )
                     if target_branch is None:
-                        raise NotFoundError(f"未找到分支：{branch_id}")
+                        raise NotFoundError(f"Branch not found: {branch_id}")
                     nids = target_branch.setdefault("node_ids", [])
                     if clean_id not in nids:
                         nids.append(clean_id)
@@ -1449,7 +1449,7 @@ class CockpitStore:
                     harness=harness,
                     action="node.claim_ghost",
                     target_id=clean_id,
-                    summary=f"认领幽灵队列为节点：{clean_id}",
+                    summary=f"Claimed ghost queue as node: {clean_id}",
                 )
                 return {"rev": new_rev, "action": action, "node": new_node}
 
@@ -1459,11 +1459,11 @@ class CockpitStore:
                 if not nid and inline_node:
                     nid = str(inline_node.get("id") or "").strip()
                 if not nid:
-                    raise ValidationError("采纳远端实验时必须提供 node_id 或 id")
+                    raise ValidationError("node_id or id is required to adopt a discovered run")
 
                 existing_ids = {str(n.get("id")) for n in nodes}
                 if nid in existing_ids:
-                    raise ValidationError(f"节点已存在：{nid}")
+                    raise ValidationError(f"Node already exists: {nid}")
 
                 live = self._read_json_unlocked(self.live_path) or {}
                 discovered_list = live.get("discovered_nodes") or []
@@ -1484,11 +1484,11 @@ class CockpitStore:
                     if any(k in body for k in ("title", "plain_name", "remote", "metrics")):
                         src = {"id": nid}
                     else:
-                        raise NotFoundError(f"未在远端发现列表中找到节点：{nid}")
+                        raise NotFoundError(f"Discovered node not found: {nid}")
 
                 final_id = str(src.get("id") or nid).strip()
                 if final_id in existing_ids:
-                    raise ValidationError(f"节点已存在：{final_id}")
+                    raise ValidationError(f"Node already exists: {final_id}")
 
                 stage_ids = [s.get("id") for s in state["stages"]]
                 active_stages = [s.get("id") for s in state["stages"] if not s.get("collapsed_by_default")]
@@ -1511,7 +1511,7 @@ class CockpitStore:
                 if raw_parents is None:
                     raw_parents = []
                 if not isinstance(raw_parents, list):
-                    raise ValidationError("parents 必须是字符串数组")
+                    raise ValidationError("parents must be a list of strings")
                 parents = [str(p).strip() for p in raw_parents if isinstance(p, str) and str(p).strip() in existing_ids]
 
                 pivot_badge = str(body.get("pivot_badge") if "pivot_badge" in body else (src.get("pivot_badge") or "")).strip()
@@ -1575,7 +1575,7 @@ class CockpitStore:
                         None,
                     )
                     if target_branch is None:
-                        raise NotFoundError(f"未找到分支：{branch_id}")
+                        raise NotFoundError(f"Branch not found: {branch_id}")
                     nids = target_branch.setdefault("node_ids", [])
                     if final_id not in nids:
                         nids.append(final_id)
@@ -1587,17 +1587,17 @@ class CockpitStore:
                     harness=harness,
                     action="node.adopt_discovered",
                     target_id=final_id,
-                    summary=f"采纳远端实验节点：{final_id}" + (f" -> 分支 {branch_id}" if branch_id else ""),
+                    summary=f"Adopted discovered run: {final_id}" + (f" -> branch {branch_id}" if branch_id else ""),
                 )
                 return {"rev": new_rev, "action": action, "node": new_node}
 
             if action == "update":
                 nid = str(body.get("id") or "").strip()
                 if not nid:
-                    raise ValidationError("缺少节点 id")
+                    raise ValidationError("Missing node id")
                 target = next((n for n in nodes if str(n.get("id")) == nid), None)
                 if target is None:
-                    raise NotFoundError(f"未找到节点：{nid}")
+                    raise NotFoundError(f"Node not found: {nid}")
 
                 existing_ids = {str(n.get("id")) for n in nodes}
                 stage_ids = [s.get("id") for s in state["stages"]]
@@ -1667,7 +1667,7 @@ class CockpitStore:
                         except ValueError as exc:
                             raise ValidationError(str(exc)) from exc
                         if not norm_st:
-                            raise ValidationError(f"非法状态值：{val}")
+                            raise ValidationError(f"Invalid status: {val}")
                         if norm_st == "invalidated":
                             _enter_graveyard()
                         else:
@@ -1675,7 +1675,7 @@ class CockpitStore:
                             target["local_status_updated_at"] = stamp
                     elif key == "priority":
                         if not isinstance(val, str) or val.strip() not in PRIORITY_VALUES:
-                            raise ValidationError(f"非法优先级：{val}")
+                            raise ValidationError(f"Invalid priority: {val}")
                         target["priority"] = val.strip()
                     elif key == "stage":
                         if isinstance(val, str) and (not stage_ids or val in stage_ids):
@@ -1687,7 +1687,7 @@ class CockpitStore:
                                 target["stage"] = val
                     elif key == "parents":
                         if not isinstance(val, list):
-                            raise ValidationError("parents 必须是字符串数组")
+                            raise ValidationError("parents must be a list of strings")
                         cleaned = []
                         for p in val:
                             if isinstance(p, str):
@@ -1697,11 +1697,11 @@ class CockpitStore:
                         target["parents"] = cleaned
                     elif key == "caveats":
                         if not isinstance(val, list):
-                            raise ValidationError("caveats 必须是字符串数组")
+                            raise ValidationError("caveats must be a list of strings")
                         target["caveats"] = [str(x).strip() for x in val if str(x).strip()]
                     elif key == "metrics":
                         if not isinstance(val, dict):
-                            raise ValidationError("metrics 必须是对象")
+                            raise ValidationError("metrics must be an object")
                         base_m = target.setdefault("metrics", {})
                         if not isinstance(base_m, dict):
                             base_m = {}
@@ -1725,7 +1725,7 @@ class CockpitStore:
                         elif isinstance(val, str):
                             target[key] = val.strip()
                         else:
-                            raise ValidationError(f"{key} 必须是字符串或 null")
+                            raise ValidationError(f"{key} must be a string or null")
                     elif key in ("stats", "hyperparams", "params", "old_vs_truth"):
                         if val is None or isinstance(val, dict):
                             if key == "params":
@@ -1763,14 +1763,14 @@ class CockpitStore:
                         elif isinstance(val, dict):
                             target["signal"] = normalize_signal(val)
                         else:
-                            raise ValidationError("signal 必须是对象或 null")
+                            raise ValidationError("signal must be an object or null")
                     elif key in ("breakdowns", "failure_modes", "artifacts"):
                         if val is None:
                             target[key] = []
                         elif isinstance(val, list):
                             target[key] = val
                         else:
-                            raise ValidationError(f"{key} 必须是数组或 null")
+                            raise ValidationError(f"{key} must be a list or null")
                     elif key == "highlighted":
                         target["highlighted"] = bool(val)
                         if target["highlighted"] and not target.get("highlight_color"):
@@ -1778,7 +1778,7 @@ class CockpitStore:
                     elif key == "highlight_color":
                         c = str(val or "").strip().lower()
                         if c not in HIGHLIGHT_COLORS:
-                            raise ValidationError(f"非法高亮颜色：{val}（仅支持 amber/emerald/sky/rose）")
+                            raise ValidationError(f"Invalid highlight color: {val} (allowed: amber/emerald/sky/rose)")
                         target["highlight_color"] = c
                     elif key == "highlight_note":
                         target["highlight_note"] = strip_surrogates(val).strip()[:240]
@@ -1796,11 +1796,11 @@ class CockpitStore:
                     harness=harness,
                     action="node.update",
                     target_id=nid,
-                    summary=f"更新节点 {nid} (status={target.get('status')})",
+                    summary=f"Updated node {nid} (status={target.get('status')})",
                 )
                 return {"rev": new_rev, "action": action, "node": target}
 
-            raise ValidationError(f"不支持的 action：{action}")
+            raise ValidationError(f"Unsupported action: {action}")
 
         result = self._with_state_lock(True, _mutate)
         return {"ok": True, **result, "data": self.get_merged_payload()}
@@ -2213,11 +2213,11 @@ class CockpitStore:
 
             sid = str(body.get("session_id") or "").strip()
             if not sid:
-                raise ValidationError("session_id 必填且不能为空")
+                raise ValidationError("session_id is required and cannot be empty")
 
             harness = str(body.get("harness") or "cli").strip().lower()
             if harness not in SESSION_HARNESSES:
-                raise ValidationError(f"非法 harness：{harness}，允许值：{sorted(SESSION_HARNESSES)}")
+                raise ValidationError(f"Invalid harness: {harness}; allowed: {sorted(SESSION_HARNESSES)}")
 
             label = str(body.get("label") or sid).strip()
             intent = str(body.get("intent") or "").strip()
@@ -2232,7 +2232,7 @@ class CockpitStore:
             if raw_ttl is None:
                 ttl_sec = 3600
             elif isinstance(raw_ttl, bool) or not isinstance(raw_ttl, int) or raw_ttl <= 0:
-                raise ValidationError("ttl_sec 必须是正整数")
+                raise ValidationError("ttl_sec must be a positive integer")
             else:
                 ttl_sec = raw_ttl
 
@@ -2314,12 +2314,12 @@ class CockpitStore:
 
             sid = str(body.get("session_id") or "").strip()
             if not sid:
-                raise ValidationError("session_id 必填且不能为空")
+                raise ValidationError("session_id is required and cannot be empty")
 
             sessions = state.setdefault("sessions", [])
             sess = next((s for s in sessions if isinstance(s, dict) and s.get("session_id") == sid), None)
             if sess is None:
-                raise NotFoundError(f"未找到会话：{sid}")
+                raise NotFoundError(f"Session not found: {sid}")
 
             to_sid = str(body.get("to_session_id") or "").strip() or None
             branch_id = str(body.get("branch_id") or "").strip() or None
@@ -2336,7 +2336,7 @@ class CockpitStore:
                     None,
                 )
                 if target_branch is None:
-                    raise NotFoundError(f"未找到分支：{branch_id}")
+                    raise NotFoundError(f"Branch not found: {branch_id}")
 
                 if isinstance(append_finding, str) and append_finding.strip():
                     finding_text = append_finding.strip()
@@ -2364,7 +2364,7 @@ class CockpitStore:
                     target_branch["owner_session_id"] = None
                 target_branch["updated_at"] = stamp
 
-            note_parts = [p for p in (summary, f"下一步: {next_step}" if next_step else "") if p]
+            note_parts = [p for p in (summary, f"Next: {next_step}" if next_step else "") if p]
             handoff_note = " | ".join(note_parts)
 
             sess["status"] = "closed" if close_session else "handed_off"
@@ -2407,12 +2407,12 @@ class CockpitStore:
 
             sid = str(body.get("session_id") or "").strip()
             if not sid:
-                raise ValidationError("session_id 必填且不能为空")
+                raise ValidationError("session_id is required and cannot be empty")
 
             sessions = state.setdefault("sessions", [])
             sess = next((s for s in sessions if isinstance(s, dict) and s.get("session_id") == sid), None)
             if sess is None:
-                raise NotFoundError(f"未找到会话：{sid}")
+                raise NotFoundError(f"Session not found: {sid}")
 
             stamp = now_iso()
             sess["status"] = "closed"
@@ -2497,11 +2497,11 @@ class CockpitStore:
             if created:
                 claim = body.get("claim")
                 if not isinstance(claim, str) or not claim.strip():
-                    raise ValidationError("新建信念时 claim 必填且不能为空")
+                    raise ValidationError("claim is required when creating a belief")
                 if raw_id:
                     bel_id = ID_CLEAN_RE.sub("_", raw_id).strip("._-")[:64]
                     if not bel_id:
-                        raise ValidationError("非法的信念 id")
+                        raise ValidationError("Invalid belief id")
                 else:
                     bel_id = f"bel_{uuid.uuid4().hex[:8]}"
                     while bel_id in by_id:
@@ -2545,7 +2545,7 @@ class CockpitStore:
                 assert target is not None
                 if "claim" in body and body.get("claim") is not None:
                     if not isinstance(body["claim"], str) or not body["claim"].strip():
-                        raise ValidationError("claim 不能为空")
+                        raise ValidationError("claim cannot be empty")
                     target["claim"] = body["claim"].strip()
                 if "status" in body and body.get("status") is not None:
                     try:
@@ -2555,7 +2555,7 @@ class CockpitStore:
                 if "confidence" in body and body.get("confidence") is not None:
                     raw_c = body["confidence"]
                     if isinstance(raw_c, bool) or not isinstance(raw_c, (int, float)):
-                        raise ValidationError("confidence 必须是 0..1 之间的数字")
+                        raise ValidationError("confidence must be a number in [0, 1]")
                     target["confidence"] = round(max(0.0, min(1.0, float(raw_c))), 3)
                 for list_key in ("branch_ids", "supporting_nodes", "contradicting_nodes", "tags"):
                     if list_key in body and body.get(list_key) is not None:
@@ -2582,7 +2582,7 @@ class CockpitStore:
                 ev_kind_raw = (ev_obj or {}).get("kind") if isinstance(ev_obj, dict) else body.get("evidence_kind")
                 ev_kind = str(ev_kind_raw or "note").strip().lower()
                 if ev_kind not in BELIEF_EVIDENCE_KINDS:
-                    raise ValidationError(f"非法证据类型：{ev_kind}，允许值：{sorted(BELIEF_EVIDENCE_KINDS)}")
+                    raise ValidationError(f"Invalid evidence_kind: {ev_kind}; allowed: {sorted(BELIEF_EVIDENCE_KINDS)}")
                 ev_node = str(
                     ((ev_obj or {}).get("node_id") if isinstance(ev_obj, dict) else body.get("evidence_node")) or ""
                 ).strip()
@@ -2648,19 +2648,19 @@ class CockpitStore:
             self._check_expected_rev_unlocked(state, body.get("expected_rev"))
             bel_id = str(body.get("id") or "").strip()
             if not bel_id:
-                raise ValidationError("缺少信念 id")
+                raise ValidationError("Missing belief id")
             beliefs = state.setdefault("beliefs", [])
             before = len(beliefs)
             state["beliefs"] = [b for b in beliefs if not (isinstance(b, dict) and str(b.get("id")) == bel_id)]
             if len(state["beliefs"]) == before:
-                raise NotFoundError(f"未找到信念：{bel_id}")
+                raise NotFoundError(f"Belief not found: {bel_id}")
             new_rev = self._commit_unlocked(
                 state,
                 session_id=session_id,
                 harness=harness,
                 action="belief.delete",
                 target_id=bel_id,
-                summary=f"删除信念：{bel_id}",
+                summary=f"Deleted belief: {bel_id}",
             )
             return {"rev": new_rev, "deleted_id": bel_id}
 
@@ -2671,11 +2671,11 @@ class CockpitStore:
         """Record a low-friction Research Memory experience/action/observation with secret redaction."""
         summary_raw = body.get("summary")
         if not isinstance(summary_raw, str) or not summary_raw.strip():
-            raise ValidationError("summary 必填且不能为空")
+            raise ValidationError("summary is required and cannot be empty")
 
         kind = str(body.get("kind") or "action").strip().lower()
         if kind not in MEMORY_EVENT_KINDS:
-            raise ValidationError(f"非法记忆类型 kind：{kind}，允许值：{sorted(MEMORY_EVENT_KINDS)}")
+            raise ValidationError(f"Invalid memory event kind: {kind}; allowed: {sorted(MEMORY_EVENT_KINDS)}")
 
         session_id = str(body.get("session_id") or "").strip() or None
         harness = str(body.get("harness") or "").strip() or None
@@ -2693,7 +2693,7 @@ class CockpitStore:
             raise ValidationError(str(exc)) from exc
 
         if evidence_kind and evidence_kind not in BELIEF_EVIDENCE_KINDS:
-            raise ValidationError(f"非法 evidence_kind：{evidence_kind}，允许值：{sorted(BELIEF_EVIDENCE_KINDS)}")
+            raise ValidationError(f"Invalid evidence_kind: {evidence_kind}; allowed: {sorted(BELIEF_EVIDENCE_KINDS)}")
 
         def _mutate():
             state = self._load_state_unlocked()
@@ -2711,7 +2711,7 @@ class CockpitStore:
                     None,
                 )
                 if target_branch is None:
-                    raise NotFoundError(f"未找到分支：{branch_id}")
+                    raise NotFoundError(f"Branch not found: {branch_id}")
                 if append_finding:
                     findings = target_branch.get("findings")
                     if not isinstance(findings, list):
@@ -2862,7 +2862,7 @@ class CockpitStore:
     def update_charter(self, body: dict[str, Any]) -> dict[str, Any]:
         """CAS-protected update for overview.charter (Project Charter: Motivation/Survey/Consensus/Goals)."""
         if not isinstance(body, dict):
-            raise ValidationError("请求体必须是 JSON 对象")
+            raise ValidationError("Request body must be a JSON object")
         session_id = str(body.get("session_id") or "").strip() or None
         harness = str(body.get("harness") or "").strip() or None
 
@@ -2876,7 +2876,7 @@ class CockpitStore:
             elif isinstance(raw_charter, dict):
                 norm_ch = normalize_charter(raw_charter)
             else:
-                raise ValidationError("charter 必须是对象或 null")
+                raise ValidationError("charter must be an object or null")
 
             ov = state.get("overview")
             if not isinstance(ov, dict):
@@ -2895,7 +2895,7 @@ class CockpitStore:
                 harness=harness,
                 action="charter.update",
                 target_id="overview.charter",
-                summary="更新项目立项前置 (Motivation / Survey / Consensus / Goals)",
+                summary="Updated project charter (Motivation / Survey / Consensus / Goals)",
             )
             return {"rev": new_rev, "charter": ov.get("charter")}
 
@@ -2907,7 +2907,7 @@ class CockpitStore:
         payload_in = body if isinstance(body, dict) else {}
         bid = str(branch_id or payload_in.get("id") or "").strip()
         if not bid:
-            raise ValidationError("缺少分支 id")
+            raise ValidationError("Missing branch id")
         session_id = str(payload_in.get("session_id") or "").strip() or None
         harness = str(payload_in.get("harness") or "").strip() or None
 
@@ -2917,7 +2917,7 @@ class CockpitStore:
             branches = state.setdefault("branches", [])
             target = next((b for b in branches if isinstance(b, dict) and str(b.get("id")) == bid), None)
             if target is None:
-                raise NotFoundError(f"未找到分支：{bid}")
+                raise NotFoundError(f"Branch not found: {bid}")
 
             if "highlighted" in payload_in:
                 new_hl = bool(payload_in.get("highlighted"))
@@ -2928,7 +2928,7 @@ class CockpitStore:
             if "highlight_color" in payload_in and payload_in.get("highlight_color") is not None:
                 c = str(payload_in.get("highlight_color") or "").strip().lower()
                 if c not in HIGHLIGHT_COLORS:
-                    raise ValidationError(f"非法高亮颜色：{payload_in.get('highlight_color')}")
+                    raise ValidationError(f"Invalid highlight_color: {payload_in.get('highlight_color')}")
                 target["highlight_color"] = c
             elif new_hl and not target.get("highlight_color"):
                 target["highlight_color"] = "amber"
@@ -2937,7 +2937,7 @@ class CockpitStore:
                 target["highlight_note"] = strip_surrogates(payload_in.get("highlight_note")).strip()[:240]
 
             target["updated_at"] = now_iso()
-            action_lbl = "标亮分支" if new_hl else "取消标亮分支"
+            action_lbl = "Starred branch" if new_hl else "Unstarred branch"
             new_rev = self._commit_unlocked(
                 state,
                 session_id=session_id,
@@ -2956,7 +2956,7 @@ class CockpitStore:
         payload_in = body if isinstance(body, dict) else {}
         nid = str(node_id or payload_in.get("id") or "").strip()
         if not nid:
-            raise ValidationError("缺少节点 id")
+            raise ValidationError("Missing node id")
         session_id = str(payload_in.get("session_id") or "").strip() or None
         harness = str(payload_in.get("harness") or "").strip() or None
 
@@ -2966,7 +2966,7 @@ class CockpitStore:
             nodes = state.setdefault("nodes", [])
             target = next((n for n in nodes if isinstance(n, dict) and str(n.get("id")) == nid), None)
             if target is None:
-                raise NotFoundError(f"未找到节点：{nid}")
+                raise NotFoundError(f"Node not found: {nid}")
 
             if "highlighted" in payload_in:
                 new_hl = bool(payload_in.get("highlighted"))
@@ -2977,7 +2977,7 @@ class CockpitStore:
             if "highlight_color" in payload_in and payload_in.get("highlight_color") is not None:
                 c = str(payload_in.get("highlight_color") or "").strip().lower()
                 if c not in HIGHLIGHT_COLORS:
-                    raise ValidationError(f"非法高亮颜色：{payload_in.get('highlight_color')}")
+                    raise ValidationError(f"Invalid highlight_color: {payload_in.get('highlight_color')}")
                 target["highlight_color"] = c
             elif new_hl and not target.get("highlight_color"):
                 target["highlight_color"] = "amber"
@@ -2985,7 +2985,7 @@ class CockpitStore:
             if "highlight_note" in payload_in:
                 target["highlight_note"] = strip_surrogates(payload_in.get("highlight_note")).strip()[:240]
 
-            action_lbl = "标亮节点" if new_hl else "取消标亮节点"
+            action_lbl = "Starred node" if new_hl else "Unstarred node"
             new_rev = self._commit_unlocked(
                 state,
                 session_id=session_id,
@@ -3014,14 +3014,14 @@ class CockpitStore:
     def create_highlight(self, body: dict[str, Any]) -> dict[str, Any]:
         """CAS-protected creation of a reader-style text highlight / annotation (Highlight B)."""
         if not isinstance(body, dict):
-            raise ValidationError("请求体必须是 JSON 对象")
+            raise ValidationError("Request body must be a JSON object")
         quote = str(body.get("quote") or "").strip()
         if len(quote) < 2:
-            raise ValidationError("划词文本 quote 至少需要 2 个字符")
+            raise ValidationError("Highlight quote must be at least 2 characters")
         if "color" in body and body.get("color") is not None:
             c = str(body.get("color") or "").strip().lower()
             if c not in HIGHLIGHT_COLORS:
-                raise ValidationError(f"非法高亮颜色：{body.get('color')}（仅支持 amber/emerald/sky/rose）")
+                raise ValidationError(f"Invalid highlight color: {body.get('color')} (allowed: amber/emerald/sky/rose)")
         session_id = str(body.get("session_id") or "").strip() or None
         harness = str(body.get("harness") or "").strip() or None
 
@@ -3031,7 +3031,7 @@ class CockpitStore:
             stamp = now_iso()
             rec = normalize_highlight_record(body, stamp)
             if rec is None:
-                raise ValidationError("无效的划词高亮记录")
+                raise ValidationError("Invalid highlight record")
             hls = state.setdefault("highlights", [])
             existing_ids = {str(h.get("id")) for h in hls if isinstance(h, dict)}
             while rec["id"] in existing_ids:
@@ -3044,7 +3044,7 @@ class CockpitStore:
                 harness=harness,
                 action="highlight.create",
                 target_id=rec["id"],
-                summary=f"划词高亮 [{rec['color']}]: {rec['quote'][:60]}",
+                summary=f"Created highlight [{rec['color']}]: {rec['quote'][:60]}",
             )
             saved = next((h for h in state.get("highlights", []) if h.get("id") == rec["id"]), rec)
             return {"rev": new_rev, "highlight": saved}
@@ -3055,10 +3055,10 @@ class CockpitStore:
     def update_highlight(self, hl_id: str, body: dict[str, Any]) -> dict[str, Any]:
         """CAS-protected update (color / note) of an existing text highlight."""
         if not isinstance(body, dict):
-            raise ValidationError("请求体必须是 JSON 对象")
+            raise ValidationError("Request body must be a JSON object")
         hid = str(hl_id or body.get("id") or "").strip()
         if not hid:
-            raise ValidationError("缺少高亮 id")
+            raise ValidationError("Missing highlight id")
         session_id = str(body.get("session_id") or "").strip() or None
         harness = str(body.get("harness") or "").strip() or None
 
@@ -3068,11 +3068,11 @@ class CockpitStore:
             hls = state.setdefault("highlights", [])
             target = next((h for h in hls if isinstance(h, dict) and str(h.get("id")) == hid), None)
             if target is None:
-                raise NotFoundError(f"未找到划词高亮：{hid}")
+                raise NotFoundError(f"Highlight not found: {hid}")
             if "color" in body and body.get("color") is not None:
                 c = str(body.get("color") or "").strip().lower()
                 if c not in HIGHLIGHT_COLORS:
-                    raise ValidationError(f"非法高亮颜色：{body.get('color')}")
+                    raise ValidationError(f"Invalid highlight color: {body.get('color')}")
                 target["color"] = c
             if "note" in body:
                 target["note"] = strip_surrogates(body.get("note")).strip()[:500]
@@ -3082,7 +3082,7 @@ class CockpitStore:
                 harness=harness,
                 action="highlight.update",
                 target_id=hid,
-                summary=f"更新划词高亮 {hid} ({target.get('color')})",
+                summary=f"Updated highlight {hid} ({target.get('color')})",
             )
             return {"rev": new_rev, "highlight": target}
 
@@ -3094,7 +3094,7 @@ class CockpitStore:
         payload_in = body if isinstance(body, dict) else {}
         hid = str(hl_id or payload_in.get("id") or "").strip()
         if not hid:
-            raise ValidationError("缺少高亮 id")
+            raise ValidationError("Missing highlight id")
         session_id = str(payload_in.get("session_id") or "").strip() or None
         harness = str(payload_in.get("harness") or "").strip() or None
 
@@ -3104,7 +3104,7 @@ class CockpitStore:
             hls = state.setdefault("highlights", [])
             idx = next((i for i, h in enumerate(hls) if isinstance(h, dict) and str(h.get("id")) == hid), None)
             if idx is None:
-                raise NotFoundError(f"未找到划词高亮：{hid}")
+                raise NotFoundError(f"Highlight not found: {hid}")
             removed = hls.pop(idx)
             new_rev = self._commit_unlocked(
                 state,
@@ -3112,7 +3112,7 @@ class CockpitStore:
                 harness=harness,
                 action="highlight.delete",
                 target_id=hid,
-                summary=f"删除划词高亮 {hid}",
+                summary=f"Deleted highlight {hid}",
             )
             return {"rev": new_rev, "deleted": removed}
 
@@ -3222,13 +3222,15 @@ class CockpitStore:
 
         text = "\n".join(lines)
         if len(text) > max_chars:
-            text = text[: max_chars - 15].rstrip() + "\n... (truncated)"
+            suffix = "\n... (truncated)"
+            keep = max(0, max_chars - len(suffix))
+            text = (text[:keep].rstrip() + suffix)[:max_chars]
         return text
 
     def export_static_html(self) -> tuple[str, str]:
         html_file = self.resolve_html_path()
         if not html_file.exists():
-            raise FileNotFoundError("找不到 index.html")
+            raise FileNotFoundError("index.html not found")
         raw_html = html_file.read_text(encoding="utf-8")
 
         def _find_static(name: str) -> Path | None:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import re
 import shutil
 import tempfile
 import threading
@@ -155,10 +156,16 @@ class TestBrowserE2E(unittest.TestCase):
             page.keyboard.press("d")
             self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
 
-            # 9. Branch Drawer: Takeaway, structured findings, collapsed execution notes, AND inline + Log Run!
+            # 9. Branch Drawer: Takeaway, structured findings, collapsed execution notes, inline + Log Run,
+            #    AND verify zero unintended CJK leakage in English mode + .drawer-toc flex-shrink: 0!
+            cjk_re = re.compile(r"[\u4e00-\u9fff]")
+            self.assertEqual(page.locator("#tree-controls-right #btn-create-branch").count(), 0)
             page.locator('[data-inspect-branch="br_baseline"]').first.click()
             page.wait_for_selector("#drawer.open .drawer-takeaway-card")
             self.assertGreaterEqual(page.locator("#drawer-content .finding-tag").count(), 2)
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in English Branch Drawer")
+            toc_shrink = page.evaluate("getComputedStyle(document.querySelector('.drawer-toc')).flexShrink")
+            self.assertEqual(toc_shrink, "0")
             page.click("#branch-log-run-fold summary")
             page.fill('#branch-log-run-form input[name="id"]', "E2E_LOGGED_RUN")
             page.fill('#branch-log-run-form input[name="primary_num"]', "38")
@@ -168,19 +175,37 @@ class TestBrowserE2E(unittest.TestCase):
             page.wait_for_timeout(350)
             self.assertIn("E2E_LOGGED_RUN", page.locator("#drawer-content").inner_text())
 
-            # Click the newly logged run -> open Node Drawer -> verify params -> Move to Graveyard!
+            # Click the newly logged run -> open Node Drawer -> verify params, zero CJK leak -> Move to Graveyard!
             page.locator('[data-branch-open-node="E2E_LOGGED_RUN"]').first.click()
             page.wait_for_selector("#drawer.open #btn-copy-ctx")
             drawer_txt = page.locator("#drawer-content").inner_text()
             self.assertIn("lr", drawer_txt)
             self.assertIn("0.0001", drawer_txt)
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in English Node Drawer")
             page.locator("#drawer-content details.drawer-fold summary").last.click()
             page.wait_for_selector("#grave-reason-input")
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in expanded English Node Edit form")
             page.fill("#grave-reason-input", "E2E synthetic leak test")
             page.fill("#grave-myth-input", "76% looked high")
             page.fill("#grave-truth-input", "Synthetic E2E leak")
             page.click("#btn-move-grave")
             page.wait_for_timeout(350)
+            page.click("#drawer-close")
+            page.wait_for_timeout(80)
+
+            # Verify Sessions Drawer & Memory Drawer (including quick belief status select) have zero CJK leak in English mode
+            page.click("#btn-tools-menu")
+            page.wait_for_selector("#tools-dropdown-menu.open")
+            page.click("#btn-sessions")
+            page.wait_for_selector("#drawer.open #session-claim-form")
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in English Sessions Drawer")
+            page.click("#drawer-close")
+            page.wait_for_timeout(80)
+            page.keyboard.press("m")
+            page.wait_for_selector("#drawer.open .mem-tabs")
+            page.click('[data-mem-tab="beliefs"]')
+            page.wait_for_selector("#drawer.open .belief-card [data-belief-status]")
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in English Memory Drawer")
             page.click("#drawer-close")
             page.wait_for_timeout(80)
 
@@ -204,26 +229,30 @@ class TestBrowserE2E(unittest.TestCase):
             self.assertGreaterEqual(cbs.count(), 2)
             cbs.nth(0).check()
             cbs.nth(1).check()
-            page.wait_for_selector("#compare-diff-panel")
+            page.wait_for_selector("#compare-charts-group #compare-diff-panel")
             self.assertIn("METRICS DIFF", page.locator("#compare-diff-panel").inner_text().upper())
+            self.assertIsNone(cjk_re.search(page.locator("#view-compare").inner_text()), "Unexpected CJK in English Compare tab")
             page.click("#btn-diff-clear")
             self.assertEqual(page.locator("#compare-diff-panel").count(), 0)
 
-            # 12. Tab 4 Overview Charter edit + verify NO intrusive text-selection popup (#hl-sel-bar removed)
+            # 12. Tab 4 Overview Charter edit + verify NO intrusive text-selection popup (#hl-sel-bar removed) + zero CJK leak
             page.keyboard.press("4")
             page.wait_for_selector("#ov-charter-panel .ov-charter-grid")
             self.assertEqual(page.locator("#hl-sel-bar").count(), 0)
+            self.assertIsNone(cjk_re.search(page.locator("#view-overview").inner_text()), "Unexpected CJK in English Overview tab")
             page.click("#btn-edit-charter")
             page.wait_for_selector("#charter-edit-form input[name='mot_headline']")
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in English Charter Drawer")
             page.fill("#charter-edit-form input[name='mot_headline']", "E2E Updated Charter Motivation")
             page.click("#charter-edit-form button[type='submit']")
             page.wait_for_timeout(300)
             self.assertIn("E2E Updated Charter Motivation", page.locator("#ov-charter-panel").inner_text())
 
-            # 13. Tab 3 Ops & Graveyard (contains our newly invalidated E2E_LOGGED_RUN + OLD_WEB_LEAK)
+            # 13. Tab 3 Ops & Graveyard (contains our newly invalidated E2E_LOGGED_RUN + OLD_WEB_LEAK) + zero CJK leak
             page.keyboard.press("3")
             page.wait_for_selector("#ops-hints-panel")
             ops_txt = page.locator("#view-ops").inner_text()
+            self.assertIsNone(cjk_re.search(ops_txt), "Unexpected CJK in English Ops tab")
             self.assertIn("OLD_WEB_LEAK", ops_txt)
             self.assertIn("E2E_LOGGED_RUN", ops_txt)
 

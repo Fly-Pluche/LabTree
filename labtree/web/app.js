@@ -4,13 +4,13 @@
   const DEFAULT_META = {
     project: "project",
     title: "Experiment Cockpit",
-    remote_label: "远端同步",
-    refresh_button_label: "刷新远端",
+    remote_label: "Live Sync",
+    refresh_button_label: "Refresh Live",
     tab_labels: {
-      overview: "🧭 接手必读",
-      tree: "🌳 实验分支树",
-      compare: "📊 指标对比",
-      ops: "🖥️ 远端队列 & 墓地",
+      overview: "🧭 Onboarding",
+      tree: "🌳 Branch Tree",
+      compare: "📊 Compare",
+      ops: "🖥️ Ops & Graveyard",
     },
     primary_metric: {
       kind: "ratio",
@@ -24,9 +24,9 @@
     },
     secondary_metrics: [],
     small_sample_threshold: 0,
-    small_sample_label: "小样本",
-    baseline_label: "基线",
-    matrix_default_corner: "行\\列",
+    small_sample_label: "Small n",
+    baseline_label: "Baseline",
+    matrix_default_corner: "Row\\Col",
   };
 
   const NODE_STATUS_META = {
@@ -604,10 +604,11 @@
       ? items.filter((g) => g && g.scope === ui.glossaryScope)
       : items;
 
+    const defCat = L("通用", "General");
     const cats = [];
     const seenCat = new Set();
     for (const g of scopePool) {
-      const c = String(g.category || "通用").trim();
+      const c = String(g.category || defCat).trim();
       if (c && !seenCat.has(c)) { seenCat.add(c); cats.push(c); }
     }
     if (ui.glossaryCategory !== "all" && !seenCat.has(ui.glossaryCategory)) {
@@ -627,7 +628,7 @@
         <div class="glossary-cat-row">
           <button type="button" class="filter-pill ${ui.glossaryCategory === "all" ? "active" : ""}" data-gcat="all">${L("全部分类", "All Categories")} <span class="cnt mono">${scopePool.length}</span></button>
           ${cats.map((c) => {
-            const n = scopePool.filter((g) => String(g.category || "通用").trim() === c).length;
+            const n = scopePool.filter((g) => String(g.category || defCat).trim() === c).length;
             return `<button type="button" class="filter-pill ${ui.glossaryCategory === c ? "active" : ""}" data-gcat="${esc(c)}">${esc(c)} <span class="cnt mono">${n}</span></button>`;
           }).join("")}
         </div>`;
@@ -650,7 +651,7 @@
     const q = (ui.glossaryQuery || "").trim().toLowerCase();
     const scored = [];
     scopePool.forEach((g, origIdx) => {
-      const c = String(g.category || "通用").trim();
+      const c = String(g.category || defCat).trim();
       if (ui.glossaryCategory !== "all" && c !== ui.glossaryCategory) return;
       const aliases = Array.isArray(g.aliases) ? g.aliases : [];
       const related = Array.isArray(g.related) ? g.related : [];
@@ -1127,14 +1128,6 @@
   }
 
   function ensureHlPopovers() {
-    let selBar = $("hl-sel-bar");
-    if (!selBar) {
-      selBar = document.createElement("div");
-      selBar.id = "hl-sel-bar";
-      selBar.className = "hl-sel-bar";
-      selBar.setAttribute("aria-hidden", "true");
-      document.body.appendChild(selBar);
-    }
     let markPop = $("hl-mark-pop");
     if (!markPop) {
       markPop = document.createElement("div");
@@ -1143,21 +1136,11 @@
       markPop.setAttribute("aria-hidden", "true");
       document.body.appendChild(markPop);
     }
-    return { selBar, markPop };
+    return { markPop };
   }
 
-  let _pendingSel = null;
   let _activeMarkHlId = null;
   let _markPopOpenedAt = 0;
-
-  function hideSelBar() {
-    const el = $("hl-sel-bar");
-    if (el) {
-      el.classList.remove("show");
-      el.setAttribute("aria-hidden", "true");
-    }
-    _pendingSel = null;
-  }
 
   function hideMarkPop() {
     const el = $("hl-mark-pop");
@@ -1307,103 +1290,6 @@
     }
   }
 
-  function resolveSelectionScope(node) {
-    const el = node && node.nodeType === 1 ? node : (node && node.parentElement);
-    if (!el) return null;
-    if (el.closest(HL_SKIP_SEL)) return null;
-    const glossBody = el.closest("#glossary-list-body");
-    if (glossBody) {
-      return { rootEl: glossBody, tab: ui.activeTab, scope_kind: "glossary", scope_id: "" };
-    }
-    const drawerContent = el.closest("#drawer-content");
-    if (drawerContent) {
-      if (ui.drawerMode === "branch" && ui.selectedBranchId) {
-        return { rootEl: drawerContent, tab: ui.activeTab, scope_kind: "branch_drawer", scope_id: ui.selectedBranchId };
-      }
-      if (ui.drawerMode === "node" && ui.selectedNodeId) {
-        return { rootEl: drawerContent, tab: ui.activeTab, scope_kind: "node_drawer", scope_id: ui.selectedNodeId };
-      }
-      return null;
-    }
-    const tabSec = el.closest("#view-overview, #view-tree, #view-compare, #view-ops");
-    if (tabSec && tabSec.id) {
-      const tabName = tabSec.id.replace(/^view-/, "");
-      return { rootEl: tabSec, tab: tabName, scope_kind: "tab", scope_id: "" };
-    }
-    return null;
-  }
-
-  function stripLoneSurrogates(val) {
-    const s = String(val || "");
-    let out = "";
-    for (let i = 0; i < s.length; i++) {
-      const code = s.charCodeAt(i);
-      if (code >= 0xD800 && code <= 0xDBFF) {
-        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
-        if (next >= 0xDC00 && next <= 0xDFFF) {
-          out += s[i] + s[i + 1];
-          i += 1;
-        }
-      } else if (code >= 0xDC00 && code <= 0xDFFF) {
-        // skip unpaired low surrogate
-      } else {
-        out += s[i];
-      }
-    }
-    return out;
-  }
-
-  function extractPrefixSuffix(rootEl, range, quote) {
-    const textNodes = collectReadableTextNodes(rootEl);
-    let full = "";
-    let startGlobal = -1;
-    let endGlobal = -1;
-    for (const tn of textNodes) {
-      const s = full.length;
-      if (tn === range.startContainer) startGlobal = s + range.startOffset;
-      if (tn === range.endContainer) endGlobal = s + range.endOffset;
-      full += tn.nodeValue;
-    }
-    if (startGlobal < 0 || endGlobal <= startGlobal) {
-      const pos = full.indexOf(quote);
-      if (pos >= 0) {
-        startGlobal = pos;
-        endGlobal = pos + quote.length;
-      }
-    }
-    if (startGlobal < 0) return { prefix: "", suffix: "" };
-    const rawSlice = full.slice(startGlobal, endGlobal);
-    const leadTrim = rawSlice.length - rawSlice.trimStart().length;
-    const trailTrim = rawSlice.length - rawSlice.trimEnd().length;
-    let adjStart = startGlobal + leadTrim;
-    let adjEnd = Math.max(adjStart, endGlobal - trailTrim);
-    // Align prefix/suffix slice boundaries to UTF-16 surrogate pairs so 4-byte emoji (e.g. 🔒) are never split!
-    let pStart = Math.max(0, adjStart - 32);
-    if (pStart > 0 && pStart < adjStart) {
-      const c = full.charCodeAt(pStart);
-      if (c >= 0xDC00 && c <= 0xDFFF) pStart += 1;
-    }
-    let pEnd = adjStart;
-    if (pEnd > pStart) {
-      const c = full.charCodeAt(pEnd - 1);
-      if (c >= 0xD800 && c <= 0xDBFF) pEnd -= 1;
-    }
-    let sStart = adjEnd;
-    if (sStart < full.length) {
-      const c = full.charCodeAt(sStart);
-      if (c >= 0xDC00 && c <= 0xDFFF) sStart += 1;
-    }
-    let sEnd = Math.min(full.length, sStart + 32);
-    if (sEnd > sStart) {
-      const c = full.charCodeAt(sEnd - 1);
-      if (c >= 0xD800 && c <= 0xDBFF) sEnd -= 1;
-    }
-    return {
-      prefix: stripLoneSurrogates(full.slice(pStart, pEnd)),
-      suffix: stripLoneSurrogates(full.slice(sStart, sEnd)),
-    };
-  }
-
   function positionFloatingBox(boxEl, rect, preferAbove = true) {
     boxEl.classList.add("show");
     boxEl.setAttribute("aria-hidden", "false");
@@ -1418,107 +1304,12 @@
     boxEl.style.top = `${Math.round(top)}px`;
   }
 
-  async function saveNewTextHighlight(color, note = "") {
-    if (!_pendingSel || ui.staticMode) return;
-    const snap = _pendingSel;
-    hideSelBar();
-    try { window.getSelection().removeAllRanges(); } catch {}
-    await postJson(
-      "/api/highlights",
-      {
-        tab: snap.tab,
-        scope_kind: snap.scope_kind,
-        scope_id: snap.scope_id,
-        quote: stripLoneSurrogates(snap.quote),
-        prefix: stripLoneSurrogates(snap.prefix),
-        suffix: stripLoneSurrogates(snap.suffix),
-        color: hlColorOf(color),
-        note: stripLoneSurrogates(note).trim(),
-        expected_rev: getRev(),
-      },
-      { okMsg: note ? L("已保存划词高亮与批注", "Highlight & note saved") : L("已保存划词高亮", "Highlight saved") }
-    );
-  }
-
-  function renderSelBar(rect, expandNote = false, selectedColor = "amber") {
-    const { selBar } = ensureHlPopovers();
-    hideMarkPop();
-    const dotsHtml = HL_COLORS.map((c) => `
-      <button type="button" class="hl-dot c-${c} ${expandNote && selectedColor === c ? "active" : ""}" data-sel-color="${c}" title="${esc(hlColorLabel(c))}"></button>
-    `).join("");
-
-    if (!expandNote) {
-      selBar.innerHTML = `
-        <div class="hl-pop-row">
-          <div class="hl-dot-row">${dotsHtml}</div>
-          <span class="hl-pop-sep"></span>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-sel-add-note" style="height:22px;padding:0 7px;font-size:11px;">💬 ${L("加批注", "Note")}</button>
-        </div>`;
-      selBar.querySelectorAll("[data-sel-color]").forEach((btn) => {
-        btn.addEventListener("mousedown", (e) => e.preventDefault());
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          saveNewTextHighlight(btn.dataset.selColor, "");
-        });
-      });
-      const noteBtn = $("btn-sel-add-note");
-      if (noteBtn) {
-        noteBtn.addEventListener("mousedown", (e) => e.preventDefault());
-        noteBtn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          renderSelBar(rect, true, selectedColor);
-        });
-      }
-    } else {
-      let chosen = hlColorOf(selectedColor);
-      selBar.innerHTML = `
-        <div class="hl-pop-row" style="justify-content:space-between;">
-          <div class="hl-dot-row">${dotsHtml}</div>
-          <span style="font-size:10.5px;color:var(--text-3);">${L("回车保存 · Esc 取消", "Enter save · Esc cancel")}</span>
-        </div>
-        <div class="hl-pop-row">
-          <input type="text" class="hl-pop-note-input" id="hl-sel-note-input" placeholder="${L("写下批注或待核查问题...", "Add annotation note...")}" maxlength="500" />
-        </div>
-        <div class="hl-pop-row" style="justify-content:flex-end;">
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-sel-note-cancel" style="height:24px;">${L("取消", "Cancel")}</button>
-          <button type="button" class="btn btn-sm btn-primary" id="btn-sel-note-save" style="height:24px;">${L("保存高亮", "Save")}</button>
-        </div>`;
-      selBar.querySelectorAll("[data-sel-color]").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          chosen = btn.dataset.selColor;
-          selBar.querySelectorAll("[data-sel-color]").forEach((b) => b.classList.toggle("active", b === btn));
-        });
-      });
-      const inp = $("hl-sel-note-input");
-      const saveBtn = $("btn-sel-note-save");
-      const cancelBtn = $("btn-sel-note-cancel");
-      const doSave = () => saveNewTextHighlight(chosen, inp ? inp.value : "");
-      if (saveBtn) saveBtn.addEventListener("click", (e) => { e.stopPropagation(); doSave(); });
-      if (cancelBtn) cancelBtn.addEventListener("click", (e) => { e.stopPropagation(); hideSelBar(); });
-      if (inp) {
-        inp.addEventListener("keydown", (e) => {
-          if (e.key === "Enter") { e.preventDefault(); doSave(); }
-          else if (e.key === "Escape") { e.preventDefault(); hideSelBar(); }
-        });
-        setTimeout(() => inp.focus(), 10);
-      }
-    }
-    positionFloatingBox(selBar, rect, true);
-  }
-
-  function handleSelectionCheck() {
-    // Global text-selection popup intentionally disabled in v0.3 so selecting/copying text is never interrupted.
-    return;
-  }
-
   function showMarkPopover(markEl) {
     const hid = markEl && markEl.dataset.hlId;
     if (!hid) return;
     const hl = getTextHighlights().find((h) => h && h.id === hid);
     if (!hl) return;
     const { markPop } = ensureHlPopovers();
-    hideSelBar();
     hideTermTooltip();
     _activeMarkHlId = hid;
     _markPopOpenedAt = Date.now();
@@ -1679,7 +1470,6 @@
 
   function jumpToTextHighlight(hl) {
     if (!hl) return;
-    hideSelBar();
     hideMarkPop();
     const targetTab = normHlTab(hl.tab || "tree");
     const tabExists = targetTab === "overview" ? hasOverview() : true;
@@ -1720,25 +1510,25 @@
     const hlBranches = getHighlightedBranches();
     const hlNodes = getHighlightedNodes();
     const textHls = getTextHighlights();
-    const lines = [`# 🖍️ ${title} · 重点高亮与批注汇总`, ""];
+    const lines = [L(`# 🖍️ ${title} · 重点高亮与批注汇总`, `# 🖍️ ${title} · Highlights & Notes`), ""];
     if (hlBranches.length || hlNodes.length) {
-      lines.push("## ⭐ 重点高亮分支与节点");
+      lines.push(L("## ⭐ 重点高亮分支与节点", "## ⭐ Starred Branches & Runs"));
       for (const b of hlBranches) {
         const note = b.highlight_note ? ` — ${b.highlight_note}` : "";
-        lines.push(`- **[分支 · ${hlColorLabel(b.highlight_color)}]** ${b.title} (\`${b.id}\`)${note}`);
+        lines.push(`- **[${L("分支", "Branch")} · ${hlColorLabel(b.highlight_color)}]** ${b.title} (\`${b.id}\`)${note}`);
       }
       for (const n of hlNodes) {
         const note = n.highlight_note ? ` — ${n.highlight_note}` : "";
-        lines.push(`- **[节点 · ${hlColorLabel(n.highlight_color)}]** ${plainName(n)} (\`${n.id}\`, ${fmtPrimaryShort(n)})${note}`);
+        lines.push(`- **[${L("节点", "Run")} · ${hlColorLabel(n.highlight_color)}]** ${plainName(n)} (\`${n.id}\`, ${fmtPrimaryShort(n)})${note}`);
       }
       lines.push("");
     }
     if (textHls.length) {
-      lines.push("## 🖍️ 文本划词高亮与批注");
+      lines.push(L("## 🖍️ 文本划词高亮与批注", "## 🖍️ Saved Text Highlights & Notes"));
       for (const h of textHls) {
         const loc = hlLocationLabel(h);
         lines.push(`- **[${hlColorLabel(h.color)} · ${loc}]** "${h.quote}"`);
-        if (h.note) lines.push(`  - 💬 批注：${h.note}`);
+        if (h.note) lines.push(`  - 💬 ${L("批注：", "Note: ")}${h.note}`);
       }
       lines.push("");
     }
@@ -1746,7 +1536,6 @@
   }
 
   function openHighlightsDrawer() {
-    hideSelBar();
     hideMarkPop();
     ui.selectedNodeId = null;
     ui.selectedBranchId = null;
@@ -1762,8 +1551,8 @@
       <span class="pill pill-muted mono">${totalCnt}</span>
     `;
     $("drawer-subtitle").textContent = L(
-      "持久化保存在 state.json · 选中任意正文或表格文本即可多色标亮与批注",
-      "Persisted in state.json · Select any readable text to highlight & annotate"
+      "持久化保存在 state.json · 汇总已标亮的重点分支、实验节点与历史批注",
+      "Persisted in state.json · Starred branches, runs, and saved annotations"
     );
 
     const filteredText = textHls.filter((h) => {
@@ -2474,8 +2263,8 @@
     if (err && ui.dismissedError !== err) {
       errSlot.innerHTML = `
         <div class="alert-bar">
-          <span>⚠️ ${esc(meta.remote_label)} 刷新提示：${esc(err)}（已保留上次缓存快照）</span>
-          <button type="button" class="btn btn-sm" id="btn-dismiss-err">知道了</button>
+          <span>⚠️ ${esc(meta.remote_label)} ${L("刷新提示：", "refresh notice: ")}${esc(err)}${L("（已保留上次缓存快照）", " (showing last cached snapshot)")}</span>
+          <button type="button" class="btn btn-sm" id="btn-dismiss-err">${L("知道了", "Dismiss")}</button>
         </div>`;
       $("btn-dismiss-err").onclick = () => {
         ui.dismissedError = err;
@@ -2971,7 +2760,7 @@
                     <span style="font-weight:600;color:var(--text-strong);">${esc(w.branch_title)}</span>
                     ${w.ref_id ? `<span class="code-tag">${esc(w.ref_id)}</span>` : ""}
                   </div>
-                  <div class="trap-note">${esc(w.note)}</div>
+                  <div class="trap-note">${esc(L(w.zh_note || w.note, w.note))}</div>
                 </div>
                 <button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("定位 →", "Inspect →")}</button>
               </div>`;
@@ -3007,9 +2796,9 @@
                   <div class="decay-main">
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                       <span class="pill ${sevCls}">${esc(kindLbl[d.kind] || d.kind)}</span>
-                      <span style="font-weight:600;color:var(--text-strong);">${esc(d.title)}</span>
+                      <span style="font-weight:600;color:var(--text-strong);">${esc(L(d.zh_title || d.title, d.title))}</span>
                     </div>
-                    <div class="decay-act">💡 ${esc(d.action)}</div>
+                    <div class="decay-act">💡 ${esc(L(d.zh_action || d.action, d.action))}</div>
                   </div>
                   ${jumpAttr ? `<button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("查看 →", "Open →")}</button>` : ""}
                 </div>`;
@@ -3098,7 +2887,7 @@
       .map((n) => {
         const c = n.metrics[compKey];
         const t = n.metrics[totalKey];
-        return `${plainName(n)} 已暂停 ${c}${isNum(t) ? `/${t}` : ""}`;
+        return `${plainName(n)} ${L("已暂停", "paused")} ${c}${isNum(t) ? `/${t}` : ""}`;
       });
     const queuedHint = ns.queued_hint || story.queued_hint || "";
     const subParts = [...pausedPartial, queuedHint].filter(Boolean);
@@ -3115,11 +2904,11 @@
       const qPct = (qDone !== null && qTotal && qTotal > 0) ? Math.min(100, Math.round((qDone / qTotal) * 100)) : 0;
       const scoreTxt = n && primaryScore(n) !== null
         ? fmtPrimaryLabel(n)
-        : (qDone !== null && qTotal ? `${qDone}/${qTotal}` : "运行中");
+        : (qDone !== null && qTotal ? `${qDone}/${qTotal}` : L("运行中", "Running"));
       const titleTxt = n ? plainName(n) : (spot.rawTask || q.label || q.queue_id);
       const clickAttr = (n && !spot.isDiscovered)
-        ? `data-open-node="${esc(n.id)}" title="点击查看实时详情"`
-        : `data-jump-tab="ops" title="点击查看 ${esc(meta.remote_label)} 实时队列"`;
+        ? `data-open-node="${esc(n.id)}" title="${L("点击查看实时详情", "Click to inspect live run")}"`
+        : `data-jump-tab="ops" title="${L(`点击查看 ${esc(meta.remote_label)} 实时队列`, `Open ${esc(meta.remote_label)} live queues`)}"`;
 
       return `
         <div class="hero-live" ${clickAttr}>
@@ -3133,7 +2922,7 @@
           </div>
           <div class="hero-live-prog">
             <div class="slim-track"><div class="slim-fill" style="width:${qPct}%;background:var(--sky);"></div></div>
-            <span class="mono" style="font-size:11px;color:var(--text-2);white-space:nowrap;">${qTotal ? `${qDone ?? 0}/${qTotal} (${qPct}%)` : "运行中"}</span>
+            <span class="mono" style="font-size:11px;color:var(--text-2);white-space:nowrap;">${qTotal ? `${qDone ?? 0}/${qTotal} (${qPct}%)` : L("运行中", "Running")}</span>
           </div>
           ${subHint ? `<div class="hero-live-hint">${esc(subHint)}</div>` : ""}
         </div>`;
@@ -3142,13 +2931,14 @@
     const n = spot.node;
     const am = n.metrics || {};
     const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.running;
+    const smLabel = nodeStatusLabel(n.status || "running");
     const completed = isNum(am[compKey]) ? am[compKey] : null;
     const total = isNum(am[totalKey]) ? am[totalKey] : null;
     const progPct = (completed !== null && total && total > 0) ? Math.min(100, Math.round((completed / total) * 100)) : 0;
-    const scoreTxt = primaryScore(n) !== null ? fmtPrimaryLabel(n) : sm.label;
-    const progLabel = (completed !== null && total) ? `已跑 ${completed}/${total}` : sm.label;
+    const scoreTxt = primaryScore(n) !== null ? fmtPrimaryLabel(n) : smLabel;
+    const progLabel = (completed !== null && total) ? `${L("已跑", "Done")} ${completed}/${total}` : smLabel;
     const clickAttr = !spot.isDiscovered
-      ? `data-open-node="${esc(n.id)}" title="点击查看实时详情"`
+      ? `data-open-node="${esc(n.id)}" title="${L("点击查看实时详情", "Click to inspect live run")}"`
       : `data-jump-tab="ops"`;
 
     return `
@@ -3156,7 +2946,7 @@
         <div class="hero-live-top">
           <div class="hero-live-name">
             <span class="dot ${sm.dot}"></span>
-            <span style="color:var(--pill-run-text);font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;">${esc(sm.label)}</span>
+            <span style="color:var(--pill-run-text);font-size:11.5px;font-weight:600;white-space:nowrap;flex-shrink:0;">${esc(smLabel)}</span>
             <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(plainName(n))}</span>
           </div>
           <span class="hero-live-score mono">${esc(scoreTxt)}</span>
@@ -3745,22 +3535,22 @@
     const heroHtml = `
       <div class="ov-hero">
         <div class="ov-hero-main">
-          <div class="hero-eyebrow">${esc(ov.eyebrow || "🧭 零背景算法工程师接手必读")}</div>
+          <div class="hero-eyebrow">${esc(ov.eyebrow || L("🧭 零背景算法工程师接手必读", "🧭 Research Onboarding Brief"))}</div>
           <h1 class="ov-hero-title">${esc(ov.headline || ns.p0_question || meta.title)}</h1>
           ${ov.summary ? `<div class="ov-hero-summary">${esc(ov.summary)}</div>` : ""}
           <div class="ov-quick-actions">
-            <button type="button" class="btn btn-primary" data-ov-jump="tree">🌳 进入实验分支树 →</button>
-            <button type="button" class="btn btn-ghost" data-ov-jump="compare">📊 看全量指标对比</button>
-            <button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ 集群拓扑 &amp; 墓地</button>
-            ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">📖 术语词典 (${glossary.length} 词)</button>` : ""}
-            <button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 预览交接简报</button>
+            <button type="button" class="btn btn-primary" data-ov-jump="tree">🌳 ${L("进入实验分支树 →", "Open Branch Tree →")}</button>
+            <button type="button" class="btn btn-ghost" data-ov-jump="compare">📊 ${L("看全量指标对比", "Compare Runs")}</button>
+            <button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ ${L("集群拓扑 & 墓地", "Ops & Graveyard")}</button>
+            ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">📖 ${L(`术语词典 (${glossary.length} 词)`, `Glossary (${glossary.length})`)}</button>` : ""}
+            <button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 ${L("预览交接简报", "Handoff Brief")}</button>
             ${(!ov.charter && !ui.staticMode) ? `<button type="button" class="btn btn-ghost" id="btn-edit-charter">📌 ${L("补充立项前置", "Add Project Charter")}</button>` : ""}
           </div>
         </div>
         ${champ ? `
-          <div class="ov-champ-card" ${champ.node_id ? `data-ov-open-node="${esc(champ.node_id)}" style="cursor:pointer;" title="点击查看当前冠军节点详情"` : ""}>
+          <div class="ov-champ-card" ${champ.node_id ? `data-ov-open-node="${esc(champ.node_id)}" style="cursor:pointer;" title="${L("点击查看当前冠军节点详情", "Inspect current champion run")}"` : ""}>
             <div>
-              <div class="ov-champ-k">${esc(champ.kicker || "🏆 当前推荐线上 / 主线冠军")}</div>
+              <div class="ov-champ-k">${esc(champ.kicker || L("🏆 当前推荐线上 / 主线冠军", "🏆 Current Champion Run"))}</div>
               <div class="ov-champ-val mono">${esc(champ.metric || "")}</div>
               <div style="font-size:12.5px;font-weight:650;color:var(--text);margin-top:3px;">${esc(champ.name || "")}</div>
             </div>
@@ -3779,14 +3569,14 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>🎯 ${esc(dm.title || "下一步三选一决策矩阵")}</span>
+            <span>🎯 ${esc(dm.title || L("下一步三选一决策矩阵", "Next-Step Decision Matrix"))}</span>
             ${dm.subtitle ? `<span class="panel-hint">${esc(dm.subtitle)}</span>` : ""}
           </div>
           ${dm.badge ? `<span class="pill pill-p0">${esc(dm.badge)}</span>` : ""}
         </div>
         <div class="ov-card-body">
           ${renderComparisonTable(dm, { wide: true, hideTitle: true })}
-          ${ov.recommended_sequence ? `<div class="ov-callout is-emerald"><b>推荐推进顺序：</b>${esc(ov.recommended_sequence)}</div>` : ""}
+          ${ov.recommended_sequence ? `<div class="ov-callout is-emerald"><b>${L("推荐推进顺序：", "Recommended Sequence: ")}</b>${esc(ov.recommended_sequence)}</div>` : ""}
         </div>
       </div>` : "";
 
@@ -3817,7 +3607,7 @@
       <details class="ov-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">🗂️ ${esc(ds.title || "评测集与训练池全图")}</span>
+            <span class="ov-fold-title">🗂️ ${esc(ds.title || L("评测集与训练池全图", "Datasets & Evaluation Splits"))}</span>
             <span class="ov-fold-sub">${esc(ds.subtitle || L(`共 ${dsRows} 个核心数据集与评测口径`, `${dsRows} datasets & splits`))}</span>
           </div>
           <span class="ov-fold-chev mono">${ds.badge ? `${esc(ds.badge)} · ` : ""}${L("点击展开", "Toggle")} ▾</span>
@@ -3832,7 +3622,7 @@
       <details class="ov-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">🛠️ ${esc(ov.handoff_title || "可复现工程入口（代码仓 / 脚本 / 冠军权重）")}</span>
+            <span class="ov-fold-title">🛠️ ${esc(ov.handoff_title || L("可复现工程入口（代码仓 / 脚本 / 冠军权重）", "Reproducible Entrypoints (Repos / Scripts / Checkpoints)"))}</span>
             <span class="ov-fold-sub">${L(`含 ${handoff.length} 个实测档案入口，展开后支持一键复制路径与命令`, `${handoff.length} verified paths & scripts with 1-click copy`)}</span>
           </div>
           <span class="ov-fold-chev mono">${handoff.length} ${L("项 · 点击展开", "items · Toggle")} ▾</span>
@@ -3842,8 +3632,8 @@
             ${handoff.map((item, idx) => `
               <div class="ov-copy-card">
                 <div class="ov-copy-head">
-                  <span class="ov-copy-label">${esc(item.label || "入口")}</span>
-                  ${item.copy_value ? `<button type="button" class="copy-mini-btn" data-ov-copy="${idx}">📋 复制</button>` : ""}
+                  <span class="ov-copy-label">${esc(item.label || L("入口", "Entry"))}</span>
+                  ${item.copy_value ? `<button type="button" class="copy-mini-btn" data-ov-copy="${idx}">📋 ${L("复制", "Copy")}</button>` : ""}
                 </div>
                 ${item.value ? `<div class="ov-copy-code">${esc(item.value)}</div>` : ""}
                 ${item.note ? `<div class="ov-copy-note">${esc(item.note)}</div>` : ""}
@@ -3956,7 +3746,7 @@
     container.querySelectorAll("[data-ov-copy]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const item = handoff[Number(btn.dataset.ovCopy)];
-        if (item && item.copy_value) copyText(item.copy_value, `已复制：${item.label || "路径"}`);
+        if (item && item.copy_value) copyText(item.copy_value, L(`已复制：${item.label || "路径"}`, `Copied: ${item.label || "path"}`));
       });
     });
     const ovToggleAll = $("btn-ov-toggle-all");
@@ -4018,7 +3808,7 @@
       if (!cur || (cur.severity !== "blocker" && w.severity === "blocker")) {
         branchAlertMap.set(w.branch_id, {
           severity: w.severity || "warn",
-          title: w.note || "",
+          title: L(w.zh_note || w.note, w.note) || "",
           label: w.severity === "blocker" ? L("⚠️ 阻断", "⚠️ Blocker") : L("⚠️ 预检", "⚠️ Caution"),
         });
       }
@@ -4029,7 +3819,7 @@
       if (!cur || (cur.severity !== "blocker" && d.severity === "blocker")) {
         branchAlertMap.set(d.branch_id, {
           severity: d.severity || "warn",
-          title: d.title || "",
+          title: L(d.zh_title || d.title, d.title) || "",
           label: L("🧹 待清理", "🧹 Hygiene"),
         });
       }
@@ -4127,9 +3917,6 @@
             <button type="button" class="zoom-btn" id="btn-toggle-all-subtrees" title="${ui.collapsedBranches.size > 0 ? L("展开所有子分支", "Expand all subtrees") : L("折叠所有子分支", "Fold all subtrees")}">${ui.collapsedBranches.size > 0 ? L("展开子树", "Expand All") : L("折叠子树", "Fold All")}</button>
           ` : ""}
         </div>
-        ${!ui.staticMode ? `
-          <button type="button" class="btn btn-primary" id="btn-create-branch">${L("+ 新建分支", "+ New Branch")}</button>
-        ` : ""}
       `;
     }
 
@@ -4405,13 +4192,6 @@
       });
     });
 
-    const createBtn = $("btn-create-branch");
-    if (createBtn) {
-      createBtn.addEventListener("click", () => {
-        const defaultRoot = branches.length ? branches[0].id : null;
-        openBranchFormDrawer({ mode: "create", defaultParentId: defaultRoot });
-      });
-    }
     container.querySelectorAll("[data-open-node]").forEach((el) => {
       el.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -4777,13 +4557,13 @@
     return `
       <article class="branch-card status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isHlBranch ? `is-highlighted hl-${hlColor}` : ""} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
         ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
-        ${missingParent ? `<div class="parent-ref-chip">↖ 承自：${esc(missingParent.title)}</div>` : ""}
+        ${missingParent ? `<div class="parent-ref-chip">↖ ${L("承自：", "From: ")}${esc(missingParent.title)}</div>` : ""}
         <div class="bc-head">
           <div class="bc-top-row">
             <div class="bc-badges">${badges.join("")}</div>
             ${actionsHtml}
           </div>
-          <div class="bc-head-main" data-inspect-branch="${esc(b.id)}" title="点击打开分支详情抽屉">
+          <div class="bc-head-main" data-inspect-branch="${esc(b.id)}" title="${L("点击打开分支详情抽屉", "Inspect branch details")}">
             <h2 class="bc-title">${esc(b.title || b.id)}</h2>
             ${b.subtitle ? `<div class="bc-sub">${esc(b.subtitle)}</div>` : ""}
           </div>
@@ -4884,10 +4664,10 @@
         <table class="card-metric-table">
           <thead>
             <tr>
-              <th>方案</th>
+              <th>${L("方案", "Run")}</th>
               <th>${esc(meta.primary_metric.label)}</th>
               ${secs.map((s) => `<th>${esc(s.label)}</th>`).join("")}
-              <th>状态</th>
+              <th>${L("状态", "Status")}</th>
             </tr>
           </thead>
           <tbody>${rowsHtml}</tbody>
@@ -4902,11 +4682,11 @@
     const totalKey = pm.denominator_key || "total";
 
     const mx = b.matrix || {};
-    const rows = Array.isArray(mx.rows) ? mx.rows : ["行 1", "行 2"];
-    const cols = Array.isArray(mx.cols) ? mx.cols : ["列 1", "列 2"];
+    const rows = Array.isArray(mx.rows) ? mx.rows : [L("行 1", "Row 1"), L("行 2", "Row 2")];
+    const cols = Array.isArray(mx.cols) ? mx.cols : [L("列 1", "Col 1"), L("列 2", "Col 2")];
     const cells = Array.isArray(mx.cells) ? mx.cells : [];
     const cellHints = (mx.cell_hints && typeof mx.cell_hints === "object") ? mx.cell_hints : {};
-    const cornerLabel = mx.corner_label || meta.matrix_default_corner || "行\\列";
+    const cornerLabel = mx.corner_label || meta.matrix_default_corner || L("行\\列", "Row\\Col");
 
     const anchorId = cells[0] && cells[0][0];
     const anchorNode = anchorId ? nodeMap.get(anchorId) : null;
@@ -5421,7 +5201,7 @@
     });
 
     const hasThreshold = Number(meta.small_sample_threshold || 0) > 0;
-    const smallLabel = meta.small_sample_label || "小样本";
+    const smallLabel = meta.small_sample_label || L("小样本", "Small n");
     if (!hasThreshold && ui.scFilter === "small") ui.scFilter = "valid";
 
     const scFilterEl = $("sc-filter");
@@ -5442,7 +5222,7 @@
     });
 
     const sortOpts = [
-      { key: "primary", label: meta.primary_metric.label || "主指标" },
+      { key: "primary", label: meta.primary_metric.label || L("主指标", "Primary") },
       ...secs.map((s) => ({ key: s.key, label: s.label })),
     ];
     if (!sortOpts.some((s) => s.key === ui.scSort)) ui.scSort = "primary";
@@ -5670,8 +5450,8 @@
     const ph = H - pad.t - pad.b;
 
     if (!secDef) {
-      $("scatter-count").textContent = "0 个实测点";
-      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">当前项目未配置次级指标轴（secondary_metrics）</text>`;
+      $("scatter-count").textContent = L("0 个实测点", "0 runs plotted");
+      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">${L("当前项目未配置次级指标轴（secondary_metrics）", "No secondary metric axis configured (secondary_metrics)")}</text>`;
       return;
     }
 
@@ -5691,7 +5471,7 @@
     );
 
     if (!pts.length) {
-      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">暂无同时含${esc(pm.label)}与${esc(secDef.label)}的实测点</text>`;
+      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#64748b" font-size="12">${L(`暂无同时含${esc(pm.label)}与${esc(secDef.label)}的实测点`, `No runs with both ${esc(pm.label)} and ${esc(secDef.label)}`)}</text>`;
       return;
     }
 
@@ -6234,6 +6014,12 @@
         }
         renderCompareDiffPanel();
         renderScorecard();
+        if (ui.diffIds.length === 2) {
+          const diffEl = $("compare-diff-panel") || $("compare-diff-slot");
+          if (diffEl && typeof diffEl.scrollIntoView === "function") {
+            diffEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+        }
       });
     });
     tbody.querySelectorAll(".sc-group-row").forEach((tr) => {
@@ -6306,7 +6092,7 @@
             </div>` : ""}
         </div>
       `;
-    }).join("") : `<div style="padding:18px;color:var(--text-3);font-size:12.5px;">暂无远端队列缓存 — 点击右上角「${esc(meta.refresh_button_label)}」执行只读探测</div>`;
+    }).join("") : `<div style="padding:18px;color:var(--text-3);font-size:12.5px;">${L(`暂无远端队列缓存 — 点击右上角「${esc(meta.refresh_button_label)}」执行只读探测`, `No live queue cache yet — click "${esc(meta.refresh_button_label)}" to run a read-only probe`)}</div>`;
 
     const discoveredZoneHtml = discovered.length ? `
       <div class="ghost-zone">
@@ -6345,7 +6131,7 @@
           <div class="ghost-row">
             <div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="pill pill-invalidated">未登记队列</span>
+                <span class="pill pill-invalidated">${L("未登记队列", "Ghost Queue")}</span>
                 <span class="mono" style="font-weight:700;color:var(--pill-fail-text);">${esc(g.id)}</span>
                 <span style="font-size:11.5px;color:var(--text-2);">${esc(g.summary || g.status || "")}</span>
               </div>
@@ -6353,8 +6139,8 @@
             </div>
             ${!ui.staticMode ? `
               <div style="display:flex;gap:7px;">
-                <button type="button" class="btn btn-sm btn-rose" data-claim-ghost="${idx}">+ 一键纳管</button>
-                <button type="button" class="btn btn-sm" data-ignore-ghost="${idx}">忽略</button>
+                <button type="button" class="btn btn-sm btn-rose" data-claim-ghost="${idx}">+ ${L("一键纳管", "Adopt")}</button>
+                <button type="button" class="btn btn-sm" data-ignore-ghost="${idx}">${L("忽略", "Ignore")}</button>
               </div>` : ""}
           </div>
         `).join("")}
@@ -6362,8 +6148,8 @@
 
     const mythCardsHtml = graveNodes.length ? graveNodes.map((n) => {
       const ovt = n.old_vs_truth && typeof n.old_vs_truth === "object" ? n.old_vs_truth : null;
-      const misleading = (ovt && ovt.misleading) || n.pivot_badge || `${plainName(n)}（旧口径结果）`;
-      const truth = (ovt && ovt.truth) || n.graveyard_reason || "已作废，不参与当前主线对比";
+      const misleading = (ovt && ovt.misleading) || n.pivot_badge || L(`${plainName(n)}（旧口径结果）`, `${plainName(n)} (legacy result)`);
+      const truth = (ovt && ovt.truth) || n.graveyard_reason || L("已作废，不参与当前主线对比", "Invalidated; excluded from main comparisons");
 
       return `
         <article class="myth-card" data-open-node="${esc(n.id)}">
@@ -6422,11 +6208,11 @@
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
-              <span>🖥️ ${esc(cs.title || "集群拓扑与最近核查快照（离线归档）")}</span>
+              <span>🖥️ ${esc(cs.title || L("集群拓扑与最近核查快照（离线归档）", "Cluster Topology & Verified Snapshot"))}</span>
               ${cs.subtitle ? `<span class="panel-hint">${esc(cs.subtitle)}</span>` : ""}
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              ${cs.snapshot_at ? `<span class="pill pill-queued mono">📸 快照时间 ${esc(cs.snapshot_at)}</span>` : ""}
+              ${cs.snapshot_at ? `<span class="pill pill-queued mono">📸 ${L("快照时间", "Snapshot")} ${esc(cs.snapshot_at)}</span>` : ""}
               ${cs.status_badge ? `<span class="pill pill-done">${esc(cs.status_badge)}</span>` : ""}
             </div>
           </div>
@@ -6441,10 +6227,10 @@
                       ${cn.role ? `<span class="pill pill-muted">${esc(cn.role)}</span>` : ""}
                     </div>
                     <div class="qc-kv">
-                      ${cn.hardware ? `<span class="qc-k">算力/内存</span><span class="qc-v mono">${esc(cn.hardware)}</span>` : ""}
-                      ${cn.storage ? `<span class="qc-k">磁盘/红线</span><span class="qc-v mono">${esc(cn.storage)}</span>` : ""}
-                      ${cn.network ? `<span class="qc-k">互联拓扑</span><span class="qc-v mono">${esc(cn.network)}</span>` : ""}
-                      ${cn.gpu_snapshot ? `<span class="qc-k">最近实态</span><span class="qc-v">${esc(cn.gpu_snapshot)}</span>` : ""}
+                      ${cn.hardware ? `<span class="qc-k">${L("算力/内存", "Compute/RAM")}</span><span class="qc-v mono">${esc(cn.hardware)}</span>` : ""}
+                      ${cn.storage ? `<span class="qc-k">${L("磁盘/红线", "Storage")}</span><span class="qc-v mono">${esc(cn.storage)}</span>` : ""}
+                      ${cn.network ? `<span class="qc-k">${L("互联拓扑", "Network")}</span><span class="qc-v mono">${esc(cn.network)}</span>` : ""}
+                      ${cn.gpu_snapshot ? `<span class="qc-k">${L("最近实态", "Live State")}</span><span class="qc-v">${esc(cn.gpu_snapshot)}</span>` : ""}
                     </div>
                   </div>
                 `).join("")}
@@ -6498,7 +6284,7 @@
           prefill: {
             title: hint.summary ? hint.summary.slice(0, 48) : hint.id,
             rationale: hint.rationale || hint.summary || "",
-            changes: hint.source ? `参考脚本: ${hint.source}` : "",
+            changes: hint.source ? `${L("参考脚本: ", "Source: ")}${hint.source}` : "",
             findings: Array.isArray(hint.next) ? hint.next : [],
           },
         });
@@ -6531,7 +6317,7 @@
             branch_id: item.suggested_branch_id || null,
             expected_rev: getRev(),
           },
-          { okMsg: `已纳管节点 ${item.id}` }
+          { okMsg: L(`已纳管节点 ${item.id}`, `Adopted run ${item.id}`) }
         );
       });
     });
@@ -6548,7 +6334,7 @@
           await postJson(
             "/api/node/update",
             { action: "ignore_ghost", ghost_id: g.id, path: g.path, expected_rev: getRev() },
-            { okMsg: `已忽略 ${g.id}` }
+            { okMsg: L(`已忽略 ${g.id}`, `Ignored ${g.id}`) }
           );
         }
       });
@@ -6593,14 +6379,14 @@
     const newRev = conflictRes.current_rev || getRev();
     banner.innerHTML = `
       <div>
-        <b>⚠️ 并发版本冲突（当前最新 rev=${esc(newRev)}）</b>
-        <div style="font-size:11.5px;margin-top:2px;color:#fde68a;">
-          其他会话已更新状态。你的表单修改已完整保留在下方，可基于最新 rev 直接重试保存，或放弃修改载入最新数据。
+        <b>⚠️ ${L(`并发版本冲突（当前最新 rev=${esc(newRev)}）`, `Revision Conflict (latest rev=${esc(newRev)})`)}</b>
+        <div style="font-size:11.5px;margin-top:2px;color:var(--pill-p0-text);">
+          ${L("其他会话已更新状态。你的表单修改已完整保留在下方，可基于最新 rev 直接重试保存，或放弃修改载入最新数据。", "Another session updated state.json. Your edits are preserved below — retry with the latest rev or discard & reload.")}
         </div>
       </div>
       <div class="conflict-banner-actions">
-        <button type="button" class="btn btn-sm btn-amber" id="btn-conflict-retry">按最新 rev (${esc(newRev)}) 重试保存</button>
-        <button type="button" class="btn btn-sm btn-ghost" id="btn-conflict-reload">放弃修改并载入最新</button>
+        <button type="button" class="btn btn-sm btn-amber" id="btn-conflict-retry">${L(`按最新 rev (${esc(newRev)}) 重试保存`, `Retry Save (rev ${esc(newRev)})`)}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-conflict-reload">${L("放弃修改并载入最新", "Discard & Reload")}</button>
       </div>
     `;
     $("btn-conflict-retry").onclick = () => {
@@ -6643,7 +6429,7 @@
     const ownerSess = b.owner_session_id ? sessionMap.get(b.owner_session_id) : null;
     const ownerLabel = b.owner_session_id
       ? ((ownerSess && ownerSess.label) ? `${ownerSess.label} (${b.owner_session_id})` : b.owner_session_id)
-      : "未认领";
+      : L("未认领", "Unclaimed");
 
     const branchAxesChips = (Array.isArray(b.axes) ? b.axes.slice(0, 2) : [])
       .map((aid) => `<span class="axis-mini-chip">🧭 ${esc(axisLabelById(aid))}</span>`)
@@ -6750,10 +6536,10 @@
       ${!ui.staticMode ? `
         <div class="drawer-actions">
           <button type="button" class="btn btn-sm ${isHlBranch ? "btn-amber" : "btn-ghost"}" id="btn-bi-highlight">${isHlBranch ? `★ ${L("已高亮", "Highlighted")}` : `⭐ ${L("重点高亮", "Highlight")}`}</button>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-bi-edit">✏️ 编辑分支</button>
-          <button type="button" class="btn btn-sm" id="btn-bi-fork">+ 分叉子分支</button>
-          <button type="button" class="btn btn-indigo btn-sm" id="btn-bi-session">👥 认领 / 交接</button>
-          <button type="button" class="btn btn-rose btn-sm" id="btn-bi-delete">🗑️ 删除</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-bi-edit">✏️ ${L("编辑分支", "Edit Branch")}</button>
+          <button type="button" class="btn btn-sm" id="btn-bi-fork">+ ${L("分叉子分支", "Fork Child")}</button>
+          <button type="button" class="btn btn-indigo btn-sm" id="btn-bi-session">👥 ${L("认领 / 交接", "Claim / Handoff")}</button>
+          <button type="button" class="btn btn-rose btn-sm" id="btn-bi-delete">🗑️ ${L("删除", "Delete")}</button>
         </div>` : ""}
       ${renderEntityHighlightBar("branch", b)}
 
@@ -6766,11 +6552,11 @@
       <div class="d-section" data-toc-label="${L("目的", "Purpose")}">
         <div class="d-sec-title">🎯 ${L("实验目的、改动与判定门槛", "Purpose, Changes & Decision Gate")}</div>
         <div class="kv-grid">
-          <span class="kv-k">🎯 实验目的</span><div class="kv-v" style="font-weight:600;color:var(--text-strong);">${purpose ? esc(purpose) : `<span style="color:var(--text-3)">—</span>`}</div>
-          ${(rationale && rationale !== purpose) ? `<span class="kv-k">触发背景</span><div class="kv-v">${esc(rationale)}</div>` : ""}
-          <span class="kv-k">核心改动</span><div class="kv-v">${changes ? esc(changes) : `<span style="color:var(--text-3)">—</span>`}</div>
-          <span class="kv-k">判定门槛</span><div class="kv-v">${b.decision_gate ? esc(stripLeadingLabel(b.decision_gate, "判定门槛")) : `<span style="color:var(--text-3)">—</span>`}</div>
-          ${b.hygiene_status === "parked_intentional" ? `<span class="kv-k">状态说明</span><div class="kv-v"><span class="pill pill-muted">⏸️ ${L("有意暂缓（已豁免僵尸衰减误报）", "Intentionally Parked (Decay Exempt)")}</span></div>` : ""}
+          <span class="kv-k">🎯 ${L("实验目的", "Purpose")}</span><div class="kv-v" style="font-weight:600;color:var(--text-strong);">${purpose ? esc(purpose) : `<span style="color:var(--text-3)">—</span>`}</div>
+          ${(rationale && rationale !== purpose) ? `<span class="kv-k">${L("触发背景", "Rationale")}</span><div class="kv-v">${esc(rationale)}</div>` : ""}
+          <span class="kv-k">${L("核心改动", "Key Changes")}</span><div class="kv-v">${changes ? esc(changes) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">${L("判定门槛", "Decision Gate")}</span><div class="kv-v">${b.decision_gate ? esc(stripLeadingLabel(b.decision_gate, "判定门槛")) : `<span style="color:var(--text-3)">—</span>`}</div>
+          ${b.hygiene_status === "parked_intentional" ? `<span class="kv-k">${L("状态说明", "Hygiene")}</span><div class="kv-v"><span class="pill pill-muted">⏸️ ${L("有意暂缓（已豁免僵尸衰减误报）", "Intentionally Parked (Decay Exempt)")}</span></div>` : ""}
         </div>
       </div>
 
@@ -6807,7 +6593,7 @@
                         <span class="pill pill-muted">${srcLbl}</span>
                         ${w.ref_id ? `<span class="code-tag">${esc(w.ref_id)}</span>` : ""}
                       </div>
-                      <div class="trap-note">${esc(w.note)}</div>
+                      <div class="trap-note">${esc(L(w.zh_note || w.note, w.note))}</div>
                     </div>
                     ${jumpAttr ? `<button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("定位 →", "Inspect →")}</button>` : ""}
                   </div>`;
@@ -6854,7 +6640,7 @@
             return `
               <div class="dyn-card">
                 <div class="dyn-head">
-                  <span style="font-size:12px;font-weight:650;color:var(--text);">${esc(dyn.title || "步级演化")}</span>
+                  <span style="font-size:12px;font-weight:650;color:var(--text);">${esc(dyn.title || L("步级演化", "Step Dynamics"))}</span>
                   ${dyn.subtitle ? `<span style="font-size:10.5px;color:var(--text-3);">${esc(dyn.subtitle)}</span>` : ""}
                 </div>
                 ${sparkHtml}
@@ -6874,7 +6660,7 @@
                   ${cs.tag ? `<span class="pill ${cs.tone === "pos" ? "pill-done" : (cs.tone === "neg" ? "pill-failed" : "pill-queued")}">${esc(cs.tag)}</span>` : ""}
                 </div>
                 ${cs.summary ? `<div class="case-summary">${esc(cs.summary)}</div>` : ""}
-                ${cs.takeaway ? `<div class="case-takeaway"><b>工程启示：</b>${esc(cs.takeaway)}</div>` : ""}
+                ${cs.takeaway ? `<div class="case-takeaway"><b>${L("工程启示：", "Takeaway: ")}</b>${esc(cs.takeaway)}</div>` : ""}
                 ${cs.evidence_code ? `
                   <details class="case-evidence-fold">
                     <summary class="case-evidence-sum">
@@ -6997,17 +6783,17 @@
 
       <div class="d-section" data-toc-label="${L("关键发现", "Findings")}">
         <div class="d-sec-title">${L(`关键发现（只记改变决策的结论 · ${findings.length}）`, `Key Findings — Decision-Changing Only (${findings.length})`)}</div>
-        ${findings.length ? renderFindingsList(findings) : `<div style="font-size:12px;color:var(--text-3);">暂无关键发现</div>`}
+        ${findings.length ? renderFindingsList(findings) : `<div style="font-size:12px;color:var(--text-3);">${L("暂无关键发现", "No key findings yet")}</div>`}
         ${!ui.staticMode ? `
           <form id="branch-quick-finding-form" class="quick-finding-form">
             <select name="tag" aria-label="${L("发现标签", "Finding Tag")}">
-              <option value="结论">${L("结论", "Conclusion")}</option>
-              <option value="根因">${L("根因", "Root Cause")}</option>
-              <option value="证伪">${L("证伪", "Falsified")}</option>
-              <option value="决策">${L("决策", "Decision")}</option>
-              <option value="边界">${L("边界", "Boundary")}</option>
-              <option value="机制">${L("机制", "Mechanism")}</option>
-              <option value="风险">${L("风险", "Risk")}</option>
+              <option value="${L("结论", "Conclusion")}">${L("结论", "Conclusion")}</option>
+              <option value="${L("根因", "Root Cause")}">${L("根因", "Root Cause")}</option>
+              <option value="${L("证伪", "Falsified")}">${L("证伪", "Falsified")}</option>
+              <option value="${L("决策", "Decision")}">${L("决策", "Decision")}</option>
+              <option value="${L("边界", "Boundary")}">${L("边界", "Boundary")}</option>
+              <option value="${L("机制", "Mechanism")}">${L("机制", "Mechanism")}</option>
+              <option value="${L("风险", "Risk")}">${L("风险", "Risk")}</option>
             </select>
             <input name="finding" placeholder="${L("加粗主旨：精炼硬数据（如：学习率降至 1e-4：验证损失下降 0.08）", "Headline: concise hard evidence...")}" />
             <button type="submit" class="btn btn-sm btn-primary">+ ${L("添加", "Add")}</button>
@@ -7028,17 +6814,17 @@
 
       <details class="d-section drawer-fold" data-toc-label="${L("归属日志", "Audit")}">
         <summary class="drawer-fold-sum">
-          <span>会话归属与分支变更记录</span>
+          <span>${L("会话归属与分支变更记录", "Session Ownership & Audit Log")}</span>
           <span class="pill pill-muted mono">${esc(ownerLabel)} · ${branchEvents.length} ${L("条 ▾", "events ▾")}</span>
         </summary>
         <div class="drawer-fold-body">
           <div class="kv-grid">
-            <span class="kv-k">当前负责</span>
+            <span class="kv-k">${L("当前负责", "Owner")}</span>
             <div class="kv-v">
               ${esc(ownerLabel)}
-              ${ownerSess && ownerSess.is_stale ? `<span class="pill pill-queued" style="margin-left:6px;">心跳超期</span>` : ""}
+              ${ownerSess && ownerSess.is_stale ? `<span class="pill pill-queued" style="margin-left:6px;">${L("心跳超期", "Stale Heartbeat")}</span>` : ""}
             </div>
-            ${ownerSess && ownerSess.intent ? `<span class="kv-k">会话意图</span><div class="kv-v">${esc(ownerSess.intent)}</div>` : ""}
+            ${ownerSess && ownerSess.intent ? `<span class="kv-k">${L("会话意图", "Intent")}</span><div class="kv-v">${esc(ownerSess.intent)}</div>` : ""}
           </div>
           ${branchEvents.length ? `
             <div class="event-timeline">
@@ -7052,7 +6838,7 @@
                 </div>
               `).join("")}
             </div>
-          ` : `<div style="font-size:11.5px;color:var(--text-3);">暂无相关变更记录</div>`}
+          ` : `<div style="font-size:11.5px;color:var(--text-3);">${L("暂无相关变更记录", "No recent audit events")}</div>`}
         </div>
       </details>
     `;
@@ -7155,7 +6941,7 @@
               "/api/branch/update",
               { id: b.id, append_finding: payloadFinding, expected_rev: revToUse },
               {
-                okMsg: "已追加关键发现",
+                okMsg: L("已追加关键发现", "Finding added"),
                 onConflict: (cRes) => {
                   showDrawerConflictBanner(
                     cRes,
@@ -7262,20 +7048,20 @@
               <span style="font-weight:650;">${esc(s.label || s.session_id)}</span>
               <span class="code-tag">${esc(s.session_id)}</span>
               <span class="pill pill-muted">${esc(s.harness || "cli")}</span>
-              <span class="pill ${statusCls}">${esc(s.status)}${s.is_stale ? " · 超期" : ""}</span>
+              <span class="pill ${statusCls}">${esc(s.status)}${s.is_stale ? L(" · 超期", " · Stale") : ""}</span>
             </div>
             ${!ui.staticMode && isAct ? `
-              <button type="button" class="btn btn-sm btn-ghost" data-release-session="${esc(s.session_id)}">释放</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-release-session="${esc(s.session_id)}">${L("释放", "Release")}</button>
             ` : ""}
           </div>
-          ${s.intent ? `<div style="font-size:12px;color:var(--text-body);">意图：${esc(s.intent)}</div>` : ""}
-          ${s.handoff_note ? `<div style="font-size:11.5px;color:var(--pill-queue-text);">交接：${esc(s.handoff_note)}</div>` : ""}
+          ${s.intent ? `<div style="font-size:12px;color:var(--text-body);">${L("意图：", "Intent: ")}${esc(s.intent)}</div>` : ""}
+          ${s.handoff_note ? `<div style="font-size:11.5px;color:var(--pill-queue-text);">${L("交接：", "Handoff: ")}${esc(s.handoff_note)}</div>` : ""}
           <div class="mono" style="font-size:10.5px;color:var(--text-3);">
-            ${brLabels ? `分支: ${esc(brLabels)} · ` : ""}心跳: ${esc(fmtRelative(s.last_heartbeat_at || s.claimed_at))}
+            ${brLabels ? `${L("分支", "Branches")}: ${esc(brLabels)} · ` : ""}${L("心跳", "Heartbeat")}: ${esc(fmtRelative(s.last_heartbeat_at || s.claimed_at))}
           </div>
         </div>
       `;
-    }).join("") : `<div style="font-size:12px;color:var(--text-3);">暂无已注册会话</div>`;
+    }).join("") : `<div style="font-size:12px;color:var(--text-3);">${L("暂无已注册会话", "No registered sessions yet")}</div>`;
 
     const branchOptionsHtml = branches.map((b) => `
       <option value="${esc(b.id)}" ${defaultBranchId === b.id ? "selected" : ""}>${esc(b.title)} (${esc(b.id)})</option>
@@ -7287,20 +7073,20 @@
 
     $("drawer-content").innerHTML = `
       <div class="d-section">
-        <div class="d-sec-title">会话列表 (${sessions.length})</div>
+        <div class="d-sec-title">${L(`会话列表 (${sessions.length})`, `Sessions (${sessions.length})`)}</div>
         <div style="display:flex;flex-direction:column;gap:8px;">${sessionsHtml}</div>
       </div>
 
       ${!ui.staticMode ? `
         <div class="d-section">
-          <div class="d-sec-title">认领 / 续约会话</div>
+          <div class="d-sec-title">${L("认领 / 续约会话", "Claim / Renew Session")}</div>
           <form id="session-claim-form" class="form-grid">
             <div class="field">
-              <label>会话 ID *</label>
+              <label>${L("会话 ID *", "Session ID *")}</label>
               <input name="session_id" required placeholder="e.g. researcher-1 or codex:01a2" />
             </div>
             <div class="field">
-              <label>来源 (Harness)</label>
+              <label>${L("来源 (Harness)", "Harness")}</label>
               <select name="harness">
                 <option value="antigravity">antigravity</option>
                 <option value="codex">codex</option>
@@ -7309,71 +7095,71 @@
               </select>
             </div>
             <div class="field">
-              <label>显示名称</label>
-              <input name="label" placeholder="例：主控制台 / 探索分支" />
+              <label>${L("显示名称", "Display Label")}</label>
+              <input name="label" placeholder="${L("例：主控制台 / 探索分支", "e.g. Main Worker / Sweep Runner")}" />
             </div>
             <div class="field">
-              <label>认领分支（可选）</label>
+              <label>${L("认领分支（可选）", "Branch (optional)")}</label>
               <select name="branch_id">
-                <option value="">（不绑定分支）</option>
+                <option value="">${L("（不绑定分支）", "(None)")}</option>
                 ${branchOptionsHtml}
               </select>
             </div>
             <div class="field full">
-              <label>意图说明</label>
-              <input name="intent" placeholder="当前正在推进什么实验或验证？" />
+              <label>${L("意图说明", "Intent")}</label>
+              <input name="intent" placeholder="${L("当前正在推进什么实验或验证？", "What experiment or check are you working on?")}" />
             </div>
             <div class="field full">
-              <button type="submit" class="btn btn-primary btn-sm">✋ 认领 / 心跳续约</button>
+              <button type="submit" class="btn btn-primary btn-sm">✋ ${L("认领 / 心跳续约", "Claim / Heartbeat")}</button>
             </div>
           </form>
         </div>
 
         <div class="d-section">
-          <div class="d-sec-title">结构化交接</div>
+          <div class="d-sec-title">${L("结构化交接", "Structured Handoff")}</div>
           <form id="session-handoff-form" class="form-grid">
             <div class="field">
-              <label>交出方会话 ID *</label>
+              <label>${L("交出方会话 ID *", "From Session ID *")}</label>
               ${activeSessions.length ? `
                 <select name="session_id" required>${activeOptsHtml}</select>
-              ` : `<input name="session_id" required placeholder="输入要交接的 session_id" />`}
+              ` : `<input name="session_id" required placeholder="${L("输入要交接的 session_id", "Enter session_id to hand off")}" />`}
             </div>
             <div class="field">
-              <label>接棒会话 ID（可选）</label>
-              <input name="to_session_id" placeholder="留空则标记挂起/关闭" />
+              <label>${L("接棒会话 ID（可选）", "To Session ID (optional)")}</label>
+              <input name="to_session_id" placeholder="${L("留空则标记挂起/关闭", "Leave blank to pause/close")}" />
             </div>
             <div class="field full">
-              <label>关联分支（可选）</label>
+              <label>${L("关联分支（可选）", "Linked Branch (optional)")}</label>
               <select name="branch_id">
-                <option value="">（不指定分支）</option>
+                <option value="">${L("（不指定分支）", "(None)")}</option>
                 ${branchOptionsHtml}
               </select>
             </div>
             <div class="field full">
-              <label>交接摘要</label>
-              <input name="summary" placeholder="已完成什么结论？" />
+              <label>${L("交接摘要", "Handoff Summary")}</label>
+              <input name="summary" placeholder="${L("已完成什么结论？", "What was verified or concluded?")}" />
             </div>
             <div class="field full">
-              <label>建议下一步</label>
-              <input name="next_step" placeholder="接棒者接下来优先看什么？" />
+              <label>${L("建议下一步", "Recommended Next Step")}</label>
+              <input name="next_step" placeholder="${L("接棒者接下来优先看什么？", "What should the next agent/human do first?")}" />
             </div>
             <div class="field full" style="flex-direction:row;align-items:center;gap:14px;">
               <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-                <input type="checkbox" name="append_finding" /> 同时记入分支关键发现
+                <input type="checkbox" name="append_finding" /> ${L("同时记入分支关键发现", "Also append to branch findings")}
               </label>
               <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-                <input type="checkbox" name="close_session" /> 交接后关闭原会话
+                <input type="checkbox" name="close_session" /> ${L("交接后关闭原会话", "Close source session")}
               </label>
             </div>
             <div class="field full">
-              <button type="submit" class="btn btn-indigo btn-sm">🤝 提交结构化交接</button>
+              <button type="submit" class="btn btn-indigo btn-sm">🤝 ${L("提交结构化交接", "Submit Handoff")}</button>
             </div>
           </form>
         </div>
       ` : ""}
 
       <div class="d-section">
-        <div class="d-sec-title">变更时间线 (session_events.jsonl)</div>
+        <div class="d-sec-title">${L("变更时间线 (session_events.jsonl)", "Audit Timeline (session_events.jsonl)")}</div>
         ${events.length ? `
           <div class="event-timeline">
             ${events.map((ev) => `
@@ -7386,7 +7172,7 @@
               </div>
             `).join("")}
           </div>
-        ` : `<div style="font-size:12px;color:var(--text-3);">暂无会话事件日志</div>`}
+        ` : `<div style="font-size:12px;color:var(--text-3);">${L("暂无会话事件日志", "No session events recorded yet")}</div>`}
       </div>
     `;
 
@@ -7397,7 +7183,7 @@
           const res = await postJson(
             "/api/session/release",
             { session_id: sid },
-            { okMsg: `已释放会话 ${sid}` }
+            { okMsg: L(`已释放会话 ${sid}`, `Released session ${sid}`) }
           );
           if (res && res.ok) openSessionsDrawer({ defaultBranchId });
         });
@@ -7417,7 +7203,7 @@
             intent: String(fd.get("intent") || "").trim(),
             branch_ids: bid ? [bid] : [],
           },
-          { okMsg: `已认领会话 ${sid}` }
+          { okMsg: L(`已认领会话 ${sid}`, `Claimed session ${sid}`) }
         );
         if (res && res.ok) openSessionsDrawer({ defaultBranchId });
       };
@@ -7438,7 +7224,7 @@
             append_finding: Boolean(fd.get("append_finding")),
             close_session: Boolean(fd.get("close_session")),
           },
-          { okMsg: `已提交交接：${sid}` }
+          { okMsg: L(`已提交交接：${sid}`, `Submitted handoff: ${sid}`) }
         );
         if (res && res.ok) openSessionsDrawer({ defaultBranchId });
       };
@@ -7489,47 +7275,47 @@
       <div class="d-section">
         <form id="charter-edit-form" class="form-grid">
           <div class="field full">
-            <label>🎯 立项动机一句话（Motivation Headline）</label>
-            <input name="mot_headline" value="${esc(mot.headline || "")}" placeholder="为什么立项？要解决什么核心业务或工程痛点？" />
+            <label>🎯 ${L("立项动机一句话（Motivation Headline）", "Motivation Headline")}</label>
+            <input name="mot_headline" value="${esc(mot.headline || "")}" placeholder="${L("为什么立项？要解决什么核心业务或工程痛点？", "Why this project? What core pain point does it solve?")}" />
           </div>
           <div class="field full">
-            <label>立项痛点要点（每行一条）</label>
-            <textarea name="mot_points" style="min-height:66px;" placeholder="痛点 1&#10;痛点 2">${esc(motPtsTxt)}</textarea>
+            <label>${L("立项痛点要点（每行一条）", "Motivation Points (one per line)")}</label>
+            <textarea name="mot_points" style="min-height:66px;" placeholder="${L("痛点 1\n痛点 2", "Pain point 1\nPain point 2")}">${esc(motPtsTxt)}</textarea>
           </div>
           <div class="field full">
-            <label>动机实证来源（无则标「待负责人补充」）</label>
-            <input name="mot_source" value="${esc(mot.source || "")}" placeholder="例：业务调研 / 基线实测 / 待负责人补充" />
-          </div>
-
-          <div class="field full">
-            <label>🔍 前期调研结论摘要（Survey Headline）</label>
-            <input name="sur_headline" value="${esc(sur.headline || "")}" placeholder="前期业界或内部调研的核心判断" />
-          </div>
-          <div class="field full">
-            <label>调研条目（每行一条，格式：调研对象 | 关键发现 | 对本项目的启发）</label>
-            <textarea name="sur_items" style="min-height:82px;" placeholder="调研对象 | 关键事实 | 启发">${esc(surItemsTxt)}</textarea>
+            <label>${L("动机实证来源（无则标「待负责人补充」）", "Evidence Source")}</label>
+            <input name="mot_source" value="${esc(mot.source || "")}" placeholder="${L("例：业务调研 / 基线实测 / 待负责人补充", "e.g. Baseline audit / Customer benchmark")}" />
           </div>
 
           <div class="field full">
-            <label>🤝 团队共识与铁律摘要（Consensus Headline）</label>
-            <input name="con_headline" value="${esc(con.headline || "")}" placeholder="已拍板的团队约定与不可突破红线" />
+            <label>🔍 ${L("前期调研结论摘要（Survey Headline）", "Prior Survey Headline")}</label>
+            <input name="sur_headline" value="${esc(sur.headline || "")}" placeholder="${L("前期业界或内部调研的核心判断", "Core takeaway from literature or prior runs")}" />
           </div>
           <div class="field full">
-            <label>共识条款（每行一条，格式：locked 或 evolving | 共识短标题 | 一句话说明）</label>
-            <textarea name="con_rules" style="min-height:86px;" placeholder="locked | 严禁联网评测 | 全程 --network=none 防泄漏">${esc(conRulesTxt)}</textarea>
+            <label>${L("调研条目（每行一条，格式：调研对象 | 关键发现 | 对本项目的启发）", "Survey Items (one per line: Topic | Finding | Takeaway)")}</label>
+            <textarea name="sur_items" style="min-height:82px;" placeholder="${L("调研对象 | 关键事实 | 启发", "Topic | Key fact | Takeaway")}">${esc(surItemsTxt)}</textarea>
           </div>
 
           <div class="field full">
-            <label>🏁 终局北极星目标（North-Star Goal）</label>
-            <input name="goal_north_star" value="${esc(goals.north_star || "")}" placeholder="一句话定义终局交付形态" />
+            <label>🤝 ${L("团队共识与铁律摘要（Consensus Headline）", "Team Consensus & Rules Headline")}</label>
+            <input name="con_headline" value="${esc(con.headline || "")}" placeholder="${L("已拍板的团队约定与不可突破红线", "Locked evaluation protocols and non-negotiable rules")}" />
           </div>
           <div class="field full">
-            <label>阶段里程碑（每行一条，格式：短期/中期/终局 | achieved/active/planned | 目标 | 量化验收标准）</label>
-            <textarea name="goal_milestones" style="min-height:76px;" placeholder="短期 | active | 完成首轮烟测 | 达标门控">${esc(msTxt)}</textarea>
+            <label>${L("共识条款（每行一条，格式：locked 或 evolving | 共识短标题 | 一句话说明）", "Consensus Rules (locked|evolving | Title | Detail)")}</label>
+            <textarea name="con_rules" style="min-height:86px;" placeholder="${L("locked | 严禁联网评测 | 全程 --network=none 防泄漏", "locked | Offline eval only | Enforce --network=none")}">${esc(conRulesTxt)}</textarea>
+          </div>
+
+          <div class="field full">
+            <label>🏁 ${L("终局北极星目标（North-Star Goal）", "North-Star Goal")}</label>
+            <input name="goal_north_star" value="${esc(goals.north_star || "")}" placeholder="${L("一句话定义终局交付形态", "One-line definition of target deliverable")}" />
           </div>
           <div class="field full">
-            <label>🚫 明确非目标（Non-Goals，每行一条）</label>
-            <textarea name="goal_non_goals" style="min-height:60px;" placeholder="明确暂不做的边界项">${esc(ngTxt)}</textarea>
+            <label>${L("阶段里程碑（每行一条，格式：短期/中期/终局 | achieved/active/planned | 目标 | 量化验收标准）", "Milestones (Horizon | achieved/active/planned | Target | Metric)")}</label>
+            <textarea name="goal_milestones" style="min-height:76px;" placeholder="${L("短期 | active | 完成首轮烟测 | 达标门控", "Short-term | active | Finish pilot sweep | Gate metric")}">${esc(msTxt)}</textarea>
+          </div>
+          <div class="field full">
+            <label>🚫 ${L("明确非目标（Non-Goals，每行一条）", "Explicit Non-Goals (one per line)")}</label>
+            <textarea name="goal_non_goals" style="min-height:60px;" placeholder="${L("明确暂不做的边界项", "Out-of-scope items for this phase")}">${esc(ngTxt)}</textarea>
           </div>
 
           <div class="field full" style="margin-top:4px;">
@@ -7537,7 +7323,7 @@
               <button type="submit" class="btn btn-primary">💾 ${L("保存立项前置", "Save Project Charter")}</button>
               <button type="button" class="btn btn-ghost" id="btn-cancel-charter-form">${L("取消", "Cancel")}</button>
             </div>
-            <div class="safety-note" style="margin-top:6px;">🛡️ 仅更新本地 state.json (overview.charter) 并记录审计日志，绝不触碰远端机器</div>
+            <div class="safety-note" style="margin-top:6px;">🛡️ ${L("仅更新本地 state.json (overview.charter) 并记录审计日志，绝不触碰远端机器", "Updates local state.json (overview.charter) & audit log only; never touches remote hosts")}</div>
           </div>
         </form>
       </div>
@@ -7848,7 +7634,7 @@
 
       const endpoint = editing ? "/api/branch/update" : "/api/branch/create";
       if (editing) body.id = editing.id;
-      const okMsg = editing ? `已更新分支：${body.title}` : `已新建分支：${body.title}`;
+      const okMsg = editing ? L(`已更新分支：${body.title}`, `Updated branch: ${body.title}`) : L(`已新建分支：${body.title}`, `Created branch: ${body.title}`);
 
       const res = await postJson(endpoint, body, {
         okMsg,
@@ -7906,16 +7692,16 @@
     let formExpectedRev = getRev();
 
     $("drawer-title-row").innerHTML = `
-      <span class="pill pill-invalidated">🗑️ 删除实验分支</span>
+      <span class="pill pill-invalidated">🗑️ ${L("删除实验分支", "Delete Branch")}</span>
       <span style="font-size:15px;font-weight:700;">${esc(target.title)}</span>
     `;
-    $("drawer-subtitle").textContent = "确认移除方式（仅操作本地看板，不触碰远端实验）";
+    $("drawer-subtitle").textContent = L("确认移除方式（仅操作本地看板，不触碰远端实验）", "Choose how to remove this branch (local cockpit state only; never affects remote runs)");
 
     $("drawer-content").innerHTML = `
       <div class="d-section">
-        <div class="d-sec-title">待删除分支</div>
+        <div class="d-sec-title">${L("待删除分支", "Target Branch")}</div>
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-          <span class="pill ${bm.pill}">${bm.label}</span>
+          <span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>
           <span style="font-weight:600;">${esc(target.title)}</span>
           <span class="code-tag">${esc(target.id)}</span>
         </div>
@@ -7924,37 +7710,43 @@
 
       <form id="branch-delete-form" class="d-section">
         ${directKids.length > 0 ? `
-          <div class="d-sec-title">该分支下有 ${directKids.length} 个直接子分支（共 ${allDesc.size} 个后代）</div>
+          <div class="d-sec-title">${L(`该分支下有 ${directKids.length} 个直接子分支（共 ${allDesc.size} 个后代）`, `Has ${directKids.length} direct child(ren) (${allDesc.size} descendant(s) total)`)}</div>
           <label class="radio-option">
             <input type="radio" name="del_mode" value="reparent" checked />
             <div>
-              <div style="font-weight:600;color:var(--text);">仅删此分支，子分支安全上挂（推荐）</div>
+              <div style="font-weight:600;color:var(--text);">${L("仅删此分支，子分支安全上挂（推荐）", "Delete this branch only & reparent children (Recommended)")}</div>
               <div style="font-size:11.5px;color:var(--text-2);">
-                将「${directKids.map((k) => esc(k.title)).join("、")}」自动上挂到「${esc(parentObj ? parentObj.title : "顶层根分支")}」，不丢失子树。
+                ${L(
+                  `将「${directKids.map((k) => esc(k.title)).join("、")}」自动上挂到「${esc(parentObj ? parentObj.title : "顶层根分支")}」，不丢失子树。`,
+                  `Automatically re-attach "${directKids.map((k) => esc(k.title)).join(", ")}" to "${esc(parentObj ? parentObj.title : "top-level root")}" without losing subtrees.`
+                )}
               </div>
             </div>
           </label>
           <label class="radio-option">
             <input type="radio" name="del_mode" value="cascade" />
             <div>
-              <div style="font-weight:600;color:#fda4af;">连同子分支一起级联删除</div>
+              <div style="font-weight:600;color:var(--pill-fail-text);">${L("连同子分支一起级联删除", "Cascade delete with all child branches")}</div>
               <div style="font-size:11.5px;color:var(--text-2);">
-                一并从看板移除此分支及全部 ${allDesc.size} 个子分支（共删除 ${allDesc.size + 1} 条）。
+                ${L(
+                  `一并从看板移除此分支及全部 ${allDesc.size} 个子分支（共删除 ${allDesc.size + 1} 条）。`,
+                  `Remove this branch and all ${allDesc.size} descendant(s) (${allDesc.size + 1} total).`
+                )}
               </div>
             </div>
           </label>
         ` : `
-          <div style="font-size:12.5px;color:var(--text-2);">该分支无子分支，可直接移除。</div>
+          <div style="font-size:12.5px;color:var(--text-2);">${L("该分支无子分支，可直接移除。", "This branch has no child branches and can be removed directly.")}</div>
           <input type="hidden" name="del_mode" value="reparent" />
         `}
 
         <div class="safety-note" style="margin-top:4px;">
-          🛡️ 仅从本地看板 <code>state.json</code> 移除分支记录，绝不影响远端进程或原始数据文件。
+          🛡️ ${L("仅从本地看板 <code>state.json</code> 移除分支记录，绝不影响远端进程或原始数据文件。", "Removes branch record from local <code>state.json</code> only; never touches remote jobs or raw files.")}
         </div>
 
         <div style="display:flex;align-items:center;gap:8px;margin-top:6px;">
-          <button type="submit" class="btn btn-rose">🗑️ 确认删除</button>
-          <button type="button" class="btn btn-ghost" id="btn-cancel-del">取消</button>
+          <button type="submit" class="btn btn-rose">🗑️ ${L("确认删除", "Confirm Delete")}</button>
+          <button type="button" class="btn btn-ghost" id="btn-cancel-del">${L("取消", "Cancel")}</button>
         </div>
       </form>
     `;
@@ -7970,7 +7762,7 @@
         "/api/branch/delete",
         { id: target.id, mode, expected_rev: revToUse },
         {
-          okMsg: `已删除分支：${target.title}`,
+          okMsg: L(`已删除分支：${target.title}`, `Deleted branch: ${target.title}`),
           onConflict: (cRes) => {
             showDrawerConflictBanner(
               cRes,
@@ -7999,14 +7791,14 @@
 
   /* ---------- Drawer Mode: Node Inspect & Local Intent ---------- */
   function formatConfigDiff(diff) {
-    if (!diff) return `<span style="color:var(--text-3)">无差异说明</span>`;
+    if (!diff) return `<span style="color:var(--text-3)">${L("无差异说明", "None recorded")}</span>`;
     if (typeof diff === "string") return `<span>${esc(diff)}</span>`;
     if (Array.isArray(diff)) {
       return `<div class="diff-chips">${diff.map((x) => `<span class="diff-chip mono">${esc(x)}</span>`).join("")}</div>`;
     }
     if (typeof diff === "object") {
       const entries = Object.entries(diff);
-      if (!entries.length) return `<span style="color:var(--text-3)">无</span>`;
+      if (!entries.length) return `<span style="color:var(--text-3)">${L("无", "None")}</span>`;
       return `<div class="diff-chips">${entries.map(([k, v]) => `<span class="diff-chip mono">${esc(k)}=${esc(typeof v === "object" ? JSON.stringify(v) : v)}</span>`).join("")}</div>`;
     }
     return `<span>${esc(String(diff))}</span>`;
@@ -8027,25 +7819,28 @@
       const pScore = primaryScore(p) !== null ? ` ${fmtPrimaryLabel(p)}` : "";
       return `${plainName(p)}[${p.id}](${p.status}${pScore})`;
     });
-    const graves = getNodes().filter(isGraveNode).map((g) => `- ${plainName(g)}[${g.id}]: ${g.graveyard_reason || "已作废"}`);
+    const graves = getNodes().filter(isGraveNode).map((g) => `- ${plainName(g)}[${g.id}]: ${g.graveyard_reason || L("已作废", "Invalidated")}`);
     const diffStr = typeof n.config_diff === "object" && n.config_diff !== null
       ? JSON.stringify(n.config_diff) : (n.config_diff || "—");
     const secStr = secs.map((s) => `${s.label}=${fmtSecondaryVal(n, s)}`).join(", ");
 
     return [
-      `【${meta.project} 实验对齐上下文 · ${plainName(n)} (${n.id})】`,
-      `- 当前 P0 主问题：${ns.p0_question || "—"}`,
-      `- 最近变轨：${ns.latest_pivot || "—"}`,
-      `- 聚焦节点：${plainName(n)} (${n.id}) | 状态=${n.status} | 优先级=${n.priority || "normal"}`,
-      n.pivot_badge ? `- 因果触发：${n.pivot_badge}` : null,
-      upChain.length ? `- 上游链路：${upChain.join(" → ")} → ${n.id}` : null,
-      n.hypothesis ? `- 假设：${n.hypothesis}` : null,
-      `- 配置改动：${diffStr}`,
-      `- 实测指标：${pm.label}=${fmtPrimaryLabel(n)}${secStr ? `, ${secStr}` : ""} (${n.confidence_label || ""})`,
-      rem.path ? `- 远端定位：${rem.host || meta.remote_label} ${rem.path}${rem.ports ? ` (ports ${rem.ports})` : ""}${rem.pid ? ` (PID ${rem.pid})` : ""}` : null,
-      n.live_detail ? `- 最新实时输出：${n.live_detail}` : null,
-      (n.caveats && n.caveats.length) ? `- 注意/风险：${n.caveats.join("；")}` : null,
-      graves.length ? `- 已作废红线（切勿混比）：\n${graves.join("\n")}` : null,
+      L(`【${meta.project} 实验对齐上下文 · ${plainName(n)} (${n.id})】`, `[${meta.project} Run Context · ${plainName(n)} (${n.id})]`),
+      `${L("- 当前 P0 主问题：", "- P0 Question: ")}${ns.p0_question || "—"}`,
+      `${L("- 最近变轨：", "- Latest Pivot: ")}${ns.latest_pivot || "—"}`,
+      L(
+        `- 聚焦节点：${plainName(n)} (${n.id}) | 状态=${n.status} | 优先级=${n.priority || "normal"}`,
+        `- Focus Run: ${plainName(n)} (${n.id}) | status=${n.status} | priority=${n.priority || "normal"}`
+      ),
+      n.pivot_badge ? `${L("- 因果触发：", "- Trigger: ")}${n.pivot_badge}` : null,
+      upChain.length ? `${L("- 上游链路：", "- Lineage: ")}${upChain.join(" → ")} → ${n.id}` : null,
+      n.hypothesis ? `${L("- 假设：", "- Hypothesis: ")}${n.hypothesis}` : null,
+      `${L("- 配置改动：", "- Config Diff: ")}${diffStr}`,
+      `${L("- 实测指标：", "- Metrics: ")}${pm.label}=${fmtPrimaryLabel(n)}${secStr ? `, ${secStr}` : ""} (${n.confidence_label || ""})`,
+      rem.path ? `${L("- 远端定位：", "- Location: ")}${rem.host || meta.remote_label} ${rem.path}${rem.ports ? ` (ports ${rem.ports})` : ""}${rem.pid ? ` (PID ${rem.pid})` : ""}` : null,
+      n.live_detail ? `${L("- 最新实时输出：", "- Live Detail: ")}${n.live_detail}` : null,
+      (n.caveats && n.caveats.length) ? `${L("- 注意/风险：", "- Caveats: ")}${n.caveats.join(L("；", "; "))}` : null,
+      graves.length ? `${L("- 已作废红线（切勿混比）：", "- Graveyard Warnings (DO NOT compare):")}\n${graves.join("\n")}` : null,
     ].filter(Boolean).join("\n");
   }
 
@@ -8065,7 +7860,7 @@
       }
       showToast(successMsg);
     } catch {
-      showToast("复制失败，请手动选中复制");
+      showToast(L("复制失败，请手动选中复制", "Copy failed; please select and copy manually"));
     }
   }
 
@@ -8112,40 +7907,40 @@
           const pn = nodeMap.get(pid);
           return `<button type="button" class="parent-link-chip" data-jump-parent="${esc(pid)}">↖ ${esc(pn ? plainName(pn) : pid)} <span class="mono" style="opacity:0.75;">(${esc(pid)})</span></button>`;
         }).join(" ")
-      : `<span style="color:var(--text-3)">起点 / 无上游</span>`;
+      : `<span style="color:var(--text-3)">${L("起点 / 无上游", "Root / No parent")}</span>`;
 
     const metricsSummary = [
       `${pm.label}: ${fmtPrimaryLabel(n)}`,
-      isNum(m.passed_raw) && m.passed_raw !== m[pm.numerator_key] ? `含快照: ${m.passed_raw}/${isNum(m[totalKey]) ? m[totalKey] : "—"}` : null,
-      isNum(m[compKey]) && isNum(m[totalKey]) ? `进度: ${m[compKey]}/${m[totalKey]}` : null,
+      isNum(m.passed_raw) && m.passed_raw !== m[pm.numerator_key] ? `${L("含快照", "Raw")}: ${m.passed_raw}/${isNum(m[totalKey]) ? m[totalKey] : "—"}` : null,
+      isNum(m[compKey]) && isNum(m[totalKey]) ? `${L("进度", "Progress")}: ${m[compKey]}/${m[totalKey]}` : null,
       ...secs.map((s) => isNum(m[s.key]) ? `${s.label}: ${fmtSecondaryVal(n, s)}` : null),
-      m.extra ? `补充: ${m.extra}` : null,
+      m.extra ? `${L("补充", "Extra")}: ${m.extra}` : null,
     ].filter(Boolean).join("  |  ");
 
     $("drawer-content").innerHTML = `
       <div class="drawer-actions">
         ${!ui.staticMode ? `<button type="button" class="btn btn-sm ${isHlNode ? "btn-amber" : "btn-ghost"}" id="btn-node-highlight">${isHlNode ? `★ ${L("已高亮", "Highlighted")}` : `⭐ ${L("重点高亮", "Highlight")}`}</button>` : ""}
-        <button type="button" class="btn btn-primary" id="btn-copy-ctx">📋 复制对齐上下文</button>
+        <button type="button" class="btn btn-primary" id="btn-copy-ctx">📋 ${L("复制对齐上下文", "Copy Run Context")}</button>
         ${!ui.staticMode && !grave ? `
-          <button type="button" class="btn btn-amber btn-sm" id="btn-quick-p0">${n.priority === "P0" ? "取消 P0" : "🔥 设为 P0"}</button>
-          <button type="button" class="btn btn-emerald btn-sm" id="btn-quick-base">${n.is_baseline ? `已是${esc(meta.baseline_label)}` : `👑 设为${esc(meta.baseline_label)}`}</button>
+          <button type="button" class="btn btn-amber btn-sm" id="btn-quick-p0">${n.priority === "P0" ? L("取消 P0", "Unset P0") : L("🔥 设为 P0", "🔥 Set P0")}</button>
+          <button type="button" class="btn btn-emerald btn-sm" id="btn-quick-base">${n.is_baseline ? L(`已是${esc(meta.baseline_label)}`, `Current ${esc(meta.baseline_label)}`) : L(`👑 设为${esc(meta.baseline_label)}`, `👑 Set ${esc(meta.baseline_label)}`)}</button>
         ` : ""}
       </div>
       ${renderEntityHighlightBar("node", n)}
 
       <div class="d-section" data-toc-label="${L("因果假设", "Hypothesis")}">
-        <div class="d-sec-title">因果与假设</div>
+        <div class="d-sec-title">${L("因果与假设", "Lineage & Hypothesis")}</div>
         <div class="kv-grid">
-          <span class="kv-k">上游来源</span><div class="kv-v">${parentChips}</div>
-          <span class="kv-k">变轨触发</span><div class="kv-v">${n.pivot_badge ? esc(n.pivot_badge) : `<span style="color:var(--text-3)">—</span>`}</div>
-          <span class="kv-k">研究假设</span><div class="kv-v">${n.hypothesis ? esc(n.hypothesis) : `<span style="color:var(--text-3)">—</span>`}</div>
-          <span class="kv-k">配置差异</span><div class="kv-v">${formatConfigDiff(n.config_diff)}</div>
+          <span class="kv-k">${L("上游来源", "Parent(s)")}</span><div class="kv-v">${parentChips}</div>
+          <span class="kv-k">${L("变轨触发", "Trigger")}</span><div class="kv-v">${n.pivot_badge ? esc(n.pivot_badge) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">${L("研究假设", "Hypothesis")}</span><div class="kv-v">${n.hypothesis ? esc(n.hypothesis) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">${L("配置差异", "Config Diff")}</span><div class="kv-v">${formatConfigDiff(n.config_diff)}</div>
         </div>
       </div>
 
       <div class="d-section" data-toc-label="${L("实测指标", "Metrics")}">
-        <div class="d-sec-title">实测指标与统计口径</div>
-        <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || "暂无实测指标")}</div>
+        <div class="d-sec-title">${L("实测指标与统计口径", "Measured Metrics & Protocol")}</div>
+        <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || L("暂无实测指标", "No measured metrics yet"))}</div>
         ${(() => {
           const sig = resolveNodeSignal(n);
           const snrHtml = renderSignalPill(n);
@@ -8164,7 +7959,7 @@
             diffBadge = `<span class="cmp-delta ${tone} mono">${d >= 0 ? "+" : ""}${d.toFixed(2)}${unit}</span>`;
           }
           return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--text-2);">
-            <span>配对对照基线：</span>
+            <span>${L("配对对照基线：", "Paired Control: ")}</span>
             <button type="button" class="parent-link-chip" data-jump-parent="${esc(ctrl.id)}">${esc(plainName(ctrl))} (${esc(ctrl.id)}: ${esc(fmtPrimaryShort(ctrl))})</button>
             ${diffBadge}
           </div>`;
@@ -8178,8 +7973,8 @@
               </div>
             `).join("")}
           </div>` : ""}
-        ${n.confidence_label ? `<div style="font-size:11.5px;color:var(--text-2);">可信度：<span style="color:var(--text)">${esc(n.confidence_label)}</span></div>` : ""}
-        ${grave && n.graveyard_reason ? `<div class="card-grave-reason">🪦 作废原因：${esc(n.graveyard_reason)}</div>` : ""}
+        ${n.confidence_label ? `<div style="font-size:11.5px;color:var(--text-2);">${L("可信度：", "Confidence: ")}<span style="color:var(--text)">${esc(n.confidence_label)}</span></div>` : ""}
+        ${grave && n.graveyard_reason ? `<div class="card-grave-reason">🪦 ${L("作废原因：", "Invalidation Reason: ")}${esc(n.graveyard_reason)}</div>` : ""}
         ${(() => {
           const filteredCavs = activeCaveats(n);
           return filteredCavs.length ? `
@@ -8215,7 +8010,7 @@
                       ${pct !== null ? `
                         <div class="bd-track">
                           <div class="bd-fill ${tone === "pos" ? "pos" : (tone === "neg" ? "neg" : "")}" style="width:${pct.toFixed(1)}%;"></div>
-                          ${basePct !== null ? `<div class="bd-base-tick" style="left:${basePct.toFixed(1)}%;" title="基线 ${basePct.toFixed(1)}%"></div>` : ""}
+                          ${basePct !== null ? `<div class="bd-base-tick" style="left:${basePct.toFixed(1)}%;" title="${L("基线", "Baseline")} ${basePct.toFixed(1)}%"></div>` : ""}
                         </div>` : ""}
                     </div>`;
                 }).join("")}
@@ -8263,7 +8058,7 @@
                   <div class="art-item">
                     <div class="art-path-row">
                       <div class="art-path mono">${esc(art)}</div>
-                      <button type="button" class="copy-mini-btn" data-copy-art="${idx}">📋 复制</button>
+                      <button type="button" class="copy-mini-btn" data-copy-art="${idx}">📋 ${L("复制", "Copy")}</button>
                     </div>
                   </div>`;
               }
@@ -8275,7 +8070,7 @@
                   </div>
                   <div class="art-path-row">
                     <div class="art-path mono">${esc(art.path || "")}</div>
-                    ${art.path ? `<button type="button" class="copy-mini-btn" data-copy-art="${idx}">📋 复制</button>` : ""}
+                    ${art.path ? `<button type="button" class="copy-mini-btn" data-copy-art="${idx}">📋 ${L("复制", "Copy")}</button>` : ""}
                   </div>
                 </div>`;
             }).join("")}
@@ -8283,18 +8078,18 @@
         </div>` : ""}
 
       <div class="d-section" data-toc-label="${L("远端定位", "Remote")}">
-        <div class="d-sec-title">远端执行与会话定位</div>
+        <div class="d-sec-title">${L("远端执行与会话定位", "Execution & Session Location")}</div>
         <div class="kv-grid">
-          <span class="kv-k">宿主 / 端口</span>
+          <span class="kv-k">${L("宿主 / 端口", "Host / Ports")}</span>
           <div class="kv-v mono">${esc(rem.host || "—")}${rem.ports ? ` · :${esc(rem.ports)}` : ""}${rem.pid ? ` · PID ${esc(rem.pid)}` : ""}</div>
-          <span class="kv-k">远端路径</span>
+          <span class="kv-k">${L("远端路径", "Path")}</span>
           <div class="kv-v mono" style="font-size:11px;color:var(--text-2);display:flex;align-items:flex-start;justify-content:space-between;gap:8px;">
             <span style="word-break:break-all;">${esc(rem.path || rem.queue_dir || "—")}</span>
-            ${(rem.path || rem.queue_dir) ? `<button type="button" class="copy-mini-btn" id="btn-copy-remote-path">📋 复制</button>` : ""}
+            ${(rem.path || rem.queue_dir) ? `<button type="button" class="copy-mini-btn" id="btn-copy-remote-path">📋 ${L("复制", "Copy")}</button>` : ""}
           </div>
-          <span class="kv-k">发起会话</span>
+          <span class="kv-k">${L("发起会话", "Session")}</span>
           <div class="kv-v mono" style="font-size:11.5px;">${esc(n.session_id || "—")}</div>
-          <span class="kv-k">远端核实</span>
+          <span class="kv-k">${L("远端核实", "Verified")}</span>
           <div class="kv-v mono" style="font-size:11.5px;" ${n.remote_updated_at ? `data-live-ts="${esc(n.remote_updated_at)}"` : ""}>${esc(fmtVerifiedTime(n.remote_updated_at))}</div>
         </div>
         ${n.live_detail ? `<div class="live-log mono">${esc(n.live_detail)}</div>` : ""}
@@ -8302,22 +8097,21 @@
 
       <details class="d-section drawer-fold" data-toc-label="${L("本地管理", "Edit")}">
         <summary class="drawer-fold-sum">
-          <span>本地意图管理 ${ui.staticMode ? "（静态快照只读）" : ""}</span>
+          <span>${L("本地意图管理", "Local Run Management")}${ui.staticMode ? L("（静态快照只读）", " (Read-Only Snapshot)") : ""}</span>
           <span class="pill pill-muted">${L("修改状态 / 备注 / 墓地 ▾", "Edit / Graveyard ▾")}</span>
         </summary>
         <div class="drawer-fold-body">
         <form id="edit-node-form" class="form-grid">
           <div class="field">
-            <label>状态</label>
+            <label>${L("状态", "Status")}</label>
             <select name="status" ${ui.staticMode ? "disabled" : ""}>
               ${["running", "queued", "completed", "done", "paused", "stopped", "planned", "blocked", "failed", "invalidated"].map((k) => {
-                const info = NODE_STATUS_META[k];
-                return `<option value="${k}" ${n.status === k ? "selected" : ""}>${info.label} (${k})</option>`;
+                return `<option value="${k}" ${n.status === k ? "selected" : ""}>${nodeStatusLabel(k)} (${k})</option>`;
               }).join("")}
             </select>
           </div>
           <div class="field">
-            <label>优先级</label>
+            <label>${L("优先级", "Priority")}</label>
             <select name="priority" ${ui.staticMode ? "disabled" : ""}>
               ${["P0", "P1", "baseline", "normal", "low"].map((p) =>
                 `<option value="${p}" ${(n.priority || "normal") === p ? "selected" : ""}>${p}</option>`
@@ -8325,17 +8119,17 @@
             </select>
           </div>
           <div class="field">
-            <label>大白话短名</label>
+            <label>${L("大白话短名", "Display Name")}</label>
             <input name="plain_name" value="${esc(n.plain_name || "")}" ${ui.staticMode ? "disabled" : ""} />
           </div>
           <div class="field">
-            <label>所属阶段</label>
+            <label>${L("所属阶段", "Stage")}</label>
             <select name="stage" ${ui.staticMode ? "disabled" : ""}>
               ${stages.map((s) => `<option value="${esc(s.id)}" ${n.stage === s.id ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
             </select>
           </div>
           <div class="field full">
-            <label>上游父节点（点击切换）</label>
+            <label>${L("上游父节点（点击切换）", "Parent Run(s) (click to toggle)")}</label>
             <div class="parent-picker" id="edit-parents">
               ${otherNodes.map((o) => `
                 <span class="pp-chip mono ${selectedParents.has(o.id) ? "selected" : ""}" data-pid="${esc(o.id)}">${esc(o.id)}</span>
@@ -8343,22 +8137,22 @@
             </div>
           </div>
           <div class="field full">
-            <label>变轨触发摘要</label>
+            <label>${L("变轨触发摘要", "Trigger / Pivot Badge")}</label>
             <input name="pivot_badge" value="${esc(n.pivot_badge || "")}" ${ui.staticMode ? "disabled" : ""} />
           </div>
           <div class="field full">
-            <label>假设说明</label>
+            <label>${L("假设说明", "Hypothesis")}</label>
             <textarea name="hypothesis" ${ui.staticMode ? "disabled" : ""}>${esc(n.hypothesis || "")}</textarea>
           </div>
           <div class="field full">
-            <label>备注</label>
+            <label>${L("备注", "Notes")}</label>
             <textarea name="notes" style="min-height:46px;" ${ui.staticMode ? "disabled" : ""}>${esc(n.notes || "")}</textarea>
           </div>
           ${!ui.staticMode ? `
           <div class="field full">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:2px;">
-              <button type="submit" class="btn btn-primary">💾 保存本地修改</button>
-              <span class="safety-note">🛡️ 仅更新本地看板意图，不影响远端运行进程</span>
+              <button type="submit" class="btn btn-primary">💾 ${L("保存本地修改", "Save Local Edits")}</button>
+              <span class="safety-note">🛡️ ${L("仅更新本地看板意图，不影响远端运行进程", "Updates local cockpit state only; never affects running jobs")}</span>
             </div>
           </div>` : ""}
         </form>
@@ -8367,7 +8161,7 @@
         <div class="grave-box">
           ${!grave ? `
             <div class="field" style="gap:6px;">
-              <label style="color:#fda4af;">🪦 ${L("移入作废墓地（隔离脏数据 / 证伪口径，自动扫描受影响信念）", "Move to Graveyard (isolate invalid run & check affected beliefs)")}</label>
+              <label style="color:var(--pill-fail-text);">🪦 ${L("移入作废墓地（隔离脏数据 / 证伪口径，自动扫描受影响信念）", "Move to Graveyard (isolate invalid run & check affected beliefs)")}</label>
               <input id="grave-reason-input" value="${esc(n.graveyard_reason || "")}" placeholder="${L("作废原因 *（例：验证集泄露 / 容器超时拼凑）", "Invalidation reason * (e.g. data leak / stitched retries)")}" />
               <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
                 <input id="grave-myth-input" placeholder="${L("旧假象（可选，如：看似 84%）", "Old Myth (optional)")}" />
@@ -8379,7 +8173,7 @@
             </div>
           ` : `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span class="grave-status-txt" style="font-size:11.5px;color:#fda4af;">${L("当前节点位于作废墓地", "This run is currently in Graveyard")}</span>
+              <span class="grave-status-txt" style="font-size:11.5px;color:var(--pill-fail-text);">${L("当前节点位于作废墓地", "This run is currently in Graveyard")}</span>
               <button type="button" class="btn btn-emerald btn-sm" id="btn-restore-grave">♻️ ${L("移出墓地恢复", "Restore from Graveyard")}</button>
             </div>
           `}
@@ -8388,17 +8182,17 @@
       </details>
     `;
 
-    $("btn-copy-ctx").onclick = () => copyText(buildContextCopyText(n), `已复制 ${plainName(n)} (${n.id}) 对齐上下文`);
+    $("btn-copy-ctx").onclick = () => copyText(buildContextCopyText(n), L(`已复制 ${plainName(n)} (${n.id}) 对齐上下文`, `Copied context for ${plainName(n)} (${n.id})`));
     $("drawer-content").querySelectorAll("[data-copy-art]").forEach((btn) => {
       btn.onclick = () => {
         const art = (n.artifacts || [])[Number(btn.dataset.copyArt)];
         const val = typeof art === "string" ? art : (art && art.path);
-        if (val) copyText(val, `已复制路径：${(art && art.label) || "Artifact"}`);
+        if (val) copyText(val, L(`已复制路径：${(art && art.label) || "Artifact"}`, `Copied path: ${(art && art.label) || "Artifact"}`));
       };
     });
     const cpRemBtn = $("btn-copy-remote-path");
     if (cpRemBtn) {
-      cpRemBtn.onclick = () => copyText(rem.path || rem.queue_dir || "", "已复制远端路径");
+      cpRemBtn.onclick = () => copyText(rem.path || rem.queue_dir || "", L("已复制远端路径", "Copied path"));
     }
     $("drawer-content").querySelectorAll("[data-jump-parent]").forEach((btn) => {
       btn.onclick = () => openNodeDrawer(btn.dataset.jumpParent);
@@ -8433,14 +8227,14 @@
       if (quickP0) {
         quickP0.onclick = () => runQuickNodeAction(
           (rev) => ({ action: "update", id: n.id, priority: n.priority === "P0" ? "normal" : "P0", expected_rev: rev }),
-          n.priority === "P0" ? `已取消 ${n.id} 的 P0 标记` : `已将 ${n.id} 设为 P0`
+          n.priority === "P0" ? L(`已取消 ${n.id} 的 P0 标记`, `Removed P0 flag from ${n.id}`) : L(`已将 ${n.id} 设为 P0`, `Marked ${n.id} as P0`)
         );
       }
       const quickBase = $("btn-quick-base");
       if (quickBase && !n.is_baseline) {
         quickBase.onclick = () => runQuickNodeAction(
           (rev) => ({ action: "update", id: n.id, is_baseline: true, expected_rev: rev }),
-          `已将 ${n.id} 设为当前${meta.baseline_label}`
+          L(`已将 ${n.id} 设为当前${meta.baseline_label}`, `Set ${n.id} as ${meta.baseline_label}`)
         );
       }
       $("edit-parents").querySelectorAll(".pp-chip").forEach((chip) => {
@@ -8470,7 +8264,7 @@
             notes: fd.get("notes"),
           },
           {
-            okMsg: `已保存 ${n.id} 本地意图`,
+            okMsg: L(`已保存 ${n.id} 本地意图`, `Saved local edits for ${n.id}`),
             onConflict: (cRes) => {
               showDrawerConflictBanner(
                 cRes,
@@ -8509,7 +8303,7 @@
       if (restoreGrave) {
         restoreGrave.onclick = () => runQuickNodeAction(
           (rev) => ({ action: "update", id: n.id, is_graveyard: false, expected_rev: rev }),
-          `已将 ${n.id} 从墓地恢复`
+          L(`已将 ${n.id} 从墓地恢复`, `Restored ${n.id} from Graveyard`)
         );
       }
     }
@@ -8532,72 +8326,72 @@
     const branches = getBranches();
 
     $("drawer-title-row").innerHTML = `
-      <span class="pill pill-invalidated">🚨 未登记远端队列</span>
+      <span class="pill pill-invalidated">🚨 ${L("未登记远端队列", "Unregistered Ghost Queue")}</span>
       <span class="mono" style="font-size:14px;font-weight:700;">${esc(ghost.id)}</span>
     `;
-    $("drawer-subtitle").textContent = "一键纳管为本地看板正式节点并补一句因果";
+    $("drawer-subtitle").textContent = L("一键纳管为本地看板正式节点并补一句因果", "Adopt this discovered queue as a tracked run and record its hypothesis");
 
     $("drawer-content").innerHTML = `
       <div class="d-section">
-        <div class="d-sec-title">远端探测信息</div>
+        <div class="d-sec-title">${L("远端探测信息", "Probed Queue Details")}</div>
         <div class="kv-grid">
-          <span class="kv-k">目录标识</span><div class="kv-v mono">${esc(ghost.id)}</div>
-          <span class="kv-k">远端路径</span><div class="kv-v mono" style="font-size:11px;color:var(--text-2);">${esc(ghost.path || "—")}</div>
-          <span class="kv-k">状态 / PID</span><div class="kv-v mono">${esc(ghost.status || "unknown")}${ghost.pid ? ` · PID ${esc(ghost.pid)} (${ghost.pid_alive ? "存活" : "已退"})` : ""}</div>
-          <span class="kv-k">摘要</span><div class="kv-v">${esc(ghost.summary || "—")}</div>
+          <span class="kv-k">${L("目录标识", "Directory ID")}</span><div class="kv-v mono">${esc(ghost.id)}</div>
+          <span class="kv-k">${L("远端路径", "Path")}</span><div class="kv-v mono" style="font-size:11px;color:var(--text-2);">${esc(ghost.path || "—")}</div>
+          <span class="kv-k">${L("状态 / PID", "Status / PID")}</span><div class="kv-v mono">${esc(ghost.status || "unknown")}${ghost.pid ? ` · PID ${esc(ghost.pid)} (${ghost.pid_alive ? L("存活", "alive") : L("已退", "exited")})` : ""}</div>
+          <span class="kv-k">${L("摘要", "Summary")}</span><div class="kv-v">${esc(ghost.summary || "—")}</div>
         </div>
       </div>
 
       <div class="d-section">
-        <div class="d-sec-title">纳管配置</div>
+        <div class="d-sec-title">${L("纳管配置", "Adoption Config")}</div>
         <form id="claim-ghost-form" class="form-grid">
           <div class="field">
-            <label>节点 ID</label>
+            <label>${L("节点 ID", "Run ID")}</label>
             <input name="node_id" required value="${esc(ghost.id)}" />
           </div>
           <div class="field">
-            <label>大白话短名</label>
-            <input name="plain_name" required value="${esc(ghost.id)}" placeholder="例：新探索实验" />
+            <label>${L("大白话短名", "Display Name")}</label>
+            <input name="plain_name" required value="${esc(ghost.id)}" placeholder="${L("例：新探索实验", "e.g. New Sweep Run")}" />
           </div>
           <div class="field">
-            <label>所属阶段</label>
+            <label>${L("所属阶段", "Stage")}</label>
             <select name="stage">
               ${getStages().map((s) => `<option value="${esc(s.id)}" ${s.id === defaultStage ? "selected" : ""}>${esc(s.label)}</option>`).join("")}
             </select>
           </div>
           <div class="field">
-            <label>状态</label>
+            <label>${L("状态", "Status")}</label>
             <select name="status">
               ${["running", "queued", "paused", "completed", "blocked", "failed"].map((k) =>
-                `<option value="${k}" ${(ghost.status || "running") === k ? "selected" : ""}>${NODE_STATUS_META[k].label}</option>`
+                `<option value="${k}" ${(ghost.status || "running") === k ? "selected" : ""}>${nodeStatusLabel(k)}</option>`
               ).join("")}
             </select>
           </div>
           ${branches.length ? `
             <div class="field full">
-              <label>同时挂入分支（可选）</label>
+              <label>${L("同时挂入分支（可选）", "Attach to Branch (optional)")}</label>
               <select name="branch_id">
-                <option value="">（暂不挂入分支）</option>
+                <option value="">${L("（暂不挂入分支）", "(None)")}</option>
                 ${branches.map((b) => `<option value="${esc(b.id)}">${esc(b.title)} (${esc(b.id)})</option>`).join("")}
               </select>
             </div>
           ` : ""}
           <div class="field full">
-            <label>上游父节点（可选）</label>
+            <label>${L("上游父节点（可选）", "Parent Run(s) (optional)")}</label>
             <div class="parent-picker" id="claim-parents">
               ${allNodes.map((o) => `<span class="pp-chip mono" data-pid="${esc(o.id)}">${esc(o.id)}</span>`).join("")}
             </div>
           </div>
           <div class="field full">
-            <label>一句话说明为什么要跑这个队列</label>
-            <input name="pivot_badge" placeholder="例：承自上游对照，验证新假设" />
+            <label>${L("一句话说明为什么要跑这个队列", "Why run this queue? (1-line trigger)")}</label>
+            <input name="pivot_badge" placeholder="${L("例：承自上游对照，验证新假设", "e.g. Follow-up from baseline to test new hypothesis")}" />
           </div>
           <div class="field full">
-            <label>假设说明</label>
-            <textarea name="hypothesis" placeholder="预期观察到什么？"></textarea>
+            <label>${L("假设说明", "Hypothesis")}</label>
+            <textarea name="hypothesis" placeholder="${L("预期观察到什么？", "What result do you expect to observe?")}"></textarea>
           </div>
           <div class="field full">
-            <button type="submit" class="btn btn-primary">✅ 确认纳管为正式节点</button>
+            <button type="submit" class="btn btn-primary">✅ ${L("确认纳管为正式节点", "Adopt as Tracked Run")}</button>
           </div>
         </form>
       </div>
@@ -8630,7 +8424,7 @@
           pivot_badge: fd.get("pivot_badge"),
           hypothesis: fd.get("hypothesis"),
         },
-        { okMsg: `已纳管远端队列 ${fd.get("node_id")}` }
+        { okMsg: L(`已纳管远端队列 ${fd.get("node_id")}`, `Adopted queue as ${fd.get("node_id")}`) }
       );
       if (res && res.node) openNodeDrawer(res.node.id);
     };
@@ -8679,7 +8473,15 @@
                   <span class="code-tag mono">proof ×${esc(bel.proof_count || 0)}</span>
                   <span class="code-tag mono">${esc(bel.id)}</span>
                 </div>
-                ${typeof bel.confidence === "number" ? `<span class="mono" style="font-size:10.5px;color:var(--text-3);">conf ${Math.round(bel.confidence * 100)}%</span>` : ""}
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  ${typeof bel.confidence === "number" ? `<span class="mono" style="font-size:10.5px;color:var(--text-3);">conf ${Math.round(bel.confidence * 100)}%</span>` : ""}
+                  ${!ui.staticMode ? `
+                    <select class="btn btn-sm btn-ghost" data-belief-status="${esc(bel.id)}" aria-label="${L("修改信念状态", "Change belief status")}" style="height:22px;padding:0 5px;font-size:10.5px;">
+                      ${["hypothesis", "supported", "weakened", "refuted", "superseded"].map((stOpt) => `<option value="${stOpt}" ${bel.status === stOpt ? "selected" : ""}>${esc(stOpt)}</option>`).join("")}
+                    </select>
+                    <button type="button" class="btn btn-sm btn-ghost" data-belief-delete="${esc(bel.id)}" title="${L("删除此信念", "Delete belief")}" style="height:22px;padding:0 6px;font-size:10.5px;color:var(--pill-fail-text);">✕</button>
+                  ` : ""}
+                </div>
               </div>
               <div class="belief-claim">${esc(bel.claim)}</div>
               ${(supNodes.length || conNodes.length) ? `
@@ -8718,6 +8520,20 @@
         `);
         $("drawer-content").querySelectorAll("[data-mem-open-node]").forEach((btn) => {
           btn.addEventListener("click", () => openNodeDrawer(btn.dataset.memOpenNode));
+        });
+        $("drawer-content").querySelectorAll("[data-belief-status]").forEach((sel) => {
+          sel.addEventListener("change", async () => {
+            const bid = sel.dataset.beliefStatus;
+            const res = await postJson("/api/belief/upsert", { id: bid, status: sel.value, expected_rev: getRev() }, { okMsg: L("信念状态已更新", "Belief status updated") });
+            if (res && res.ok) openMemoryDrawer("beliefs");
+          });
+        });
+        $("drawer-content").querySelectorAll("[data-belief-delete]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const bid = btn.dataset.beliefDelete;
+            const res = await postJson("/api/belief/delete", { id: bid, expected_rev: getRev() }, { okMsg: L("已删除信念", "Belief deleted") });
+            if (res && res.ok) openMemoryDrawer("beliefs");
+          });
         });
         const nbForm = $("mem-new-belief-form");
         if (nbForm) {
@@ -8887,24 +8703,24 @@
     $("btn-refresh").disabled = true;
     $("refresh-icon").className = "spin";
     $("refresh-icon").textContent = "⟳";
-    $("refresh-label").textContent = "拉取中...";
+    $("refresh-label").textContent = L("拉取中...", "Refreshing...");
 
     try {
       const resp = await fetch("/api/refresh", { method: "POST" });
       const res = await resp.json();
       if (res.data) ui.payload = res.data;
       if (resp.status === 409 || res.busy) {
-        showToast(res.error || "刷新正在进行中，请稍候");
+        showToast(res.error || L("刷新正在进行中，请稍候", "Refresh already in progress; please wait"));
       } else if (res.ok) {
         const sec = isNum(res.duration_ms) ? `${(res.duration_ms / 1000).toFixed(1)}s` : "";
-        showToast(`${meta.remote_label} 已刷新${sec ? `（${sec}）` : ""}`);
+        showToast(L(`${meta.remote_label} 已刷新${sec ? `（${sec}）` : ""}`, `${meta.remote_label} refreshed${sec ? ` (${sec})` : ""}`));
       } else {
-        showToast(res.error || `${meta.remote_label} 刷新失败`);
+        showToast(res.error || L(`${meta.remote_label} 刷新失败`, `${meta.remote_label} refresh failed`));
       }
       renderAll();
       if (ui.drawerMode === "node" && ui.selectedNodeId) openNodeDrawer(ui.selectedNodeId);
     } catch (err) {
-      showToast(`刷新请求失败：${err.message}`);
+      showToast(L(`刷新请求失败：${err.message}`, `Refresh request failed: ${err.message}`));
     } finally {
       ui.refreshing = false;
       $("btn-refresh").disabled = false;
@@ -8916,7 +8732,7 @@
 
   async function postJson(endpoint, body, opts = {}) {
     if (ui.staticMode) return null;
-    const { okMsg = "已保存", onConflict = null, method = "POST" } = opts;
+    const { okMsg = L("已保存", "Saved"), onConflict = null, method = "POST" } = opts;
     try {
       const resp = await fetch(endpoint, {
         method,
@@ -8928,7 +8744,7 @@
       if (resp.status === 409 && res && res.conflict) {
         if (res.data) ui.payload = res.data;
         renderBackgroundViews();
-        showToast(res.error || "检测到版本冲突，请确认后重试");
+        showToast(res.error || L("检测到版本冲突，请确认后重试", "Revision conflict detected; review and retry"));
         if (onConflict) onConflict(res);
         return res;
       }
@@ -8952,7 +8768,7 @@
       }
       return res;
     } catch (err) {
-      showToast(`操作失败：${err.message}`);
+      showToast(L(`操作失败：${err.message}`, `Action failed: ${err.message}`));
       return null;
     }
   }

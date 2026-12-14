@@ -1,12 +1,12 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "labtree"
 version = "0.3.0"
 description = "Zero-dependency Research Memory, visual experiment branch tree & multi-agent cockpit (Python SDK + CLI + stdio MCP)"
-readme = "README.md"
+readme = "README_EN.md"
 license = "MIT"
 requires-python = ">=3.10"
 authors = [

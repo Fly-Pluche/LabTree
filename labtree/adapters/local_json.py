@@ -78,8 +78,8 @@ class LocalJsonAdapter(GenericAdapter):
                     "status": status,
                     "metrics": metrics,
                     "confidence": str(data.get("confidence") or "live"),
-                    "confidence_label": str(data.get("confidence_label") or f"本地实测 ({run_dir.name})"),
-                    "live_detail": str(data.get("detail") or f"同步自 {jf.name}"),
+                    "confidence_label": str(data.get("confidence_label") or f"Local run ({run_dir.name})"),
+                    "live_detail": str(data.get("detail") or f"Synced from {jf.name}"),
                     "remote_updated_at": str(data.get("updated_at") or mtime_iso),
                 }
 
@@ -93,7 +93,7 @@ class LocalJsonAdapter(GenericAdapter):
                         "status": status,
                         "metrics": metrics,
                         "confidence": "live",
-                        "confidence_label": "本地新发现",
+                        "confidence_label": "Local discovered",
                         "config_diff": str(data.get("config_diff") or ""),
                         "remote": {
                             "host": "local",
