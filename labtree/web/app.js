@@ -66,7 +66,8 @@
     charterCollapsed: false,
     charterShowAll: false,
     diagOpen: null, // null (auto: default open when project has optimizer data) | true | false
-    diagTab: "axes", // "axes" | "step" | "momentum" | "decay"
+    diagTab: "axes", // "axes" | "purpose" | "step" | "momentum" | "decay"
+    purposeFilter: "all", // "all" | "axis" | "open"
     axisFilter: null,
     decayShowAll: false,
     glossaryQuery: "",
@@ -2108,16 +2109,128 @@
   }
 
   function formatBranchRationale(b) {
-    return b.rationale || b.trigger || "";
+    return (b && (b.rationale || b.trigger)) || "";
   }
 
   function formatBranchChanges(b) {
-    return b.changes || b.key_change || "";
+    return (b && (b.changes || b.key_change)) || "";
+  }
+
+  function parseFindingItem(item) {
+    if (item && typeof item === "object") {
+      const tag = String(item.tag || "").trim();
+      const headline = String(item.headline || item.title || item.summary || "").trim();
+      const detail = String(item.detail || item.body || item.text || item.evidence || "").trim();
+      if (!headline && !detail) return null;
+      return { tag, headline, detail };
+    }
+    if (typeof item === "string") {
+      const s = item.trim();
+      if (!s) return null;
+      const m = s.match(/^【([^】]{1,16})】\s*(.+)$/);
+      if (m) {
+        const tag = m[1].trim();
+        const rest = m[2].trim();
+        const sepIdx = rest.search(/[：:]/);
+        if (sepIdx > 0 && sepIdx <= 42) {
+          return {
+            tag,
+            headline: rest.slice(0, sepIdx).trim(),
+            detail: rest.slice(sepIdx + 1).trim(),
+          };
+        }
+        return { tag, headline: rest, detail: "" };
+      }
+      return { tag: "", headline: "", detail: s };
+    }
+    return null;
+  }
+
+  function findingToText(item) {
+    const p = parseFindingItem(item);
+    if (!p) return "";
+    const prefix = p.tag ? `【${p.tag}】` : "";
+    if (p.headline && p.detail) return `${prefix}${p.headline}：${p.detail}`;
+    return `${prefix}${p.headline || p.detail}`;
+  }
+
+  function parseFindingLineInput(line) {
+    const s = String(line || "").trim();
+    if (!s) return null;
+    const m = s.match(/^【([^】]{1,16})】\s*(.+)$/);
+    if (m) {
+      const tag = m[1].trim();
+      const rest = m[2].trim();
+      const sepIdx = rest.search(/[：:]/);
+      if (sepIdx > 0) {
+        const hl = rest.slice(0, sepIdx).trim();
+        const dt = rest.slice(sepIdx + 1).trim();
+        return dt ? { tag, headline: hl, detail: dt } : { tag, headline: hl };
+      }
+      return { tag, headline: rest };
+    }
+    return s;
   }
 
   function getBranchFindings(b) {
+    if (!b) return [];
     const raw = Array.isArray(b.findings) ? b.findings : (Array.isArray(b.key_details) ? b.key_details : []);
-    return raw.filter((x) => typeof x === "string" && x.trim());
+    return raw.filter((x) => parseFindingItem(x) !== null);
+  }
+
+  function getBranchExecutionNotes(b) {
+    if (!b || !Array.isArray(b.execution_notes)) return [];
+    return b.execution_notes.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim());
+  }
+
+  function getBranchPurpose(b) {
+    if (!b) return "";
+    const p = typeof b.purpose === "string" ? b.purpose.trim() : "";
+    return p || formatBranchRationale(b) || String(b.subtitle || "").trim() || "";
+  }
+
+  function getBranchTakeaway(b) {
+    if (!b) return "";
+    const t = typeof b.takeaway === "string" ? b.takeaway.trim() : "";
+    if (t) return t;
+    const findings = getBranchFindings(b);
+    if (!findings.length) return "";
+    const first = parseFindingItem(findings[0]);
+    if (!first) return "";
+    if (first.headline) return first.tag ? `【${first.tag}】${first.headline}` : first.headline;
+    return first.detail || "";
+  }
+
+  function findingTagTone(tag) {
+    const t = String(tag || "").trim().toLowerCase();
+    if (!t) return "slate";
+    if (["证伪", "风险", "失败", "警示", "falsified", "risk"].includes(t)) return "rose";
+    if (["结论", "突破", "验证", "conclusion", "confirmed"].includes(t)) return "emerald";
+    if (["决策", "变轨", "方案", "decision", "pivot"].includes(t)) return "sky";
+    if (["根因", "归因", "root", "cause"].includes(t)) return "amber";
+    if (["机制", "规律", "mechanism", "insight"].includes(t)) return "indigo";
+    return "slate";
+  }
+
+  function renderFindingsList(findings, { compact = false } = {}) {
+    const parsed = (Array.isArray(findings) ? findings : []).map(parseFindingItem).filter(Boolean);
+    if (!parsed.length) return "";
+    return `
+      <ul class="detail-list finding-list ${compact ? "is-compact" : ""}">
+        ${parsed.map((f) => {
+          const tone = findingTagTone(f.tag);
+          if (f.tag || f.headline) {
+            return `
+              <li class="finding-item has-struct">
+                ${f.tag ? `<span class="finding-tag ft-${tone}">${esc(f.tag)}</span>` : ""}
+                <div class="finding-body">
+                  ${f.headline ? `<strong class="finding-hl">${esc(f.headline)}</strong>` : ""}${f.headline && f.detail ? `<span class="finding-sep">：</span>` : ""}${f.detail ? `<span class="finding-dt">${esc(f.detail)}</span>` : ""}
+                </div>
+              </li>`;
+          }
+          return `<li class="finding-item is-plain"><span class="finding-dt">${esc(f.detail)}</span></li>`;
+        }).join("")}
+      </ul>`;
   }
 
   function collectNodeChain(rootId) {
@@ -2883,6 +2996,7 @@
     const branches = getBranches();
     const tabDefs = [
       { key: "axes",     label: L("🧭 正交维度", "🧭 Orthogonal Axes"), cnt: `${muon.covered}/${muon.totalAxes}` },
+      { key: "purpose",  label: L("🎯 实验目的与结论", "🎯 Purposes & Takeaways"), cnt: branches.length },
       { key: "step",     label: L("📊 成本收益与止损", "📊 Step Plan & Gates"), cnt: branches.filter((b) => { const s = normBranchStatus(b.status); return s === "running" || s === "planned" || Boolean(b.step_plan); }).length },
       { key: "momentum", label: L("🔭 动量与避坑", "🔭 Momentum & Traps"), cnt: preflightAll.length },
       { key: "decay",    label: L("🧹 衰减清理", "🧹 Weight Decay"), cnt: decayAll.length },
@@ -2905,8 +3019,37 @@
           blank:        { zh: "🔵 正交空白", en: "🔵 Blank", cls: "pill-planned" },
           balanced:     { zh: "⚪ 均衡推进", en: "⚪ Balanced", cls: "pill-muted" },
         };
+        let axisStripHtml = "";
+        if (ui.axisFilter) {
+          const matched = branches.filter((b) => Array.isArray(b.axes) && b.axes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter));
+          const axName = axisLabelById(ui.axisFilter);
+          axisStripHtml = `
+            <div class="axis-purpose-strip" id="axis-purpose-strip">
+              <div class="axis-strip-head">
+                <span class="axis-strip-title">🧭 ${L(`当前维度「${axName}」· ${matched.length} 支实验目的速览`, `Axis "${axName}" · ${matched.length} Branch Purpose(s)`)}</span>
+                <button type="button" class="btn btn-sm btn-ghost" data-clear-axis-strip="1">${L("清除维度筛选 ×", "Clear ×")}</button>
+              </div>
+              ${matched.length ? `
+                <div class="axis-strip-rows">
+                  ${matched.map((b) => {
+                    const st = normBranchStatus(b.status);
+                    const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
+                    const purp = getBranchPurpose(b);
+                    const tk = getBranchTakeaway(b);
+                    return `
+                      <button type="button" class="axis-strip-row" data-inspect-branch="${esc(b.id)}">
+                        <span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>
+                        <span class="axis-strip-name">${esc(b.title || b.id)}</span>
+                        <span class="axis-strip-purp">🎯 ${esc(purp || "—")}</span>
+                        ${tk ? `<span class="axis-strip-tk">→ 💡 ${esc(tk)}</span>` : ""}
+                      </button>`;
+                  }).join("")}
+                </div>
+              ` : `<div class="axis-strip-empty">${L("该维度尚无实测分支（正交空白）", "No branches tested on this axis yet (orthogonal gap).")}</div>`}
+            </div>`;
+        }
         bodyHtml = `
-          <div class="diag-insight-line">${esc(insight)} <span style="color:var(--text-3);">· ${L("点击任意轴卡直接筛选下方分支树", "Click any axis card to filter the branch tree")}</span></div>
+          <div class="diag-insight-line">${esc(insight)} <span style="color:var(--text-3);">· ${L("点击任意轴卡筛选分支树并展开该维度实验目的速览", "Click any axis card to filter the tree & preview branch purposes")}</span></div>
           <div class="axis-grid">
             ${muon.axes.map((ax) => {
               const sb = stBadge[ax.status] || stBadge.balanced;
@@ -2926,8 +3069,89 @@
                   </div>
                 </button>`;
             }).join("")}
-          </div>`;
+          </div>
+          ${axisStripHtml}`;
       }
+    } else if (ui.diagTab === "purpose") {
+      const stOrder = { running: 0, planned: 1, completed: 2, paused: 3, failed: 4, abandoned: 5 };
+      const priOrder = { P0: 0, P1: 1, normal: 2, low: 3 };
+      const sortedAll = branches.slice().sort((a, b) => {
+        const sa = stOrder[normBranchStatus(a.status)] ?? 9;
+        const sb = stOrder[normBranchStatus(b.status)] ?? 9;
+        if (sa !== sb) return sa - sb;
+        const pa = priOrder[a.priority || "normal"] ?? 2;
+        const pb = priOrder[b.priority || "normal"] ?? 2;
+        return pa - pb;
+      });
+      const openCount = sortedAll.filter((b) => {
+        const s = normBranchStatus(b.status);
+        return s === "running" || s === "planned" || s === "paused";
+      }).length;
+      const axisMatchedCount = ui.axisFilter
+        ? sortedAll.filter((b) => Array.isArray(b.axes) && b.axes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter)).length
+        : 0;
+      const activeMode = (ui.purposeFilter === "axis" && !ui.axisFilter) ? "all" : ui.purposeFilter;
+      const rows = sortedAll.filter((b) => {
+        if (activeMode === "axis" && ui.axisFilter) {
+          return Array.isArray(b.axes) && b.axes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter);
+        }
+        if (activeMode === "open") {
+          const s = normBranchStatus(b.status);
+          return s === "running" || s === "planned" || s === "paused";
+        }
+        return true;
+      });
+      bodyHtml = `
+        <div class="purpose-toolbar">
+          <div class="purpose-filters">
+            <button type="button" class="purpose-chip ${activeMode === "all" ? "active" : ""}" data-purpose-filter="all">${L(`全部 (${sortedAll.length})`, `All (${sortedAll.length})`)}</button>
+            ${ui.axisFilter ? `<button type="button" class="purpose-chip ${activeMode === "axis" ? "active" : ""}" data-purpose-filter="axis">🧭 ${L(`仅看「${axisLabelById(ui.axisFilter)}」(${axisMatchedCount})`, `Axis: ${axisLabelById(ui.axisFilter)} (${axisMatchedCount})`)}</button>` : ""}
+            <button type="button" class="purpose-chip ${activeMode === "open" ? "active" : ""}" data-purpose-filter="open">${L(`仅看未完赛 (${openCount})`, `Open Only (${openCount})`)}</button>
+          </div>
+          <span class="purpose-hint">${L("每行 1 支实验：一眼看清为什么要做 + 拍板结论（点击分支打开详情）", "One row per branch: purpose + decisive takeaway (click to inspect)")}</span>
+        </div>
+        <div class="purpose-table-wrap">
+          <table class="purpose-table">
+            <thead>
+              <tr>
+                <th class="pt-col-branch">${L("实验分支", "Branch")}</th>
+                <th class="pt-col-axes">${L("维度", "Axes")}</th>
+                <th class="pt-col-purpose">🎯 ${L("实验目的", "Purpose")}</th>
+                <th class="pt-col-takeaway">💡 ${L("核心结论", "Key Takeaway")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${rows.length ? rows.map((b) => {
+                const st = normBranchStatus(b.status);
+                const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
+                const isP0 = b.priority === "P0" && st !== "abandoned" && st !== "failed";
+                const bAxes = Array.isArray(b.axes) ? b.axes : [];
+                const axisHit = ui.axisFilter && bAxes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter);
+                const purp = getBranchPurpose(b);
+                const tk = getBranchTakeaway(b);
+                return `
+                  <tr class="${axisHit ? "is-axis-hit" : ""} status-${esc(st)}">
+                    <td class="pt-col-branch">
+                      <button type="button" class="pt-branch-btn" data-inspect-branch="${esc(b.id)}">
+                        <span class="pt-badges">
+                          <span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>
+                          ${isP0 ? `<span class="pill pill-p0">P0</span>` : ""}
+                        </span>
+                        <span class="pt-branch-title">${esc(b.title || b.id)}</span>
+                      </button>
+                    </td>
+                    <td class="pt-col-axes">
+                      <div class="pt-axes-wrap">
+                        ${bAxes.length ? bAxes.map((aid) => `<span class="pt-axis-pill ${ui.axisFilter === String(aid).toLowerCase() ? "is-hit" : ""}">${esc(axisLabelById(aid))}</span>`).join("") : `<span style="color:var(--text-3);">—</span>`}
+                      </div>
+                    </td>
+                    <td class="pt-col-purpose">${esc(purp || "—")}</td>
+                    <td class="pt-col-takeaway ${tk ? "" : "is-empty"}">${esc(tk || L("待完赛出结论", "Pending result"))}</td>
+                  </tr>`;
+              }).join("") : `<tr><td colspan="4" style="text-align:center;color:var(--text-3);padding:16px;">${L("当前筛选下暂无分支", "No branches match this filter")}</td></tr>`}
+            </tbody>
+          </table>
+        </div>`;
     } else if (ui.diagTab === "step") {
       const cands = branches
         .filter((b) => {
@@ -2940,12 +3164,13 @@
         bodyHtml = `<div class="diag-insight-line">${L("暂无进行中或待启动的候选分支。", "No active or planned candidate branches.")}</div>`;
       } else {
         bodyHtml = `
-          <div class="diag-insight-line">${L("按预期收益 / 成本 / 风险分档排序（拒绝伪精确小数，直接展示真实收益预期、成本与 4 段式止损回滚门控；缺项标「待补录」）。", "Candidates grouped by qualitative gain/cost/risk tier with 4-stage warmup → full step → stop-loss → rollback gates.")}</div>
+          <div class="diag-insight-line">${L("按预期收益 / 成本 / 风险分档排序（拒绝伪精确小数，直接展示实验目的、真实收益预期、成本与 4 段式止损回滚门控；缺项标「待补录」）。", "Candidates grouped by qualitative gain/cost/risk tier with purpose and 4-stage warmup → full step → stop-loss → rollback gates.")}</div>
           <div class="step-list">
             ${cands.map(({ b, v }) => {
               const sp = (b.step_plan && typeof b.step_plan === "object") ? b.step_plan : {};
               const riskMap = { low: L("低风险", "Low Risk"), medium: L("中风险", "Med Risk"), high: L("高风险", "High Risk") };
               const riskCls = sp.risk_level === "high" ? "pill-failed" : (sp.risk_level === "medium" ? "pill-queued" : "pill-muted");
+              const purp = getBranchPurpose(b);
               return `
                 <div class="step-card">
                   <div class="step-card-head">
@@ -2956,8 +3181,9 @@
                     </div>
                     ${sp.risk_level ? `<span class="pill ${riskCls}">${esc(riskMap[sp.risk_level] || sp.risk_level)}</span>` : ""}
                   </div>
+                  ${purp ? `<div class="diag-purpose-line">🎯 <b>${L("实验目的：", "Purpose: ")}</b>${esc(purp)}</div>` : ""}
                   <div class="step-meta-row">
-                    <span>🎯 <b>${L("预期收益：", "Gain: ")}</b>${esc(sp.expected_gain || L("待补录", "TBD"))}</span>
+                    <span>📈 <b>${L("预期收益：", "Gain: ")}</b>${esc(sp.expected_gain || L("待补录", "TBD"))}</span>
                     <span>·</span>
                     <span>💰 <b>${L("预估成本：", "Cost: ")}</b>${esc(sp.cost_estimate || L("待补录", "TBD"))}</span>
                   </div>
@@ -2967,20 +3193,29 @@
           </div>`;
       }
     } else if (ui.diagTab === "momentum") {
+      const bMapLocal = getBranchMap();
       const focusBranches = branches.filter((b) => {
         const st = normBranchStatus(b.status);
         return st === "running" || st === "planned" || b.priority === "P0";
       }).slice(0, 8);
       const momHtml = focusBranches.map((b) => {
         const mom = computeMomentumChain(b.id);
+        const purp = getBranchPurpose(b);
         return `
           <div class="mom-card">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
               <span style="font-size:12px;font-weight:650;color:var(--text-strong);cursor:pointer;" data-inspect-branch="${esc(b.id)}">${esc(b.title)}</span>
               <span class="pill ${mom.tone}">${esc(mom.label)}</span>
             </div>
+            ${purp ? `<div class="diag-purpose-line">🎯 <b>${L("目的：", "Purpose: ")}</b>${esc(purp)}</div>` : ""}
             <div class="mom-trail">
-              ${mom.hops.map((h, idx) => `${idx > 0 ? "<span>→</span>" : ""}<button type="button" class="mom-hop" data-inspect-branch="${esc(h.id)}">${esc(h.title.length > 20 ? `${h.title.slice(0, 19)}…` : h.title)}</button>`).join("")}
+              ${mom.hops.map((h, idx) => {
+                const hb = bMapLocal.get(h.id);
+                const hPurp = hb ? getBranchPurpose(hb) : "";
+                const hTk = hb ? getBranchTakeaway(hb) : "";
+                const tip = [h.title, hPurp ? `🎯 目的：${hPurp}` : "", hTk ? `💡 结论：${hTk}` : ""].filter(Boolean).join("\n");
+                return `${idx > 0 ? "<span>→</span>" : ""}<button type="button" class="mom-hop" data-inspect-branch="${esc(h.id)}" title="${esc(tip)}">${esc(h.title.length > 20 ? `${h.title.slice(0, 19)}…` : h.title)}</button>`;
+              }).join("")}
             </div>
           </div>`;
       }).join("");
@@ -3206,10 +3441,13 @@
       b.id,
       b.title,
       b.subtitle,
+      getBranchPurpose(b),
+      getBranchTakeaway(b),
       formatBranchRationale(b),
       formatBranchChanges(b),
       b.decision_gate,
-      ...getBranchFindings(b),
+      ...getBranchFindings(b).map(findingToText),
+      ...getBranchExecutionNotes(b),
     ];
     for (const nid of (b.node_ids || [])) {
       const n = nodeMap.get(nid);
@@ -4393,6 +4631,19 @@
         renderTreeTab();
       });
     });
+    container.querySelectorAll("[data-clear-axis-strip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.axisFilter = null;
+        if (ui.purposeFilter === "axis") ui.purposeFilter = "all";
+        renderTreeTab();
+      });
+    });
+    container.querySelectorAll("[data-purpose-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        ui.purposeFilter = btn.dataset.purposeFilter || "all";
+        renderTreeTab();
+      });
+    });
     const decayMoreBtn = $("btn-decay-more");
     if (decayMoreBtn) {
       decayMoreBtn.addEventListener("click", () => {
@@ -4673,7 +4924,15 @@
         </div>`;
 
       const birdKpiHtml = renderBirdKpi(b, nodeMap);
-      const birdSummary = findings[0] || formatBranchRationale(b) || b.subtitle || "";
+      const birdTakeaway = getBranchTakeaway(b);
+      const birdPurpose = getBranchPurpose(b);
+      const birdSummary = birdTakeaway
+        ? `💡 ${birdTakeaway}`
+        : (birdPurpose ? `🎯 ${birdPurpose}` : "");
+      const birdTip = [
+        birdPurpose ? `🎯 ${L("目的：", "Purpose: ")}${birdPurpose}` : "",
+        birdTakeaway ? `💡 ${L("结论：", "Takeaway: ")}${birdTakeaway}` : "",
+      ].filter(Boolean).join("\n");
       const birdSubtreeBtn = childCount > 0
         ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("收起子分支", "Collapse child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ 收起 (${childCount})`, `▾ (${childCount})`)}</button>`
         : "";
@@ -4686,11 +4945,11 @@
             <div class="bc-badges">${birdBadges.join("")}</div>
             ${birdActionsHtml}
           </div>
-          <div class="bc-head-main" data-inspect-branch="${esc(b.id)}" title="${L("点击打开分支完整详情、数据表与一手证据", "Click to open full branch drawer")}">
+          <div class="bc-head-main" data-inspect-branch="${esc(b.id)}" title="${esc(birdTip || L("点击打开分支完整详情、数据表与一手证据", "Click to open full branch drawer"))}">
             <h2 class="bc-title">${esc(b.title || b.id)}</h2>
           </div>
           ${birdKpiHtml}
-          ${birdSummary ? `<div class="bird-summary">${esc(birdSummary)}</div>` : ""}
+          ${birdSummary ? `<div class="bird-summary" title="${esc(birdTip)}">${esc(birdSummary)}</div>` : ""}
           ${birdSubtreeBtn}
         </article>
       `;
@@ -4747,11 +5006,16 @@
         ` : ""}
       </div>`;
 
+    const purpose = getBranchPurpose(b);
     const rationale = formatBranchRationale(b);
     const changes = formatBranchChanges(b);
+    const execNotes = getBranchExecutionNotes(b);
     const whyRows = [];
-    if (rationale) {
-      whyRows.push(`<div class="bc-why-row"><span class="why-k trig">${L("依据", "Why")}</span><span class="why-v">${esc(rationale)}</span></div>`);
+    if (purpose) {
+      whyRows.push(`<div class="bc-why-row"><span class="why-k purp">${L("目的", "Goal")}</span><span class="why-v">${esc(purpose)}</span></div>`);
+    }
+    if (!isCompactMode && rationale && rationale !== purpose) {
+      whyRows.push(`<div class="bc-why-row"><span class="why-k trig">${L("背景", "Why")}</span><span class="why-v">${esc(rationale)}</span></div>`);
     }
     if (changes && !isCompactMode) {
       whyRows.push(`<div class="bc-why-row"><span class="why-k chg">${L("改动", "Diff")}</span><span class="why-v">${esc(changes)}</span></div>`);
@@ -4801,14 +5065,17 @@
       dataBlockHtml = renderBranchSummary(b, nodeMap, findings) + protoChipsHtml;
     }
 
-    if ((viewKind !== "summary" || hasCmpTable) && findings.length > 0 && !isCompactMode) {
+    if ((viewKind !== "summary" || hasCmpTable) && (findings.length > 0 || execNotes.length > 0) && !isCompactMode) {
       const open = ui.expandedDetails.has(b.id);
       collapsibleDetailsHtml = `
         <div style="display:flex;flex-direction:column;gap:6px;">
           <button type="button" class="details-toggle-btn" data-toggle-details="${esc(b.id)}">
-            ${open ? "▾" : "▸"} ${L("关键发现", "Key Findings")} (${findings.length})
+            ${open ? "▾" : "▸"} ${L("关键发现", "Key Findings")} (${findings.length})${execNotes.length ? ` · 📋 ${execNotes.length}` : ""}
           </button>
-          ${open ? `<ul class="detail-list">${findings.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}
+          ${open ? `
+            ${renderFindingsList(findings, { compact: true })}
+            ${execNotes.length ? `<button type="button" class="exec-notes-hint-btn" data-inspect-branch="${esc(b.id)}">📋 ${L(`另含 ${execNotes.length} 条过程与执行细节（点详情展开）`, `+${execNotes.length} execution note(s) in Details →`)}</button>` : ""}
+          ` : ""}
         </div>`;
     }
 
@@ -5081,10 +5348,14 @@
       </div>` : "";
 
     const findingsHtml = findings.length
-      ? `<ul class="detail-list">${findings.map((d) => `<li>${esc(d)}</li>`).join("")}</ul>`
+      ? renderFindingsList(findings, { compact: true })
+      : "";
+    const execNotes = getBranchExecutionNotes(b);
+    const execHintHtml = execNotes.length
+      ? `<button type="button" class="exec-notes-hint-btn" data-inspect-branch="${esc(b.id)}">📋 ${L(`另含 ${execNotes.length} 条过程与执行细节（点详情展开）`, `+${execNotes.length} execution note(s) in Details →`)}</button>`
       : "";
 
-    return `${linkedHtml}${findingsHtml}`;
+    return `${linkedHtml}${findingsHtml}${execHintHtml}`;
   }
 
   function classifyDeltaTone(text, explicitTone) {
@@ -6381,6 +6652,9 @@
     const st = normBranchStatus(b.status);
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
     const findings = getBranchFindings(b);
+    const execNotes = getBranchExecutionNotes(b);
+    const purpose = getBranchPurpose(b);
+    const takeaway = String(b.takeaway || "").trim();
     const rationale = formatBranchRationale(b);
     const changes = formatBranchChanges(b);
     const base = getBaselineNode();
@@ -6504,10 +6778,17 @@
         </div>` : ""}
       ${renderEntityHighlightBar("branch", b)}
 
-      <div class="d-section" data-toc-label="${L("依据", "Rationale")}">
-        <div class="d-sec-title">研究依据与判定门槛</div>
+      ${takeaway ? `
+        <div class="drawer-takeaway-card status-${esc(st)}" data-toc-label="${L("核心结论", "Takeaway")}">
+          <div class="drawer-takeaway-k">💡 ${L("一句话核心结论", "Decisive Takeaway")}</div>
+          <div class="drawer-takeaway-v">${esc(takeaway)}</div>
+        </div>` : ""}
+
+      <div class="d-section" data-toc-label="${L("目的", "Purpose")}">
+        <div class="d-sec-title">🎯 ${L("实验目的、改动与判定门槛", "Purpose, Changes & Decision Gate")}</div>
         <div class="kv-grid">
-          <span class="kv-k">分支依据</span><div class="kv-v">${rationale ? esc(rationale) : `<span style="color:var(--text-3)">—</span>`}</div>
+          <span class="kv-k">🎯 实验目的</span><div class="kv-v" style="font-weight:600;color:var(--text-strong);">${purpose ? esc(purpose) : `<span style="color:var(--text-3)">—</span>`}</div>
+          ${(rationale && rationale !== purpose) ? `<span class="kv-k">触发背景</span><div class="kv-v">${esc(rationale)}</div>` : ""}
           <span class="kv-k">核心改动</span><div class="kv-v">${changes ? esc(changes) : `<span style="color:var(--text-3)">—</span>`}</div>
           <span class="kv-k">判定门槛</span><div class="kv-v">${b.decision_gate ? esc(stripLeadingLabel(b.decision_gate, "判定门槛")) : `<span style="color:var(--text-3)">—</span>`}</div>
           ${b.hygiene_status === "parked_intentional" ? `<span class="kv-k">状态说明</span><div class="kv-v"><span class="pill pill-muted">⏸️ ${L("有意暂缓（已豁免僵尸衰减误报）", "Intentionally Parked (Decay Exempt)")}</span></div>` : ""}
@@ -6673,15 +6954,35 @@
       </div>
 
       <div class="d-section" data-toc-label="${L("关键发现", "Findings")}">
-        <div class="d-sec-title">关键发现 (${findings.length})</div>
-        ${findings.length ? `<ul class="detail-list">${findings.map((f) => `<li>${esc(f)}</li>`).join("")}</ul>` : `<div style="font-size:12px;color:var(--text-3);">暂无关键发现</div>`}
+        <div class="d-sec-title">${L(`关键发现（只记改变决策的结论 · ${findings.length}）`, `Key Findings — Decision-Changing Only (${findings.length})`)}</div>
+        ${findings.length ? renderFindingsList(findings) : `<div style="font-size:12px;color:var(--text-3);">暂无关键发现</div>`}
         ${!ui.staticMode ? `
-          <form id="branch-quick-finding-form" style="display:flex;gap:7px;margin-top:2px;">
-            <input name="finding" placeholder="追加一条关键发现（实时写回 state.json）..." style="flex:1;background:var(--input-bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 9px;font-size:12px;" />
-            <button type="submit" class="btn btn-sm btn-primary">+ 添加关键发现</button>
+          <form id="branch-quick-finding-form" class="quick-finding-form">
+            <select name="tag" aria-label="${L("发现标签", "Finding Tag")}">
+              <option value="结论">${L("结论", "Conclusion")}</option>
+              <option value="根因">${L("根因", "Root Cause")}</option>
+              <option value="证伪">${L("证伪", "Falsified")}</option>
+              <option value="决策">${L("决策", "Decision")}</option>
+              <option value="边界">${L("边界", "Boundary")}</option>
+              <option value="机制">${L("机制", "Mechanism")}</option>
+              <option value="风险">${L("风险", "Risk")}</option>
+            </select>
+            <input name="finding" placeholder="${L("加粗主旨：精炼硬数据（如：证伪 DM-4：Low69 仅 20/69，0 救回）", "Headline: concise hard evidence...")}" />
+            <button type="submit" class="btn btn-sm btn-primary">+ ${L("添加", "Add")}</button>
           </form>
         ` : ""}
       </div>
+
+      ${execNotes.length ? `
+        <details class="d-section drawer-fold" data-toc-label="${L("过程记录", "Exec Notes")}">
+          <summary class="drawer-fold-sum">
+            <span>📋 ${L("过程记录与执行细节", "Execution Notes & Audit Details")}</span>
+            <span class="pill pill-muted mono">${execNotes.length} ${L("条 ▾", "notes ▾")}</span>
+          </summary>
+          <div class="drawer-fold-body">
+            <ul class="exec-notes-list">${execNotes.map((note) => `<li>${esc(note)}</li>`).join("")}</ul>
+          </div>
+        </details>` : ""}
 
       <details class="d-section drawer-fold" data-toc-label="${L("归属日志", "Audit")}">
         <summary class="drawer-fold-sum">
@@ -6738,12 +7039,27 @@
         qfForm.onsubmit = async (e) => {
           e.preventDefault();
           const input = qfForm.querySelector('input[name="finding"]');
+          const tagSel = qfForm.querySelector('select[name="tag"]');
           const txt = (input.value || "").trim();
           if (!txt) return;
+          const tag = (tagSel && tagSel.value) ? tagSel.value.trim() : "";
+          let payloadFinding = txt;
+          if (tag) {
+            const sepIdx = txt.search(/[：:]/);
+            if (sepIdx > 0 && sepIdx <= 48) {
+              payloadFinding = {
+                tag,
+                headline: txt.slice(0, sepIdx).trim(),
+                detail: txt.slice(sepIdx + 1).trim(),
+              };
+            } else {
+              payloadFinding = { tag, headline: txt };
+            }
+          }
           const submitFinding = async (revToUse) => {
             const res = await postJson(
               "/api/branch/update",
-              { id: b.id, append_finding: txt, expected_rev: revToUse },
+              { id: b.id, append_finding: payloadFinding, expected_rev: revToUse },
               {
                 okMsg: "已追加关键发现",
                 onConflict: (cRes) => {
@@ -7230,8 +7546,9 @@
     const curPriority = editing ? (editing.priority || "normal") : "normal";
     const curViewKind = editing ? (editing.view_kind || "summary") : "summary";
     const curFindings = editing
-      ? getBranchFindings(editing).join("\n")
-      : (prefill && Array.isArray(prefill.findings) ? prefill.findings.join("\n") : "");
+      ? getBranchFindings(editing).map(findingToText).join("\n")
+      : (prefill && Array.isArray(prefill.findings) ? prefill.findings.map(findingToText).join("\n") : "");
+    const curExecNotes = editing ? getBranchExecutionNotes(editing).join("\n") : "";
     const curNodeIds = new Set(editing && Array.isArray(editing.node_ids) ? editing.node_ids : []);
     const curAxes = new Set(editing && Array.isArray(editing.axes) ? editing.axes.map((x) => String(x).toLowerCase()) : []);
     const curHygiene = editing ? (editing.hygiene_status || "") : "";
@@ -7248,11 +7565,13 @@
       <span class="code-tag">rev ${esc(formExpectedRev)}</span>
     `;
     $("drawer-subtitle").textContent = editing
-      ? "修改分支状态、父节点、关键发现或判定门槛（CAS 并发保护）"
-      : "记录新的实验假设或探索方向（默认「未进行」）";
+      ? "修改实验目的、核心结论、分支状态、关键发现或过程记录（CAS 并发保护）"
+      : "记录新的实验目的、假设或探索方向（默认「未进行」）";
 
     const initTitle = editing ? editing.title : ((prefill && prefill.title) || "");
     const initSub = editing ? (editing.subtitle || "") : "";
+    const initPurpose = editing ? (editing.purpose || "") : ((prefill && prefill.purpose) || "");
+    const initTakeaway = editing ? (editing.takeaway || "") : ((prefill && prefill.takeaway) || "");
     const initRationale = editing ? formatBranchRationale(editing) : ((prefill && prefill.rationale) || "");
     const initChanges = editing ? formatBranchChanges(editing) : ((prefill && prefill.changes) || "");
     const initGate = editing ? (editing.decision_gate || "") : "";
@@ -7302,7 +7621,15 @@
             </select>
           </div>
           <div class="field full">
-            <label>依据（为什么做这条分支？）</label>
+            <label>🎯 实验目的（purpose · ≤60 字直白说明要验证什么假设 / 解决什么问题）</label>
+            <input name="purpose" value="${esc(initPurpose)}" placeholder="例：验证修复流式 502 后放宽思考预算至 8K 能否提升小模型通过率" />
+          </div>
+          <div class="field full">
+            <label>💡 一句话核心结论（takeaway · ≤80 字含关键数字 + 行动拍板）</label>
+            <input name="takeaway" value="${esc(initTakeaway)}" placeholder="例：证伪 DM-4（Low69 仅 20/69，0 救回），停线改走 [M5] 大模型主动委派" />
+          </div>
+          <div class="field full">
+            <label>触发背景 / 依据（可选，与目的不同时补充上游动机）</label>
             <input name="rationale" value="${esc(initRationale)}" placeholder="例：上游实验暴露瓶颈或关键异常" />
           </div>
           <div class="field full">
@@ -7310,8 +7637,12 @@
             <input name="changes" value="${esc(initChanges)}" placeholder="例：单变量调整核心超参或策略" />
           </div>
           <div class="field full">
-            <label>关键发现（每行一条）</label>
-            <textarea name="findings" style="min-height:84px;" placeholder="第一条关键观察或约束&#10;第二条关键数据或前置依赖">${esc(curFindings)}</textarea>
+            <label>关键发现（每行一条，支持「【标签】加粗主旨：精炼数据」，仅留改变决策的结论）</label>
+            <textarea name="findings" style="min-height:84px;" placeholder="【结论】主旨：精炼硬数据&#10;【根因】主旨：核心归因">${esc(curFindings)}</textarea>
+          </div>
+          <div class="field full">
+            <label>📋 过程记录与执行细节（execution_notes · 每行一条，存放 PID/哈希/进度/收尾核验，默认折叠）</label>
+            <textarea name="execution_notes" style="min-height:64px;" placeholder="例：PID / 冻结 commit / 中途切片 / 集群收尾归零检查">${esc(curExecNotes)}</textarea>
           </div>
           <div class="field full">
             <label>判定门槛（什么结果算成功或放弃？）</label>
@@ -7373,7 +7704,9 @@
       if (!form) return;
       const fd = new FormData(form);
       const rawFindings = String(fd.get("findings") || "");
-      const findingsList = rawFindings.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+      const findingsList = rawFindings.split(/\r?\n/).map(parseFindingLineInput).filter(Boolean);
+      const rawExecNotes = String(fd.get("execution_notes") || "");
+      const execNotesList = rawExecNotes.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       const rawParent = String(fd.get("parent_id") || "").trim();
       const nextStatus = String(fd.get("status") || "planned");
       const pickedAxes = axesPicker
@@ -7391,9 +7724,12 @@
         status: nextStatus,
         priority: String(fd.get("priority") || "normal"),
         view_kind: String(fd.get("view_kind") || "summary"),
+        purpose: String(fd.get("purpose") || "").trim(),
+        takeaway: String(fd.get("takeaway") || "").trim(),
         rationale: String(fd.get("rationale") || "").trim(),
         changes: String(fd.get("changes") || "").trim(),
         findings: findingsList,
+        execution_notes: execNotesList,
         decision_gate: String(fd.get("decision_gate") || "").trim(),
         axes: pickedAxes,
         hygiene_status: String(fd.get("hygiene_status") || "").trim(),

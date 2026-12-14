@@ -175,16 +175,37 @@ class TestBrowserE2E(unittest.TestCase):
             diag_box = page.locator("#tree-diag-panel").bounding_box()
             self.assertIsNotNone(diag_box)
             self.assertLessEqual(diag_box["height"], 460, f"Diagnostics panel too tall: {diag_box['height']}")
-            for dtab in ("step", "momentum", "decay", "axes"):
+            for dtab in ("purpose", "step", "momentum", "decay", "axes"):
                 page.click(f'[data-diag-tab="{dtab}"]')
                 page.wait_for_timeout(80)
-            # Click first axis card to filter branch tree, then clear
+                if dtab == "purpose":
+                    self.assertGreaterEqual(page.locator("#tree-diag-panel .purpose-table tbody tr").count(), 5)
+                    self.assertIn("Decouple thinking cap", page.locator("#tree-diag-panel").inner_text())
+                    page.click('#tree-diag-panel [data-purpose-filter="open"]')
+                    page.wait_for_timeout(50)
+                    open_rows = page.locator("#tree-diag-panel .purpose-table tbody tr").count()
+                    self.assertGreaterEqual(open_rows, 1)
+                    page.click('#tree-diag-panel [data-purpose-filter="all"]')
+                elif dtab in ("step", "momentum"):
+                    self.assertGreaterEqual(page.locator("#tree-diag-panel .diag-purpose-line").count(), 1)
+            # Click first axis card to filter branch tree & expand axis purpose quick-strip, then clear
             first_axis = page.locator(".axis-card").first
             if first_axis.count() > 0:
                 first_axis.click()
                 page.wait_for_selector("#btn-clear-axis-filter")
+                self.assertTrue(page.locator("#axis-purpose-strip").is_visible())
                 page.click("#btn-clear-axis-filter")
                 self.assertEqual(page.locator("#btn-clear-axis-filter").count(), 0)
+                self.assertEqual(page.locator("#axis-purpose-strip").count(), 0)
+            # Verify branch drawer shows Takeaway card, structured tagged findings, and default-collapsed execution notes
+            page.locator('[data-inspect-branch="br_baseline"]').first.click()
+            page.wait_for_selector("#drawer.open .drawer-takeaway-card")
+            self.assertGreaterEqual(page.locator("#drawer-content .finding-tag").count(), 2)
+            exec_fold = page.locator("#drawer-content details.drawer-fold").first
+            self.assertTrue(exec_fold.is_visible())
+            self.assertIsNone(exec_fold.get_attribute("open"))
+            page.click("#drawer-close")
+            page.wait_for_timeout(80)
             # Collapse via Hide button, verify 0px / unmounted and card rises above y<430, then reopen via 'd'
             page.click("#btn-close-diag")
             self.assertEqual(page.locator("#tree-diag-panel").count(), 0)

@@ -293,7 +293,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            if path == "/api/branch/create":
+            if path in ("/api/branch/create", "/api/branches"):
                 body = self._read_json_body()
                 res = self.server.store.create_branch(body)
                 self._send_json(HTTPStatus.OK, res)

@@ -192,9 +192,27 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "status": {"type": "string", "enum": sorted(BRANCH_STATUSES | {"done"}), "default": "planned"},
                     "priority": {"type": "string", "enum": sorted(BRANCH_PRIORITY_VALUES), "default": "normal"},
                     "view_kind": {"type": "string", "enum": sorted(VIEW_KINDS), "default": "summary"},
+                    "purpose": {"type": "string", "description": "One-line plain-language experiment purpose (<=60 chars)."},
+                    "takeaway": {"type": "string", "description": "One-line decisive takeaway with key metrics & action (<=80 chars)."},
                     "rationale": {"type": "string"},
                     "changes": {"type": "string"},
-                    "findings": {"type": "array", "items": {"type": "string"}},
+                    "findings": {
+                        "type": "array",
+                        "items": {
+                            "oneOf": [
+                                {"type": "string"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "tag": {"type": "string"},
+                                        "headline": {"type": "string"},
+                                        "detail": {"type": "string"},
+                                    },
+                                },
+                            ]
+                        },
+                    },
+                    "execution_notes": {"type": "array", "items": {"type": "string"}},
                     "decision_gate": {"type": "string"},
                     "node_ids": {"type": "array", "items": {"type": "string"}},
                     "session_id": {"type": "string"},
@@ -217,10 +235,41 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "status": {"type": "string", "enum": sorted(BRANCH_STATUSES | {"done"})},
                     "priority": {"type": "string", "enum": sorted(BRANCH_PRIORITY_VALUES)},
                     "view_kind": {"type": "string", "enum": sorted(VIEW_KINDS)},
+                    "purpose": {"type": ["string", "null"]},
+                    "takeaway": {"type": ["string", "null"]},
                     "rationale": {"type": "string"},
                     "changes": {"type": "string"},
+                    "findings": {
+                        "type": "array",
+                        "items": {
+                            "oneOf": [
+                                {"type": "string"},
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "tag": {"type": "string"},
+                                        "headline": {"type": "string"},
+                                        "detail": {"type": "string"},
+                                    },
+                                },
+                            ]
+                        },
+                    },
+                    "execution_notes": {"type": ["array", "null"], "items": {"type": "string"}},
                     "decision_gate": {"type": "string"},
-                    "append_finding": {"type": "string"},
+                    "append_finding": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "tag": {"type": "string"},
+                                    "headline": {"type": "string"},
+                                    "detail": {"type": "string"},
+                                },
+                            },
+                        ]
+                    },
                     "node_ids": {"type": "array", "items": {"type": "string"}},
                     "owner_session_id": {"type": ["string", "null"]},
                     "session_id": {"type": "string"},
@@ -237,7 +286,19 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                 "properties": {
                     "dir": _dir_prop(),
                     "id": {"type": "string"},
-                    "finding": {"type": "string"},
+                    "finding": {
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "tag": {"type": "string"},
+                                    "headline": {"type": "string"},
+                                    "detail": {"type": "string"},
+                                },
+                            },
+                        ]
+                    },
                     "session_id": {"type": "string"},
                     "expected_rev": {"type": "integer"},
                 },

@@ -598,6 +598,59 @@ class TestSchemaAndStore(unittest.TestCase):
         raw_text = self.store.state_path.read_text(encoding="utf-8")
         self.assertIn("🔒 Strict offline sandbox", raw_text)
 
+    def test_branch_purpose_takeaway_structured_findings_and_execution_notes(self) -> None:
+        cur_rev = self.store.read_state()["rev"]
+        c_res = self.store.create_branch({
+            "id": "br_snr_test",
+            "title": "High-SNR Structured Branch",
+            "status": "completed",
+            "priority": "P0",
+            "purpose": "Verify lifting cap to 8K improves pass rate \ud83d",
+            "takeaway": "Confirmed +18 pp gain at $0 cloud; pivot to 8K default",
+            "findings": [
+                {"tag": "结论", "headline": "8K lifts pass rate by +18 pp", "detail": "Token secret sk-proj-1234567890abcdef1234567890 must be redacted"},
+                "Legacy plain string finding still works",
+            ],
+            "execution_notes": [
+                "PID 99812 · commit deadbeef · token ghp_1234567890abcdef1234567890abcdef1234",
+                "Verified GPU utilization dropped to 0% on drain",
+            ],
+            "expected_rev": cur_rev,
+        })
+        self.assertTrue(c_res["ok"])
+        br = c_res["branch"]
+        self.assertEqual(br["purpose"], "Verify lifting cap to 8K improves pass rate")
+        self.assertEqual(br["takeaway"], "Confirmed +18 pp gain at $0 cloud; pivot to 8K default")
+        self.assertEqual(len(br["findings"]), 2)
+        self.assertIsInstance(br["findings"][0], dict)
+        self.assertEqual(br["findings"][0]["tag"], "结论")
+        self.assertNotIn("1234567890abcdef", br["findings"][0]["detail"])
+        self.assertEqual(br["findings"][1], "Legacy plain string finding still works")
+        self.assertEqual(len(br["execution_notes"]), 2)
+        self.assertNotIn("ghp_1234567890abcdef", br["execution_notes"][0])
+
+        # Append structured finding via update_branch
+        u_res = self.store.update_branch({
+            "id": "br_snr_test",
+            "append_finding": {"tag": "根因", "headline": "Prior 4K cap truncated long plans", "detail": "88% hit cap"},
+            "expected_rev": c_res["rev"],
+        })
+        self.assertTrue(u_res["ok"])
+        self.assertEqual(len(u_res["branch"]["findings"]), 3)
+        self.assertEqual(u_res["branch"]["findings"][-1]["tag"], "根因")
+
+        # Brief, Recall, Reflect handle structured findings cleanly (never raw dict repr)
+        brief_txt = self.store.brief(max_chars=2400)
+        self.assertIn("目的: Verify lifting cap to 8K", brief_txt)
+        self.assertIn("结论: Confirmed +18 pp gain", brief_txt)
+        rec = self.store.recall(query="8K truncated long plans", max_chars=2400)
+        self.assertIn("purpose: Verify lifting cap to 8K", rec["rendered"])
+        self.assertIn("takeaway: Confirmed +18 pp gain", rec["rendered"])
+        self.assertNotIn("{'tag':", rec["rendered"])
+        ref = self.store.reflect()
+        for item in ref.get("unpromoted_findings") or []:
+            self.assertNotIn("{'tag':", item.get("sample_finding") or "")
+
 
 if __name__ == "__main__":
     unittest.main()

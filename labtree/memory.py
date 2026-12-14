@@ -14,7 +14,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from .schema import DEFAULT_EXPLORATION_AXES, parse_iso_ts
+from .schema import DEFAULT_EXPLORATION_AXES, finding_to_text, parse_iso_ts
 
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _ASCII_SUB_RE = re.compile(r"[A-Za-z0-9]+")
@@ -217,9 +217,12 @@ def recall_memory(
                 bid,
                 str(br.get("title") or ""),
                 str(br.get("subtitle") or ""),
+                str(br.get("purpose") or ""),
+                str(br.get("takeaway") or ""),
                 str(br.get("rationale") or ""),
                 str(br.get("changes") or ""),
-                " ".join(br.get("findings") or []),
+                " ".join(finding_to_text(x) for x in (br.get("findings") or [])),
+                " ".join(str(x) for x in (br.get("execution_notes") or [])),
                 str(br.get("decision_gate") or ""),
                 " ".join(br.get("node_ids") or []),
                 " ".join(br.get("axes") or []),
@@ -468,10 +471,14 @@ def recall_memory(
             lines.append(
                 f"- {br.get('id')} (parent={parent}) [{br.get('status')}/{br.get('priority')}] {br.get('title')}"
             )
-            if br.get("rationale"):
+            if br.get("purpose"):
+                lines.append(f"  purpose: {str(br['purpose'])[:130]}")
+            elif br.get("rationale"):
                 lines.append(f"  why: {str(br['rationale'])[:130]}")
+            if br.get("takeaway"):
+                lines.append(f"  takeaway: {str(br['takeaway'])[:140]}")
             if br.get("findings"):
-                lines.append(f"  finding: {str(br['findings'][-1])[:130]}")
+                lines.append(f"  finding: {finding_to_text(br['findings'][-1])[:130]}")
             if br.get("decision_gate"):
                 lines.append(f"  gate: {str(br['decision_gate'])[:120]}")
 
@@ -1133,7 +1140,7 @@ def reflect_memory(
                 "branch_id": bid,
                 "title": br.get("title"),
                 "findings_count": len(findings),
-                "sample_finding": str(findings[-1])[:140],
+                "sample_finding": finding_to_text(findings[-1])[:140],
             })
 
     # 8. Stale sessions

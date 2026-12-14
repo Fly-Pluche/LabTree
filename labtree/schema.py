@@ -39,6 +39,7 @@ CHARTER_MILESTONE_STATUSES = frozenset({"achieved", "active", "planned"})
 HIGHLIGHT_COLORS = frozenset({"amber", "emerald", "sky", "rose"})
 HIGHLIGHT_SCOPE_KINDS = frozenset({"tab", "branch_drawer", "node_drawer", "glossary"})
 HIGHLIGHT_TABS = frozenset({"overview", "tree", "compare", "ops", "cluster"})
+FINDING_TAGS = frozenset({"结论", "根因", "证伪", "决策", "边界", "机制", "风险"})
 
 DEFAULT_EXPLORATION_AXES: tuple[dict[str, str], ...] = (
     {"id": "base_model", "label": "基座模型", "en": "Base Model", "desc": "底层预训练/微调基座更换与规模跃迁"},
@@ -649,43 +650,110 @@ def would_create_cycle(
     return False
 
 
+def normalize_finding_item(item: Any) -> str | dict[str, str] | None:
+    """Normalize a single branch finding: accepts either legacy plain string or structured {tag, headline, detail}."""
+    if item is None:
+        return None
+    if isinstance(item, str):
+        s = strip_surrogates(item).strip()
+        return s if s else None
+    if isinstance(item, dict):
+        tag = strip_surrogates(item.get("tag")).strip()[:16]
+        headline = strip_surrogates(
+            item.get("headline") or item.get("title") or item.get("summary")
+        ).strip()[:160]
+        detail = strip_surrogates(
+            item.get("detail") or item.get("body") or item.get("text") or item.get("evidence")
+        ).strip()[:600]
+        if not headline and not detail:
+            return None
+        if not headline:
+            if not tag:
+                return detail
+            headline = detail[:80]
+            detail = detail[80:].strip() if len(detail) > 80 else ""
+        rec: dict[str, str] = {
+            "tag": tag or "结论",
+            "headline": headline,
+        }
+        if detail:
+            rec["detail"] = detail
+        return rec
+    return None
+
+
+def normalize_findings_list(val: Any, field_name: str = "findings") -> list[str | dict[str, str]]:
+    """Normalize branch findings list (supports mixed str and structured {tag, headline, detail} dicts)."""
+    if val is None:
+        return []
+    if isinstance(val, str):
+        return [
+            strip_surrogates(ln).strip()
+            for ln in val.splitlines()
+            if strip_surrogates(ln).strip()
+        ]
+    if isinstance(val, list):
+        out: list[str | dict[str, str]] = []
+        for idx, item in enumerate(val):
+            if item is None:
+                continue
+            if not isinstance(item, (str, dict)):
+                raise ValueError(f"{field_name}[{idx}] 必须是字符串或结构化发现对象")
+            norm = normalize_finding_item(item)
+            if norm is not None:
+                out.append(norm)
+        return out
+    raise ValueError(f"{field_name} 必须是数组或换行文本")
+
+
+def finding_to_text(item: Any) -> str:
+    """Render a finding (str or structured dict) into concise plain text for search/brief/recall."""
+    if isinstance(item, str):
+        return strip_surrogates(item).strip()
+    if isinstance(item, dict):
+        tag = strip_surrogates(item.get("tag")).strip()
+        hl = strip_surrogates(item.get("headline") or item.get("title") or item.get("summary")).strip()
+        dt = strip_surrogates(item.get("detail") or item.get("body") or item.get("text")).strip()
+        prefix = f"【{tag}】" if tag else ""
+        if hl and dt:
+            return f"{prefix}{hl}：{dt}"
+        return f"{prefix}{hl or dt}"
+    return strip_surrogates(item).strip()
+
+
 def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
     """Ensure dual V3/V4 keys (rationale/trigger, changes/key_change, findings/key_details) stay synced."""
     rationale = branch.get("rationale")
     trigger = branch.get("trigger")
-    if isinstance(rationale, str) and rationale.strip():
-        r_val = rationale.strip()
-    elif isinstance(trigger, str) and trigger.strip():
-        r_val = trigger.strip()
+    if isinstance(rationale, str) and strip_surrogates(rationale).strip():
+        r_val = strip_surrogates(rationale).strip()
+    elif isinstance(trigger, str) and strip_surrogates(trigger).strip():
+        r_val = strip_surrogates(trigger).strip()
     else:
-        r_val = str(rationale or trigger or "").strip()
+        r_val = strip_surrogates(rationale or trigger or "").strip()
     branch["rationale"] = r_val
     branch["trigger"] = r_val
 
     changes = branch.get("changes")
     key_change = branch.get("key_change")
-    if isinstance(changes, str) and changes.strip():
-        c_val = changes.strip()
-    elif isinstance(key_change, str) and key_change.strip():
-        c_val = key_change.strip()
+    if isinstance(changes, str) and strip_surrogates(changes).strip():
+        c_val = strip_surrogates(changes).strip()
+    elif isinstance(key_change, str) and strip_surrogates(key_change).strip():
+        c_val = strip_surrogates(key_change).strip()
     else:
-        c_val = str(changes or key_change or "").strip()
+        c_val = strip_surrogates(changes or key_change or "").strip()
     branch["changes"] = c_val
     branch["key_change"] = c_val
 
     raw_findings = branch.get("findings")
     raw_details = branch.get("key_details")
     chosen = raw_findings if isinstance(raw_findings, list) else raw_details
-    if chosen is None:
-        f_list: list[str] = []
-    elif isinstance(chosen, list):
-        f_list = [str(x).strip() for x in chosen if isinstance(x, str) and str(x).strip()]
-    elif isinstance(chosen, str):
-        f_list = [ln.strip() for ln in chosen.splitlines() if ln.strip()]
-    else:
+    try:
+        f_list = normalize_findings_list(chosen, "findings")
+    except ValueError:
         f_list = []
-    branch["findings"] = list(f_list)
-    branch["key_details"] = list(f_list)
+    branch["findings"] = copy.deepcopy(f_list)
+    branch["key_details"] = copy.deepcopy(f_list)
     return branch
 
 
@@ -755,7 +823,32 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
     out["view_kind"] = vk if vk in VIEW_KINDS else "summary"
 
     sync_branch_aliases(out)
-    out["decision_gate"] = str(out.get("decision_gate") or "").strip()
+    out["decision_gate"] = strip_surrogates(out.get("decision_gate") or "").strip()
+
+    if "purpose" in out:
+        pv = strip_surrogates(out.get("purpose")).strip()[:260]
+        if pv:
+            out["purpose"] = pv
+        else:
+            out.pop("purpose", None)
+    if "takeaway" in out:
+        tv = strip_surrogates(out.get("takeaway")).strip()[:320]
+        if tv:
+            out["takeaway"] = tv
+        else:
+            out.pop("takeaway", None)
+    if "execution_notes" in out:
+        raw_en = out.get("execution_notes")
+        if isinstance(raw_en, list):
+            en_list = [strip_surrogates(x).strip() for x in raw_en if isinstance(x, str) and strip_surrogates(x).strip()]
+        elif isinstance(raw_en, str):
+            en_list = [strip_surrogates(ln).strip() for ln in raw_en.splitlines() if strip_surrogates(ln).strip()]
+        else:
+            en_list = []
+        if en_list:
+            out["execution_notes"] = en_list
+        else:
+            out.pop("execution_notes", None)
 
     nids = out.get("node_ids")
     out["node_ids"] = [str(x).strip() for x in nids if isinstance(x, str) and str(x).strip()] if isinstance(nids, list) else []

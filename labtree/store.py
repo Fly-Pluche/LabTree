@@ -29,6 +29,7 @@ from .schema import (
     SESSION_HARNESSES,
     SESSION_STATUSES,
     VIEW_KINDS,
+    finding_to_text,
     migrate_v3_to_v4,
     norm_path_key,
     normalize_axes,
@@ -36,6 +37,8 @@ from .schema import (
     normalize_belief_status,
     normalize_branch_status,
     normalize_charter,
+    normalize_finding_item,
+    normalize_findings_list,
     normalize_highlight_color,
     normalize_highlight_record,
     normalize_hygiene_status,
@@ -89,12 +92,15 @@ ALLOWED_BRANCH_FIELDS = frozenset({
     "parent_id",
     "status",
     "priority",
+    "purpose",
+    "takeaway",
     "rationale",
     "trigger",
     "changes",
     "key_change",
     "findings",
     "key_details",
+    "execution_notes",
     "decision_gate",
     "view_kind",
     "node_ids",
@@ -807,8 +813,13 @@ class CockpitStore:
 
             raw_findings = body.get("findings") if "findings" in body else body.get("key_details")
             try:
-                findings = normalize_str_list(raw_findings, "findings")
+                findings = normalize_findings_list(raw_findings, "findings")
                 raw_node_ids = normalize_str_list(body.get("node_ids"), "node_ids")
+                raw_exec_notes = (
+                    [strip_surrogates(x).strip() for x in normalize_str_list(body.get("execution_notes"), "execution_notes") if strip_surrogates(x).strip()]
+                    if "execution_notes" in body
+                    else []
+                )
             except ValueError as exc:
                 raise ValidationError(str(exc)) from exc
             node_ids = [nid for nid in raw_node_ids if nid in node_ids_set]
@@ -825,8 +836,10 @@ class CockpitStore:
                 while bid in by_id:
                     bid = f"br_{uuid.uuid4().hex[:8]}"
 
-            rationale = str(body.get("rationale") if body.get("rationale") is not None else (body.get("trigger") or "")).strip()
-            changes = str(body.get("changes") if body.get("changes") is not None else (body.get("key_change") or "")).strip()
+            rationale = strip_surrogates(body.get("rationale") if body.get("rationale") is not None else (body.get("trigger") or "")).strip()
+            changes = strip_surrogates(body.get("changes") if body.get("changes") is not None else (body.get("key_change") or "")).strip()
+            purpose_val = strip_surrogates(body.get("purpose")).strip()[:260] if body.get("purpose") is not None else ""
+            takeaway_val = strip_surrogates(body.get("takeaway")).strip()[:320] if body.get("takeaway") is not None else ""
 
             stamp = now_iso()
             branch: dict[str, Any] = {
@@ -835,22 +848,22 @@ class CockpitStore:
                 "status": status,
                 "priority": priority,
                 "view_kind": view_kind,
-                "title": title.strip(),
-                "subtitle": str(body.get("subtitle") or "").strip(),
+                "title": strip_surrogates(title).strip(),
+                "subtitle": strip_surrogates(body.get("subtitle") or "").strip(),
                 "rationale": rationale,
                 "trigger": rationale,
                 "changes": changes,
                 "key_change": changes,
-                "findings": list(findings),
-                "key_details": list(findings),
-                "decision_gate": str(body.get("decision_gate") or "").strip(),
+                "findings": copy.deepcopy(findings),
+                "key_details": copy.deepcopy(findings),
+                "decision_gate": strip_surrogates(body.get("decision_gate") or "").strip(),
                 "node_ids": node_ids,
                 "highlight_node_id": (
                     body["highlight_node_id"].strip()
                     if isinstance(body.get("highlight_node_id"), str) and body["highlight_node_id"].strip()
                     else None
                 ),
-                "highlight_note": str(body.get("highlight_note") or "").strip(),
+                "highlight_note": strip_surrogates(body.get("highlight_note") or "").strip(),
                 "matrix": body["matrix"] if isinstance(body.get("matrix"), dict) else None,
                 "owner_session_id": (
                     str(body.get("owner_session_id")).strip()
@@ -860,6 +873,12 @@ class CockpitStore:
                 "created_at": stamp,
                 "updated_at": stamp,
             }
+            if purpose_val:
+                branch["purpose"] = purpose_val
+            if takeaway_val:
+                branch["takeaway"] = takeaway_val
+            if raw_exec_notes:
+                branch["execution_notes"] = raw_exec_notes
             if "axes" in body or "intervention_axis" in body:
                 raw_ax = body.get("axes") if "axes" in body else body.get("intervention_axis")
                 branch["axes"] = normalize_axes(raw_ax)
@@ -955,11 +974,40 @@ class CockpitStore:
                     if key == "key_details" and "findings" in body:
                         continue
                     try:
-                        flist = normalize_str_list(val, key)
+                        flist = normalize_findings_list(val, key)
                     except ValueError as exc:
                         raise ValidationError(str(exc)) from exc
-                    target["findings"] = list(flist)
-                    target["key_details"] = list(flist)
+                    target["findings"] = copy.deepcopy(flist)
+                    target["key_details"] = copy.deepcopy(flist)
+                elif key == "purpose":
+                    pv = strip_surrogates(val).strip()[:260] if isinstance(val, str) else ""
+                    if pv:
+                        target["purpose"] = pv
+                    elif val is None or isinstance(val, str):
+                        target.pop("purpose", None)
+                    else:
+                        raise ValidationError("purpose 必须是字符串或 null")
+                elif key == "takeaway":
+                    tv = strip_surrogates(val).strip()[:320] if isinstance(val, str) else ""
+                    if tv:
+                        target["takeaway"] = tv
+                    elif val is None or isinstance(val, str):
+                        target.pop("takeaway", None)
+                    else:
+                        raise ValidationError("takeaway 必须是字符串或 null")
+                elif key == "execution_notes":
+                    try:
+                        en_list = [
+                            strip_surrogates(x).strip()
+                            for x in normalize_str_list(val, "execution_notes")
+                            if strip_surrogates(x).strip()
+                        ]
+                    except ValueError as exc:
+                        raise ValidationError(str(exc)) from exc
+                    if en_list:
+                        target["execution_notes"] = en_list
+                    else:
+                        target.pop("execution_notes", None)
                 elif key == "node_ids":
                     try:
                         raw_nids = normalize_str_list(val, "node_ids")
@@ -1035,21 +1083,26 @@ class CockpitStore:
                     target[key] = ""
 
             append_finding = body.get("append_finding")
-            if isinstance(append_finding, str) and append_finding.strip():
+            appended_text = ""
+            if "append_finding" in body and append_finding is not None:
+                if not isinstance(append_finding, (str, dict)):
+                    raise ValidationError("append_finding 必须是非空字符串或结构化发现对象")
+                norm_af = normalize_finding_item(append_finding)
+                if norm_af is None:
+                    raise ValidationError("append_finding 不能为空")
                 cur_findings = target.get("findings")
                 if not isinstance(cur_findings, list):
                     cur_findings = []
-                cur_findings.append(append_finding.strip())
+                cur_findings.append(norm_af)
                 target["findings"] = cur_findings
-                target["key_details"] = list(cur_findings)
-            elif "append_finding" in body and body.get("append_finding") is not None:
-                raise ValidationError("append_finding 必须是非空字符串")
+                target["key_details"] = copy.deepcopy(cur_findings)
+                appended_text = finding_to_text(norm_af)
 
             sync_branch_aliases(target)
             target["updated_at"] = now_iso()
-            action_name = "branch.add_finding" if isinstance(append_finding, str) and append_finding.strip() else "branch.update"
+            action_name = "branch.add_finding" if appended_text else "branch.update"
             summary = (
-                f"新增发现：{append_finding.strip()[:80]}"
+                f"新增发现：{appended_text[:80]}"
                 if action_name == "branch.add_finding"
                 else f"更新分支：{target.get('title', bid)}"
             )
@@ -1069,7 +1122,7 @@ class CockpitStore:
     def add_branch_finding(
         self,
         branch_id: str,
-        finding: str,
+        finding: str | dict[str, Any],
         *,
         expected_rev: int | None = None,
         session_id: str | None = None,
@@ -1765,7 +1818,7 @@ class CockpitStore:
                         findings = []
                     findings.append(finding_text)
                     target_branch["findings"] = findings
-                    target_branch["key_details"] = list(findings)
+                    target_branch["key_details"] = copy.deepcopy(findings)
 
                 if isinstance(decision_gate, str) and decision_gate.strip():
                     target_branch["decision_gate"] = decision_gate.strip()
@@ -2104,7 +2157,7 @@ class CockpitStore:
                         findings = []
                     findings.append(clean_summary)
                     target_branch["findings"] = findings
-                    target_branch["key_details"] = list(findings)
+                    target_branch["key_details"] = copy.deepcopy(findings)
                     target_branch["updated_at"] = stamp
                     touched_branch = target_branch
                     mutated_state = True
@@ -2536,8 +2589,10 @@ class CockpitStore:
         lines.append("Branches:")
         for b in branches[:10]:
             owner = f" @{b['owner_session_id']}" if b.get("owner_session_id") else ""
+            purpose_s = f" | 目的: {str(b['purpose']).strip()[:55]}" if b.get("purpose") else ""
+            takeaway_s = f" → 结论: {str(b['takeaway']).strip()[:65]}" if b.get("takeaway") else ""
             lines.append(
-                f"- {b.get('id')} [{b.get('status')}/{b.get('priority')}] {b.get('title')}{owner}"
+                f"- {b.get('id')} [{b.get('status')}/{b.get('priority')}] {b.get('title')}{owner}{purpose_s}{takeaway_s}"
             )
 
         if beliefs:
