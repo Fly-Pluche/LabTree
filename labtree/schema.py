@@ -41,15 +41,24 @@ HIGHLIGHT_SCOPE_KINDS = frozenset({"tab", "branch_drawer", "node_drawer", "gloss
 HIGHLIGHT_TABS = frozenset({"overview", "tree", "compare", "ops", "cluster"})
 FINDING_TAGS = frozenset({"结论", "根因", "证伪", "决策", "边界", "机制", "风险"})
 
+# Universal default exploration axes (domain-neutral; configurable via state.exploration_axes).
 DEFAULT_EXPLORATION_AXES: tuple[dict[str, str], ...] = (
-    {"id": "base_model", "label": "基座模型", "en": "Base Model", "desc": "底层预训练/微调基座更换与规模跃迁"},
-    {"id": "algorithm", "label": "训练算法", "en": "Algorithm", "desc": "优化器、损失函数、KL 约束与更新配方"},
-    {"id": "data", "label": "数据与题池", "en": "Data & Pool", "desc": "训练题池扩充、清洗、回放配比与合成数据"},
-    {"id": "protocol", "label": "推理协议与预算", "en": "Protocol / Budget", "desc": "步数上限、输出截断、多阶段协作与采样协议"},
-    {"id": "policy", "label": "路由与协同策略", "en": "Policy / Routing", "desc": "选审策略、动态路由阈值与子代理分工"},
-    {"id": "infra", "label": "工程与安全护栏", "en": "Infra & Safety", "desc": "超时回退、异步并发、容器隔离与流式稳定性"},
-    {"id": "eval", "label": "评测与口径校准", "en": "Eval & Calibration", "desc": "留出集防泄漏、统计门控、基准清洗与归因审计"},
+    {"id": "model", "label": "模型与架构", "en": "Model / Arch", "desc": "Model architecture, checkpoint, or capacity change"},
+    {"id": "data", "label": "数据与输入", "en": "Data / Input", "desc": "Dataset curation, augmentation, filtering, or sampling"},
+    {"id": "objective", "label": "目标与损失", "en": "Objective / Loss", "desc": "Loss function, reward shaping, optimizer, or regularization"},
+    {"id": "hparam", "label": "超参与预算", "en": "Hyperparams / Budget", "desc": "Learning rate, schedule, context/compute budget, or batch size"},
+    {"id": "strategy", "label": "策略与管线", "en": "Strategy / Pipeline", "desc": "Routing, decoding, inference pipeline, or multi-stage workflow"},
+    {"id": "infra", "label": "工程与稳定性", "en": "Infra / Stability", "desc": "Runtime reliability, timeouts, parallelism, or memory guardrails"},
+    {"id": "eval", "label": "评测与校准", "en": "Eval / Calibration", "desc": "Benchmarks, held-out splits, statistical gates, or error audits"},
 )
+
+# Backward-compatible axis metadata for existing projects using legacy v0.2 axis IDs.
+LEGACY_EXPLORATION_AXES: dict[str, dict[str, str]] = {
+    "base_model": {"id": "base_model", "label": "基座模型", "en": "Base Model", "desc": "底层预训练/微调基座更换与规模跃迁"},
+    "algorithm": {"id": "algorithm", "label": "训练算法", "en": "Algorithm", "desc": "优化器、损失函数、KL 约束与更新配方"},
+    "protocol": {"id": "protocol", "label": "推理协议与预算", "en": "Protocol / Budget", "desc": "步数上限、输出截断、多阶段协作与采样协议"},
+    "policy": {"id": "policy", "label": "路由与协同策略", "en": "Policy / Routing", "desc": "选审策略、动态路由阈值与子代理分工"},
+}
 
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]+")
 LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
@@ -939,6 +948,58 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
         out["breakdowns"] = [b for b in raw_bd if isinstance(b, dict)] if isinstance(raw_bd, list) else []
     if "hyperparams" in out and out["hyperparams"] is not None and not isinstance(out["hyperparams"], dict):
         out["hyperparams"] = None
+    if "params" in out:
+        if isinstance(out["params"], dict):
+            if out.get("hyperparams") is None:
+                out["hyperparams"] = copy.deepcopy(out["params"])
+        else:
+            out.pop("params", None)
+    if "git_commit" in out:
+        gc = strip_surrogates(out.get("git_commit")).strip()[:64]
+        if gc:
+            out["git_commit"] = gc
+        else:
+            out.pop("git_commit", None)
+    if "git_dirty" in out:
+        out["git_dirty"] = bool(out.get("git_dirty"))
+    if "command" in out:
+        cmd = strip_surrogates(out.get("command")).strip()[:500]
+        if cmd:
+            out["command"] = cmd
+        else:
+            out.pop("command", None)
+    if "external_url" in out:
+        eu = strip_surrogates(out.get("external_url")).strip()[:500]
+        if eu and (eu.startswith("http://") or eu.startswith("https://")):
+            out["external_url"] = eu
+        else:
+            out.pop("external_url", None)
+    if "seed" in out:
+        sv = out.get("seed")
+        if sv is None or sv == "":
+            out.pop("seed", None)
+        elif isinstance(sv, bool):
+            out.pop("seed", None)
+        elif isinstance(sv, (int, float)):
+            out["seed"] = int(sv) if float(sv).is_integer() else sv
+        else:
+            ss = strip_surrogates(sv).strip()[:40]
+            if ss:
+                out["seed"] = ss
+            else:
+                out.pop("seed", None)
+    if "group" in out:
+        grp = strip_surrogates(out.get("group")).strip()[:80]
+        if grp:
+            out["group"] = grp
+        else:
+            out.pop("group", None)
+    if "timestamp" in out:
+        ts = strip_surrogates(out.get("timestamp")).strip()[:64]
+        if ts:
+            out["timestamp"] = ts
+        else:
+            out.pop("timestamp", None)
     if "failure_modes" in out:
         raw_fm = out["failure_modes"]
         out["failure_modes"] = [x for x in raw_fm if isinstance(x, (str, dict))] if isinstance(raw_fm, list) else []
@@ -1088,3 +1149,25 @@ def migrate_v3_to_v4(
         state["highlights"] = []
 
     return state
+
+
+def prepare_state_for_disk(state: dict[str, Any]) -> dict[str, Any]:
+    """Return a clean canonical copy for state.json persistence.
+
+    - Resets ephemeral runtime lists (`sessions`, `ignored_ghosts`) to empty `[]` on disk
+      (live entries are persisted in gitignored `runtime.json` so heartbeats never dirty `state.json`,
+      while keeping `list` keys intact for v0.1/v0.2 backward compatibility).
+    - Strips redundant V3 write aliases (`story`, branch `trigger`/`key_change`/`key_details`)
+      while read-side `migrate_v3_to_v4()` keeps 100% backward compatibility with older files.
+    """
+    out = copy.deepcopy(state)
+    out["sessions"] = []
+    out["ignored_ghosts"] = []
+    out.pop("story", None)
+    for b in out.get("branches") or []:
+        if not isinstance(b, dict):
+            continue
+        b.pop("trigger", None)
+        b.pop("key_change", None)
+        b.pop("key_details", None)
+    return out

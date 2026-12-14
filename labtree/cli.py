@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -13,7 +14,10 @@ from typing import Any
 
 from . import __version__
 from .adapter import BUILTIN_ADAPTERS, load_adapter
+from .hooks.setup import mcp_config_snippets, setup_claude_code, setup_codex
+from .importers import import_runs
 from .mcp_server import run_mcp_stdio
+from .scan import scan_repo
 from .schema import (
     BELIEF_EVIDENCE_KINDS,
     BELIEF_STATUSES,
@@ -26,6 +30,7 @@ from .schema import (
     VIEW_KINDS,
     now_iso,
 )
+from .sdk import detect_git_info
 from .server import DEFAULT_HOST, DEFAULT_PORT, create_server
 from .store import (
     CockpitStore,
@@ -48,6 +53,35 @@ def _parse_bool(val: str) -> bool:
     if low in ("0", "false", "no", "n", "off"):
         return False
     raise argparse.ArgumentTypeError(f"Cannot parse boolean value: {val!r}")
+
+
+def _coerce_cli_value(raw: str) -> Any:
+    s = raw.strip()
+    if s.lower() == "true":
+        return True
+    if s.lower() == "false":
+        return False
+    if s.lower() in ("null", "none"):
+        return None
+    if re.fullmatch(r"[+-]?\d+", s):
+        return int(s)
+    try:
+        return float(s)
+    except ValueError:
+        return s
+
+
+def _parse_kv_pairs(pairs: list[str] | None, *, flag_name: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for item in pairs or []:
+        if "=" not in item:
+            raise ValidationError(f"{flag_name} expects key=value, got: {item!r}")
+        k, v = item.split("=", 1)
+        k = k.strip()
+        if not k:
+            raise ValidationError(f"{flag_name} key cannot be empty: {item!r}")
+        out[k] = _coerce_cli_value(v)
+    return out
 
 
 def resolve_data_dir(explicit_dir: Path | None, *, for_init: bool = False) -> Path:
@@ -100,28 +134,62 @@ def _init_project(args: argparse.Namespace) -> int:
     project_name = (args.project or repo_root.name or "project").strip()
     title = (args.title or f"{project_name} · Experiment Branch Tree").strip()
     adapter_name = str(args.adapter or "local_json").strip()
-    metric_label = (args.metric_label or "Pass Rate").strip()
+    ui_lang = str(getattr(args, "ui_lang", "en") or "en").strip().lower()
+    if ui_lang not in ("en", "zh"):
+        ui_lang = "en"
 
-    project_cfg: dict[str, Any] = {
-        "project": project_name,
-        "title": title,
-        "adapter": adapter_name,
-        "remote_label": args.ssh_host or ("local" if adapter_name in ("local_json", "local") else "remote"),
-        "refresh_button_label": f"刷新 {args.ssh_host}" if args.ssh_host else "刷新实测",
-        "primary_metric": {
+    metric_kind = str(getattr(args, "metric_kind", "ratio") or "ratio").strip().lower()
+    metric_key = getattr(args, "metric_key", None)
+    if metric_key and not getattr(args, "_explicit_metric_kind", False):
+        metric_kind = "scalar"
+
+    higher_is_better = not bool(getattr(args, "lower_is_better", False))
+    unit = str(getattr(args, "unit", "") or "").strip()
+
+    if metric_kind == "scalar":
+        s_key = (metric_key or "val_loss").strip()
+        default_label = s_key.replace("_", " ").title()
+        metric_label = (args.metric_label or default_label).strip()
+        primary_metric: dict[str, Any] = {
+            "kind": "scalar",
+            "key": s_key,
+            "format": "number",
+            "label": metric_label,
+            "unit": unit,
+            "higher_is_better": higher_is_better,
+        }
+    else:
+        metric_label = (args.metric_label or ("通过率" if ui_lang == "zh" else "Pass Rate")).strip()
+        primary_metric = {
             "kind": "ratio",
             "numerator_key": args.numerator_key,
             "denominator_key": args.denominator_key,
             "completed_key": "completed",
             "format": "percent",
             "label": metric_label,
-            "unit": "",
-            "higher_is_better": True,
-        },
+            "unit": unit,
+            "higher_is_better": higher_is_better,
+        }
+
+    is_zh = ui_lang == "zh"
+    refresh_lbl = (
+        (f"刷新 {args.ssh_host}" if args.ssh_host else "刷新实测")
+        if is_zh
+        else (f"Sync {args.ssh_host}" if args.ssh_host else "Sync Runs")
+    )
+
+    project_cfg: dict[str, Any] = {
+        "project": project_name,
+        "title": title,
+        "adapter": adapter_name,
+        "ui_lang": ui_lang,
+        "remote_label": args.ssh_host or ("local" if adapter_name in ("local_json", "local") else "remote"),
+        "refresh_button_label": refresh_lbl,
+        "primary_metric": primary_metric,
         "secondary_metrics": [],
         "small_sample_threshold": args.small_sample_threshold,
-        "small_sample_label": "小样本",
-        "baseline_label": "基线",
+        "small_sample_label": "小样本" if is_zh else "Smoke",
+        "baseline_label": "基线" if is_zh else "Baseline",
     }
 
     if adapter_name in ("local_json", "local"):
@@ -147,15 +215,13 @@ def _init_project(args: argparse.Namespace) -> int:
         initial_state["project"] = project_name
         initial_state["title"] = title
         initial_state["updated_at"] = stamp
-        initial_state["story"] = {
-            "hero_question": args.question or f"What is the highest-leverage P0 hypothesis for {project_name}?",
-            "hero_sub": "Use branches to capture divergent hypotheses, pivot triggers, and decision gates.",
-            "active_node_id": "",
-            "queued_hint": "Add your first baseline & divergent branches via UI (+ 新建分支) or `labtree branch create`.",
-        }
+        p0_q = args.question or f"What is the highest-leverage P0 hypothesis for {project_name}?"
+        hero_sub = "Use branches to capture divergent hypotheses, pivot triggers, and decision gates."
+        queued_hint = "Log your first run via `labtree log` / `labtree import`, or add branches via UI (+ New)."
         initial_state["north_star"].update({
-            "p0_question": initial_state["story"]["hero_question"],
-            "hero_sub": initial_state["story"]["hero_sub"],
+            "p0_question": p0_q,
+            "hero_sub": hero_sub,
+            "queued_hint": queued_hint,
             "metric_label": metric_label,
         })
         initial_state["branches"] = [
@@ -167,6 +233,7 @@ def _init_project(args: argparse.Namespace) -> int:
                 "status": "planned",
                 "priority": "P0",
                 "view_kind": "summary",
+                "purpose": "Establish a clean, reproducible reference baseline before branching experiments.",
                 "rationale": "Establish a clean, reproducible baseline before branching experiments.",
                 "changes": "Default configuration without experimental modifications.",
                 "findings": ["Record baseline metrics and caveats here before pivoting."],
@@ -190,12 +257,14 @@ def _init_project(args: argparse.Namespace) -> int:
         "state_file": str(state_file),
         "project": project_name,
         "adapter": adapter_name,
+        "primary_metric": primary_metric,
+        "ui_lang": ui_lang,
     }
     if as_json:
         _print_json(result)
     else:
         print(f"[ok] Initialized LabTree cockpit in {data_dir}")
-        print(f"     project : {project_name} (adapter={adapter_name})")
+        print(f"     project : {project_name} (adapter={adapter_name}, metric={metric_label} [{metric_kind}])")
         print(f"     next    : labtree open --dir {data_dir}")
     return 0
 
@@ -253,6 +322,51 @@ def _run_demo(args: argparse.Namespace) -> int:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
+def _handle_setup(args: argparse.Namespace) -> int:
+    as_json = bool(args.json)
+    did_any = False
+    outputs: dict[str, Any] = {"ok": True}
+
+    if args.codex:
+        did_any = True
+        res = setup_codex(args.codex_home, dry_run=args.dry_run)
+        outputs["codex"] = res
+        if not as_json:
+            prefix = "[dry-run]" if args.dry_run else "[ok]"
+            print(f"{prefix} Codex hook script : {res['hook_script']}")
+            print(f"{prefix} Codex hooks.json  : {res['config_file']}")
+            ev = ", ".join(res["added_events"]) if res["added_events"] else "already present (script updated)"
+            print(f"{prefix} Events            : {ev}")
+            print(f"     {res['next_step']}")
+
+    if args.claude_code:
+        did_any = True
+        res = setup_claude_code(args.claude_home, dry_run=args.dry_run)
+        outputs["claude_code"] = res
+        if not as_json:
+            prefix = "[dry-run]" if args.dry_run else "[ok]"
+            print(f"{prefix} Claude Code hook  : {res['hook_script']}")
+            print(f"{prefix} settings.json     : {res['config_file']}")
+            ev = ", ".join(res["added_events"]) if res["added_events"] else "already present (script updated)"
+            print(f"{prefix} Events            : {ev}")
+            print(f"     {res['next_step']}")
+
+    if args.mcp or not did_any:
+        snip = mcp_config_snippets(args.dir)
+        outputs["mcp"] = snip
+        if not as_json:
+            print("# Codex (~/.codex/config.toml):")
+            print(snip["codex_toml"].rstrip())
+            print("\n# Claude Code / Cursor / Antigravity MCP JSON:")
+            print(json.dumps(snip["mcp_json"], indent=2))
+            if not did_any:
+                print("\nTip: pass --codex or --claude-code to install lifecycle hooks automatically.")
+
+    if as_json:
+        _print_json(outputs)
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     sub_common = argparse.ArgumentParser(add_help=False)
     sub_common.add_argument(
@@ -263,6 +377,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cockpit data dir or repo root (auto-detects .experiments/ if omitted)",
     )
     sub_common.add_argument(
+        "--json",
+        dest="sub_json",
+        action="store_true",
+        default=False,
+        help="Emit machine-readable JSON",
+    )
+
+    dir_only_common = argparse.ArgumentParser(add_help=False)
+    dir_only_common.add_argument(
+        "--dir",
+        dest="sub_dir",
+        type=Path,
+        default=None,
+        help="Cockpit data dir or repo root (auto-detects .experiments/ if omitted)",
+    )
+
+    json_only_common = argparse.ArgumentParser(add_help=False)
+    json_only_common.add_argument(
         "--json",
         dest="sub_json",
         action="store_true",
@@ -307,9 +439,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=sorted(BUILTIN_ADAPTERS.keys()),
         help="Built-in adapter (default: local_json)",
     )
-    p_init.add_argument("--metric-label", default="Pass Rate", help="Primary metric display label")
-    p_init.add_argument("--numerator-key", default="passed", help="Primary metric numerator key")
-    p_init.add_argument("--denominator-key", default="total", help="Primary metric denominator key")
+    p_init.add_argument("--metric-kind", default=None, choices=("ratio", "scalar"), help="Primary metric kind (ratio or scalar; auto-scalar if --metric-key is set)")
+    p_init.add_argument("--metric-key", default=None, help="Primary scalar metric key (e.g. val_loss, accuracy, f1)")
+    p_init.add_argument("--metric-label", default=None, help="Primary metric display label")
+    p_init.add_argument("--unit", default="", help="Optional display unit suffix (e.g. 'ms', '%%')")
+    p_init.add_argument("--lower-is-better", action="store_true", help="Mark lower metric values as better (e.g. loss, latency)")
+    p_init.add_argument("--ui-lang", default="en", choices=("en", "zh"), help="Default UI language (en or zh, default: en)")
+    p_init.add_argument("--numerator-key", default="passed", help="[ratio] Primary metric numerator key")
+    p_init.add_argument("--denominator-key", default="total", help="[ratio] Primary metric denominator key")
     p_init.add_argument("--small-sample-threshold", type=int, default=20, help="Small-sample warning threshold")
     p_init.add_argument("--question", default=None, help="Initial P0 research question")
     p_init.add_argument("--runs-dir", default=None, help="[local_json] Directory of run summaries (default: ../runs)")
@@ -320,25 +457,78 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--in-place", action="store_true", help="Write directly into --dir without appending .experiments/")
     p_init.add_argument("--force", action="store_true", help="Overwrite existing project.json/state.json")
 
-    # open
-    p_open = sub.add_parser("open", parents=[sub_common], help="Start the local visual cockpit server")
+    # open (no --json)
+    p_open = sub.add_parser("open", parents=[dir_only_common], help="Start the local visual cockpit server")
     p_open.add_argument("--host", default=DEFAULT_HOST, help="Loopback bind host (127.0.0.1 or localhost)")
     p_open.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port to bind (default: {DEFAULT_PORT})")
     p_open.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
     p_open.add_argument("--no-port-fallback", action="store_true", help="Fail if port is busy instead of incrementing")
 
-    # demo
-    p_demo = sub.add_parser("demo", parents=[sub_common], help="Launch interactive zero-config demo cockpit")
+    # demo (no --dir, no --json)
+    p_demo = sub.add_parser("demo", help="Launch interactive zero-config demo cockpit")
     p_demo.add_argument("--host", default=DEFAULT_HOST, help="Loopback bind host (127.0.0.1 or localhost)")
     p_demo.add_argument("--port", type=int, default=8787, help="Demo server port (default: 8787)")
     p_demo.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
     p_demo.add_argument("--no-port-fallback", action="store_true", help="Fail if port is busy")
 
+    # log (Day-1 fast run logger)
+    p_log = sub.add_parser("log", parents=[sub_common], help="Log or update an experiment run directly from the CLI")
+    p_log.add_argument("run_id", nargs="?", default=None, help="Run ID (auto-generated if omitted)")
+    p_log.add_argument("-b", "--branch", "--branch-id", dest="branch_id", default=None, help="Attach run to branch ID")
+    p_log.add_argument("-m", "--metric", dest="metrics", action="append", default=None, help="Metric key=value (repeatable, e.g. -m val_loss=0.42)")
+    p_log.add_argument("-p", "--param", dest="params", action="append", default=None, help="Hyperparam key=value (repeatable, e.g. -p lr=3e-4)")
+    p_log.add_argument("--status", default="completed", choices=sorted(NODE_STATUSES), help="Run status (default: completed)")
+    p_log.add_argument("--title", default=None, help="Run title")
+    p_log.add_argument("--plain-name", default=None, help="Short human-readable name")
+    p_log.add_argument("--notes", default=None, help="Run notes / observations")
+    p_log.add_argument("--seed", default=None, help="Random seed (e.g. 42)")
+    p_log.add_argument("--group", default=None, help="Multi-seed group identifier")
+    p_log.add_argument("--url", "--external-url", dest="external_url", default=None, help="External tracker URL (W&B / MLflow / TensorBoard)")
+    p_log.add_argument("--command", default=None, help="Launch command string")
+    p_log.add_argument("--git-commit", default=None, help="Git commit SHA (auto-detected if omitted)")
+    p_log.add_argument("--no-auto-git", action="store_true", help="Disable automatic git SHA detection")
+    p_log.add_argument("--parent", dest="parents", action="append", default=None, help="Parent run ID (repeatable)")
+    p_log.add_argument("--stage", default=None, help="Stage ID")
+    p_log.add_argument("--baseline", action="store_true", default=None, help="Mark this run as baseline")
+    p_log.add_argument("--caveat", dest="caveats", action="append", default=None, help="Caveat string (repeatable)")
+    p_log.add_argument("--session-id", default=None, help="Operator session ID")
+    p_log.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
+    # import (CSV / JSONL / summary.json glob / Hydra multirun)
+    p_imp = sub.add_parser("import", parents=[sub_common], help="Batch-import runs from CSV, JSONL, summary.json globs, or Hydra multirun/")
+    p_imp.add_argument("source", help="Path to CSV/TSV/JSONL file, directory, Hydra multirun/, or glob pattern")
+    p_imp.add_argument("-b", "--branch", "--branch-id", dest="branch_id", default=None, help="Attach imported runs to branch ID")
+    p_imp.add_argument("--id-col", default=None, help="Column/field name for run ID")
+    p_imp.add_argument("--metric-cols", default=None, help="Comma-separated metric column names")
+    p_imp.add_argument("--param-cols", default=None, help="Comma-separated param column names")
+    p_imp.add_argument("--seed-col", default=None, help="Column/field name for seed")
+    p_imp.add_argument("--group-col", default=None, help="Column/field name for multi-seed group")
+    p_imp.add_argument("--url-col", default=None, help="Column/field name for external URL")
+    p_imp.add_argument("--status-col", default=None, help="Column/field name for status")
+    p_imp.add_argument("--glob", dest="glob_pattern", default=None, help="Glob pattern when importing from a directory")
+    p_imp.add_argument("--dry-run", action="store_true", help="Preview parsed runs without writing state.json")
+    p_imp.add_argument("--session-id", default=None, help="Operator session ID")
+
+    # scan (read-only repo triage)
+    p_scan = sub.add_parser("scan", parents=[json_only_common], help="Read-only triage scan of an experiment repo")
+    p_scan.add_argument("--repo", type=Path, default=Path.cwd(), help="Target repository root (default: cwd)")
+    p_scan.add_argument("--max-depth", type=int, default=4, help="Directory traversal depth limit")
+    p_scan.add_argument("--max-items", type=int, default=25, help="Max items per category")
+
+    # setup (Codex / Claude Code hooks + MCP snippets)
+    p_setup = sub.add_parser("setup", parents=[sub_common], help="Configure agent hooks (Codex / Claude Code) or print MCP config")
+    p_setup.add_argument("--codex", action="store_true", help="Install write-path hook into ~/.codex/hooks.json")
+    p_setup.add_argument("--claude-code", action="store_true", help="Install write-path hook into ~/.claude/settings.json")
+    p_setup.add_argument("--mcp", action="store_true", help="Print copy-paste MCP server configuration snippets")
+    p_setup.add_argument("--codex-home", type=Path, default=None, help="Override Codex config dir (default: ~/.codex)")
+    p_setup.add_argument("--claude-home", type=Path, default=None, help="Override Claude Code config dir (default: ~/.claude)")
+    p_setup.add_argument("--dry-run", action="store_true", help="Preview hook setup changes without writing files")
+
     # brief
     p_brief = sub.add_parser("brief", parents=[sub_common], help="Print <=500-token alignment brief for agents/humans")
     p_brief.add_argument("--max-chars", type=int, default=1600, help="Max character budget")
 
-    # retain (Research Memory low-friction write path)
+    # retain
     p_retain = sub.add_parser("retain", parents=[sub_common], help="Retain a research action, observation, decision, caveat, or pivot")
     p_retain.add_argument("summary", help="Concise description of the action, observation, or pivot")
     p_retain.add_argument("--kind", default="action", choices=sorted(MEMORY_EVENT_KINDS), help="Memory event kind (default: action)")
@@ -354,7 +544,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_retain.add_argument("--harness", default="cli", choices=sorted(SESSION_HARNESSES), help="Agent/human harness")
     p_retain.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
 
-    # recall (Multi-signal BM25 + DAG graph + Graveyard warnings)
+    # recall
     p_recall = sub.add_parser("recall", parents=[sub_common], help="Recall relevant beliefs, branches, runs & graveyard warnings")
     p_recall.add_argument("query", nargs="?", default="", help="Search query (EN or Chinese)")
     p_recall.add_argument("--branch-id", default=None, help="Anchor graph expansion on a specific branch ID")
@@ -362,8 +552,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_recall.add_argument("--top-k", type=int, default=8, help="Max ranked hits to inspect (1..25)")
     p_recall.add_argument("--max-chars", type=int, default=2400, help="Max rendered character budget")
 
-    # reflect (Zero-LLM structured reflection packet)
-    p_reflect = sub.add_parser("reflect", parents=[sub_common], help="Surface contradictions, graveyard leaks, caveats & stale frontiers")
+    # reflect
+    p_reflect = sub.add_parser("reflect", parents=[sub_common], help="Surface contradictions, graveyard leaks, pre-flight traps, hygiene & coverage")
     p_reflect.add_argument("--max-chars", type=int, default=3200, help="Max rendered character budget")
 
     # belief ...
@@ -406,8 +596,8 @@ def build_parser() -> argparse.ArgumentParser:
     # doctor
     sub.add_parser("doctor", parents=[sub_common], help="Validate project.json, state.json DAG integrity, adapter & hygiene")
 
-    # mcp (zero-dependency stdio MCP server)
-    sub.add_parser("mcp", parents=[sub_common], help="Start zero-dependency stdio MCP server for Codex / Antigravity / Claude Code / Cursor")
+    # mcp (no --json)
+    sub.add_parser("mcp", parents=[dir_only_common], help="Start zero-dependency stdio MCP server for Codex / Claude Code / Cursor / Antigravity")
 
     # session ...
     p_sess = sub.add_parser("session", parents=[sub_common], help="Multi-session claim / handoff / release / list")
@@ -457,6 +647,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_b_create.add_argument("--status", default="planned", choices=sorted(BRANCH_STATUSES | {"done"}), help="Status")
     p_b_create.add_argument("--priority", default="normal", choices=sorted(BRANCH_PRIORITY_VALUES), help="Priority")
     p_b_create.add_argument("--view-kind", default="summary", choices=sorted(VIEW_KINDS), help="Card view style")
+    p_b_create.add_argument("--purpose", default="", help="One-line plain-language purpose")
+    p_b_create.add_argument("--takeaway", default="", help="One-line decisive takeaway")
     p_b_create.add_argument("--rationale", default="", help="Why this branch exists (pivot trigger)")
     p_b_create.add_argument("--changes", default="", help="Key variable / code / hyperparam change")
     p_b_create.add_argument("--finding", dest="findings", action="append", default=None, help="Key finding (repeatable)")
@@ -473,6 +665,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_b_update.add_argument("--status", default=None, choices=sorted(BRANCH_STATUSES | {"done"}), help="Status")
     p_b_update.add_argument("--priority", default=None, choices=sorted(BRANCH_PRIORITY_VALUES), help="Priority")
     p_b_update.add_argument("--view-kind", default=None, choices=sorted(VIEW_KINDS), help="Card view style")
+    p_b_update.add_argument("--purpose", default=None, help="One-line purpose")
+    p_b_update.add_argument("--takeaway", default=None, help="One-line takeaway")
     p_b_update.add_argument("--rationale", default=None, help="Rationale / trigger")
     p_b_update.add_argument("--changes", default=None, help="Key changes")
     p_b_update.add_argument("--decision-gate", default=None, help="Decision gate")
@@ -495,11 +689,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_b_del.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
 
     # node ...
-    p_node = sub.add_parser("node", parents=[sub_common], help="Experiment node adoption & updates")
+    p_node = sub.add_parser("node", parents=[sub_common], help="Experiment run/node creation, adoption, invalidation & updates")
     node_sub = p_node.add_subparsers(dest="node_cmd", required=True)
 
-    p_n_adopt = node_sub.add_parser("adopt", parents=[sub_common], help="Adopt a discovered unadopted run into state")
-    p_n_adopt.add_argument("--id", required=True, help="Discovered node ID")
+    p_n_create = node_sub.add_parser("create", parents=[sub_common], help="Create or update a run node (alias of `labtree log`)")
+    p_n_create.add_argument("--id", dest="run_id", default=None, help="Run/node ID")
+    p_n_create.add_argument("-b", "--branch", "--branch-id", dest="branch_id", default=None, help="Attach to branch ID")
+    p_n_create.add_argument("-m", "--metric", dest="metrics", action="append", default=None, help="Metric key=value")
+    p_n_create.add_argument("-p", "--param", dest="params", action="append", default=None, help="Param key=value")
+    p_n_create.add_argument("--status", default="completed", choices=sorted(NODE_STATUSES), help="Status")
+    p_n_create.add_argument("--title", default=None, help="Title")
+    p_n_create.add_argument("--plain-name", default=None, help="Short name")
+    p_n_create.add_argument("--notes", default=None, help="Notes")
+    p_n_create.add_argument("--seed", default=None, help="Seed")
+    p_n_create.add_argument("--group", default=None, help="Multi-seed group")
+    p_n_create.add_argument("--url", "--external-url", dest="external_url", default=None, help="External tracker URL")
+    p_n_create.add_argument("--command", default=None, help="Command string")
+    p_n_create.add_argument("--git-commit", default=None, help="Git commit SHA")
+    p_n_create.add_argument("--no-auto-git", action="store_true", help="Disable auto git detection")
+    p_n_create.add_argument("--parent", dest="parents", action="append", default=None, help="Parent node ID")
+    p_n_create.add_argument("--stage", default=None, help="Stage ID")
+    p_n_create.add_argument("--baseline", action="store_true", default=None, help="Mark as baseline")
+    p_n_create.add_argument("--caveat", dest="caveats", action="append", default=None, help="Caveat")
+    p_n_create.add_argument("--session-id", default=None, help="Operator session ID")
+    p_n_create.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
+    p_n_adopt = node_sub.add_parser("adopt", parents=[sub_common], help="Adopt one or all (--all) discovered unadopted runs")
+    p_n_adopt.add_argument("--id", default=None, help="Discovered node ID (required unless --all is passed)")
+    p_n_adopt.add_argument("--all", dest="adopt_all", action="store_true", help="Batch-adopt all unadopted discovered runs")
     p_n_adopt.add_argument("--branch-id", default=None, help="Attach to branch ID")
     p_n_adopt.add_argument("--stage", default=None, help="Target stage ID")
     p_n_adopt.add_argument("--parent", dest="parents", action="append", default=None, help="Parent node ID (repeatable)")
@@ -510,6 +727,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_n_adopt.add_argument("--priority", default=None, choices=sorted(PRIORITY_VALUES), help="Priority")
     p_n_adopt.add_argument("--session-id", default=None, help="Operator session ID")
     p_n_adopt.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
+    p_n_inv = node_sub.add_parser("invalidate", parents=[sub_common], help="Move a run to Graveyard with Myth vs Truth and check affected beliefs")
+    p_n_inv.add_argument("--id", required=True, help="Node ID to invalidate")
+    p_n_inv.add_argument("--reason", required=True, help="Why this run is invalidated")
+    p_n_inv.add_argument("--myth", default="", help="Old misleading assumption/score")
+    p_n_inv.add_argument("--truth", default="", help="Verified ground truth")
+    p_n_inv.add_argument("--session-id", default=None, help="Operator session ID")
+    p_n_inv.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
 
     p_n_upd = node_sub.add_parser("update", parents=[sub_common], help="Update an existing node")
     p_n_upd.add_argument("--id", required=True, help="Node ID")
@@ -530,8 +755,87 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _execute_log_run(args: argparse.Namespace, store: CockpitStore, as_json: bool) -> int:
+    metrics = _parse_kv_pairs(getattr(args, "metrics", None), flag_name="-m/--metric")
+    params = _parse_kv_pairs(getattr(args, "params", None), flag_name="-p/--param")
+    git_commit = getattr(args, "git_commit", None)
+    git_dirty = None
+    if git_commit is None and not getattr(args, "no_auto_git", False):
+        repo_dir = store.base_dir.parent if store.base_dir.name == ".experiments" else store.base_dir
+        git_commit, git_dirty = detect_git_info(repo_dir)
+
+    body: dict[str, Any] = {
+        "status": args.status,
+        "harness": "cli",
+        "expected_rev": args.expected_rev,
+    }
+    if args.run_id:
+        body["id"] = args.run_id
+    if args.branch_id:
+        body["branch_id"] = args.branch_id
+    if metrics:
+        body["metrics"] = metrics
+    if params:
+        body["params"] = params
+    for field in ("title", "plain_name", "notes", "seed", "group", "external_url", "command", "parents", "stage", "caveats", "session_id"):
+        val = getattr(args, field, None)
+        if val is not None:
+            body[field] = _coerce_cli_value(val) if field == "seed" and isinstance(val, str) else val
+    if getattr(args, "baseline", None):
+        body["is_baseline"] = True
+    if git_commit:
+        body["git_commit"] = git_commit
+    if git_dirty is not None:
+        body["git_dirty"] = git_dirty
+
+    res = store.log_run(body)
+    compact = {k: v for k, v in res.items() if k != "data"}
+    if as_json:
+        _print_json(compact)
+    else:
+        verb = "Logged" if res.get("created") else "Updated"
+        nid = res["node"]["id"]
+        br = f" -> {args.branch_id}" if args.branch_id else ""
+        print(f"[ok] {verb} run {nid}{br} (rev={res['rev']})")
+    return 0
+
+
 def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
     as_json = bool(args.json)
+
+    if args.command == "log":
+        return _execute_log_run(args, store, as_json)
+
+    if args.command == "import":
+        m_cols = [c.strip() for c in args.metric_cols.split(",") if c.strip()] if args.metric_cols else None
+        p_cols = [c.strip() for c in args.param_cols.split(",") if c.strip()] if args.param_cols else None
+        res = import_runs(
+            store,
+            args.source,
+            branch_id=args.branch_id,
+            id_col=args.id_col,
+            metric_cols=m_cols,
+            param_cols=p_cols,
+            seed_col=args.seed_col,
+            group_col=args.group_col,
+            url_col=args.url_col,
+            status_col=args.status_col,
+            glob_pattern=args.glob_pattern,
+            dry_run=args.dry_run,
+            session_id=args.session_id,
+        )
+        if as_json:
+            _print_json(res)
+        elif res.get("dry_run"):
+            print(f"[dry-run] Parsed {res['count']} runs from {res['source']} (kind={res['source_kind']})")
+            for item in res.get("preview", [])[:8]:
+                print(f"  - {item['id']} metrics={item.get('metrics')} params={item.get('params')}")
+        else:
+            print(
+                f"[ok] Imported {res['count']} runs ({res['created']} created, {res['updated']} updated, "
+                f"kind={res['source_kind']}, rev={res['rev']})"
+            )
+        return 0
 
     if args.command == "brief":
         if as_json:
@@ -641,7 +945,6 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
                 "harness": args.harness,
                 "expected_rev": args.expected_rev,
             }
-            # Strip None optional fields so updates don't overwrite unless passed
             clean_body = {k: v for k, v in body.items() if v is not None}
             res = store.upsert_belief(clean_body)
             if as_json:
@@ -719,7 +1022,7 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
             return 0
 
         if args.session_cmd == "claim":
-            body: dict[str, Any] = {
+            body = {
                 "session_id": args.session_id,
                 "harness": args.harness,
                 "intent": args.intent,
@@ -793,6 +1096,8 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
                 "status": args.status,
                 "priority": args.priority,
                 "view_kind": args.view_kind,
+                "purpose": args.purpose,
+                "takeaway": args.takeaway,
                 "rationale": args.rationale,
                 "changes": args.changes,
                 "findings": args.findings or [],
@@ -817,6 +1122,8 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
                 "status",
                 "priority",
                 "view_kind",
+                "purpose",
+                "takeaway",
                 "rationale",
                 "changes",
                 "decision_gate",
@@ -862,7 +1169,25 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
             return 0
 
     if args.command == "node":
+        if args.node_cmd == "create":
+            return _execute_log_run(args, store, as_json)
+
         if args.node_cmd == "adopt":
+            if getattr(args, "adopt_all", False):
+                res = store.adopt_all_discovered({
+                    "branch_id": args.branch_id,
+                    "stage": args.stage,
+                    "session_id": args.session_id,
+                    "expected_rev": args.expected_rev,
+                    "harness": "cli",
+                })
+                if as_json:
+                    _print_json({k: v for k, v in res.items() if k != "data"})
+                else:
+                    print(f"[ok] Batch-adopted {res['count']} runs: {', '.join(res['adopted_ids']) or '(none)'} (rev={res['rev']})")
+                return 0
+            if not args.id:
+                raise ValidationError("Pass --id <node_id> or --all to adopt discovered runs")
             body = {
                 "action": "adopt_discovered",
                 "id": args.id,
@@ -887,6 +1212,26 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
                 _print_json(res)
             else:
                 print(f"[ok] Adopted node {res['node']['id']} (rev={res['rev']})")
+            return 0
+
+        if args.node_cmd == "invalidate":
+            res = store.invalidate_node({
+                "id": args.id,
+                "reason": args.reason,
+                "myth": args.myth,
+                "truth": args.truth,
+                "session_id": args.session_id,
+                "expected_rev": args.expected_rev,
+                "harness": "cli",
+            })
+            compact = {k: v for k, v in res.items() if k != "data"}
+            if as_json:
+                _print_json(compact)
+            else:
+                aff = res.get("affected_beliefs") or []
+                print(f"[ok] Invalidated {args.id} -> Graveyard (rev={res['rev']})")
+                if aff:
+                    print(f"[warn] {len(aff)} active belief(s) still cite {args.id}: {', '.join(str(b['id']) for b in aff)}")
             return 0
 
         if args.node_cmd == "update":
@@ -925,6 +1270,11 @@ def _handle_store_command(args: argparse.Namespace, store: CockpitStore) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "init":
+        args._explicit_metric_kind = args.metric_kind is not None
+        if args.metric_kind is None:
+            args.metric_kind = "scalar" if args.metric_key else "ratio"
+
     explicit_dir = getattr(args, "sub_dir", None) or getattr(args, "root_dir", None)
     as_json = bool(getattr(args, "sub_json", False) or getattr(args, "root_json", False))
     args.dir = explicit_dir
@@ -936,6 +1286,25 @@ def main(argv: list[str] | None = None) -> int:
 
         if args.command == "demo":
             return _run_demo(args)
+
+        if args.command == "scan":
+            report = scan_repo(args.repo, max_depth=args.max_depth, max_items=args.max_items)
+            if as_json:
+                _print_json({"ok": True, **report})
+            else:
+                print(f"LabTree Scan · {report['repo']}")
+                print(f"  Suggested adapter : {report['suggested_adapter']}")
+                print(f"  Result files      : {len(report['sample_result_files'])} | Tabular: {len(report['candidate_tabular_files'])} | Hydra: {len(report['candidate_hydra_dirs'])}")
+                if report["detected_numeric_metric_keys"]:
+                    top_m = ", ".join(m["key"] for m in report["detected_numeric_metric_keys"][:6])
+                    print(f"  Numeric metrics   : {top_m}")
+                print(f"  Suggested init    : {report['suggested_init_cmd']}")
+                for cmd in report.get("suggested_import_cmds") or []:
+                    print(f"  Suggested import  : {cmd}")
+            return 0
+
+        if args.command == "setup":
+            return _handle_setup(args)
 
         data_dir = resolve_data_dir(explicit_dir, for_init=False)
         if args.command == "open":

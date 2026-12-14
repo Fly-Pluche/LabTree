@@ -14,7 +14,7 @@ import re
 from collections import Counter
 from typing import Any
 
-from .schema import DEFAULT_EXPLORATION_AXES, finding_to_text, parse_iso_ts
+from .schema import DEFAULT_EXPLORATION_AXES, LEGACY_EXPLORATION_AXES, finding_to_text, parse_iso_ts
 
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _ASCII_SUB_RE = re.compile(r"[A-Za-z0-9]+")
@@ -108,19 +108,39 @@ def _bm25_scores(
 def _format_node_metric(node: dict[str, Any], meta: dict[str, Any]) -> str:
     metrics = node.get("metrics") if isinstance(node.get("metrics"), dict) else {}
     pm = meta.get("primary_metric") if isinstance(meta.get("primary_metric"), dict) else {}
-    num_k = str(pm.get("numerator_key") or "passed")
+    kind = str(pm.get("kind") or ("scalar" if pm.get("key") and not pm.get("denominator_key") else "ratio")).strip().lower()
+    unit = str(pm.get("unit") or "").strip()
+    fmt = str(pm.get("format") or "").strip().lower()
+
+    if kind == "scalar":
+        key = str(pm.get("key") or pm.get("numerator_key") or "score")
+        val = metrics.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            if fmt == "percent":
+                s = f"{float(val):.1f}%"
+            elif fmt == "currency":
+                s = f"${float(val):.2f}"
+            elif float(val).is_integer():
+                s = str(int(val))
+            else:
+                s = f"{float(val):.4g}"
+            return f"{s}{unit}" if unit and not s.endswith(unit) else s
+        return str(node.get("status") or "-")
+
+    num_k = str(pm.get("numerator_key") or pm.get("key") or "passed")
     den_k = str(pm.get("denominator_key") or "total")
     comp_k = str(pm.get("completed_key") or "completed")
     num = metrics.get(num_k)
     den = metrics.get(den_k)
     comp = metrics.get(comp_k)
-    if isinstance(num, (int, float)) and isinstance(den, (int, float)) and den > 0:
-        denom_eff = comp if isinstance(comp, (int, float)) and comp > 0 and comp < den else den
+    if isinstance(num, (int, float)) and not isinstance(num, bool) and isinstance(den, (int, float)) and not isinstance(den, bool) and den > 0:
+        denom_eff = comp if isinstance(comp, (int, float)) and not isinstance(comp, bool) and comp > 0 and comp < den else den
         pct = (float(num) / float(denom_eff)) * 100.0
-        prog = f" (done {int(comp)}/{int(den)})" if isinstance(comp, (int, float)) and comp < den else ""
+        prog = f" (done {int(comp)}/{int(den)})" if isinstance(comp, (int, float)) and not isinstance(comp, bool) and comp < den else ""
         return f"{int(num) if float(num).is_integer() else num}/{int(denom_eff) if float(denom_eff).is_integer() else denom_eff} ({pct:.1f}%){prog}"
-    if isinstance(num, (int, float)):
-        return str(num)
+    if isinstance(num, (int, float)) and not isinstance(num, bool):
+        s = str(int(num)) if float(num).is_integer() else f"{float(num):.4g}"
+        return f"{s}{unit}" if unit and not s.endswith(unit) else s
     return str(node.get("status") or "-")
 
 
@@ -567,12 +587,51 @@ def _domain_tokens(text: str) -> set[str]:
     return out
 
 
+def resolve_exploration_axes(state: dict[str, Any]) -> list[dict[str, str]]:
+    """Resolve exploration axes definitions for a project (explicit -> legacy-aware -> universal)."""
+    raw_axes = state.get("exploration_axes")
+    if isinstance(raw_axes, list) and raw_axes:
+        cleaned = [
+            {
+                "id": str(a["id"]).strip().lower(),
+                "label": str(a.get("label") or a["id"]).strip(),
+                "en": str(a.get("en") or a.get("label") or a["id"]).strip(),
+                "desc": str(a.get("desc") or "").strip(),
+            }
+            for a in raw_axes
+            if isinstance(a, dict) and str(a.get("id") or "").strip()
+        ]
+        if cleaned:
+            return cleaned
+
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    used_axes = {
+        str(a).strip().lower()
+        for b in branches
+        for a in (b.get("axes") or [])
+        if isinstance(a, str) and str(a).strip()
+    }
+    legacy_only_ids = {"base_model", "algorithm", "protocol", "policy"}
+    new_only_ids = {"model", "objective", "hparam", "strategy"}
+    if (used_axes & legacy_only_ids) and not (used_axes & new_only_ids):
+        # Preserve clean 7-axis view for existing v0.2 boards using legacy axis IDs.
+        return [
+            dict(LEGACY_EXPLORATION_AXES["base_model"]),
+            dict(LEGACY_EXPLORATION_AXES["algorithm"]),
+            {"id": "data", "label": "数据与题池", "en": "Data & Pool", "desc": "Dataset curation, filtering, and replay"},
+            dict(LEGACY_EXPLORATION_AXES["protocol"]),
+            dict(LEGACY_EXPLORATION_AXES["policy"]),
+            {"id": "infra", "label": "工程与安全护栏", "en": "Infra & Safety", "desc": "Timeouts, reliability, and guardrails"},
+            {"id": "eval", "label": "评测与口径校准", "en": "Eval & Calibration", "desc": "Benchmarks, held-out splits, and audits"},
+        ]
+    return [dict(a) for a in DEFAULT_EXPLORATION_AXES]
+
+
 def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
-    """Muon-style orthogonal axis coverage & collinearity detector (zero fabrication)."""
+    """Axis coverage & over-concentration detector (zero fabrication)."""
     branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
     beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
-    raw_axes = state.get("exploration_axes")
-    axes_defs = [a for a in raw_axes if isinstance(a, dict) and a.get("id")] if isinstance(raw_axes, list) and raw_axes else [dict(a) for a in DEFAULT_EXPLORATION_AXES]
+    axes_defs = resolve_exploration_axes(state)
 
     axis_map: dict[str, dict[str, Any]] = {}
     ordered_ids: list[str] = []
@@ -593,6 +652,7 @@ def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
             "positive": 0,
             "diminishing_or_negative": 0,
             "branch_ids": [],
+            "dots": [],
         }
 
     neg_belief_branches: set[str] = set()
@@ -616,14 +676,19 @@ def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
             or (bid in neg_belief_branches)
         )
         is_pos = st == "completed" and not is_dim
+        dot_color = (
+            "var(--sky)" if st == "running"
+            else ("var(--rose)" if is_dim else ("var(--emerald)" if is_pos else "var(--text-3)"))
+        )
         for aid in clean_axes:
             if aid not in axis_map:
+                leg = LEGACY_EXPLORATION_AXES.get(aid) or {}
                 ordered_ids.append(aid)
                 axis_map[aid] = {
                     "id": aid,
-                    "label": aid,
-                    "en": aid,
-                    "desc": "",
+                    "label": str(leg.get("label") or aid),
+                    "en": str(leg.get("en") or aid),
+                    "desc": str(leg.get("desc") or ""),
                     "total": 0,
                     "completed": 0,
                     "running": 0,
@@ -631,11 +696,13 @@ def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
                     "positive": 0,
                     "diminishing_or_negative": 0,
                     "branch_ids": [],
+                    "dots": [],
                 }
             slot = axis_map[aid]
             slot["total"] += 1
             if bid and bid not in slot["branch_ids"]:
                 slot["branch_ids"].append(bid)
+            slot["dots"].append(dot_color)
             if st == "completed":
                 slot["completed"] += 1
             elif st == "running":
@@ -673,9 +740,11 @@ def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "has_axes_tagged": tagged_branches > 0,
+        "has_axes": tagged_branches > 0,
         "tagged_branches": tagged_branches,
         "total_branches": len(branches),
         "covered_count": covered,
+        "covered": covered,
         "total_axes": len(rows),
         "collinear_axes": collinear_axes,
         "blank_axes": blank_axes,
@@ -943,8 +1012,8 @@ def compute_weight_decay_items(
                 "action": "启动验证、归档关闭，或显式标为「有意暂缓 (parked_intentional)」",
             })
 
-    # 4. stale_node_label
-    stale_lbl_re = re.compile(r"实时|运行中|刚纳管")
+    # 4. stale_node_label (bilingual EN + ZH)
+    stale_lbl_re = re.compile(r"实时|运行中|刚纳管|\blive\b|\brunning\b|just adopted", re.IGNORECASE)
     for nd in nodes:
         nid = str(nd.get("id") or "")
         st = str(nd.get("status") or "")
@@ -1001,6 +1070,115 @@ def compute_weight_decay_items(
     sev_rank = {"blocker": 0, "warn": 1, "info": 2}
     items.sort(key=lambda x: (sev_rank.get(str(x.get("severity")), 2), str(x.get("kind")), str(x.get("target_id"))))
     return items
+
+
+def compute_diagnostics(
+    state: dict[str, Any],
+    nodes: list[dict[str, Any]],
+    sessions: list[dict[str, Any]],
+    meta: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Single canonical backend diagnostics bundle consumed by Web UI, CLI, MCP & static export."""
+    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
+    axes_defs = resolve_exploration_axes(state)
+    coverage = compute_orthogonal_coverage(state)
+    preflight = compute_preflight_warnings(state, nodes)
+    hygiene = compute_weight_decay_items(state, nodes, sessions)
+
+    # Precompute momentum chains for every branch
+    momentum: dict[str, dict[str, Any]] = {}
+    for br in branches:
+        bid = str(br.get("id") or "")
+        if not bid:
+            continue
+        anc_ids = _branch_ancestors(branch_by_id, bid) + [bid]
+        hops = [
+            {"id": aid, "title": str((branch_by_id.get(aid) or {}).get("title") or aid)}
+            for aid in anc_ids
+            if aid in branch_by_id
+        ]
+        st = str(br.get("status") or "planned")
+        neg_cnt = 0
+        pos_cnt = 0
+        for aid in anc_ids:
+            ab = branch_by_id.get(aid) or {}
+            ast = str(ab.get("status") or "planned")
+            ab_bels = [bel for bel in beliefs if aid in (bel.get("branch_ids") or [])]
+            has_ref = any(bel.get("status") == "refuted" for bel in ab_bels)
+            if ast in ("failed", "abandoned") or has_ref:
+                neg_cnt += 1
+            elif ast == "completed":
+                pos_cnt += 1
+        if st in ("failed", "abandoned") or (neg_cnt >= 2 and pos_cnt == 0):
+            tone, zh_lbl, en_lbl = "pill-failed", "↘ 负向 / 需变轨", "↘ Negative / Pivot"
+        elif st == "running":
+            tone, zh_lbl, en_lbl = "pill-running", "→ 推进中", "→ In Progress"
+        elif pos_cnt >= 2 and neg_cnt == 0:
+            tone, zh_lbl, en_lbl = "pill-done", "↗ 持续正向", "↗ Sustaining Gain"
+        elif neg_cnt >= 1 and pos_cnt >= 1:
+            tone, zh_lbl, en_lbl = "pill-queued", "↱ 变轨修正", "↱ Pivoted"
+        else:
+            tone, zh_lbl, en_lbl = "pill-planned", "• 待验证", "• Unverified"
+        momentum[bid] = {
+            "tone": tone,
+            "label": zh_lbl,
+            "en_label": en_lbl,
+            "hops": hops,
+        }
+
+    # Precompute step-plan qualitative priority verdicts
+    step_plans: dict[str, dict[str, Any]] = {}
+    for br in branches:
+        bid = str(br.get("id") or "")
+        if not bid:
+            continue
+        sp = br.get("step_plan") if isinstance(br.get("step_plan"), dict) else {}
+        g = sp.get("gain_score")
+        c = sp.get("cost_score")
+        risk = str(sp.get("risk_level") or "").lower()
+        if isinstance(g, int) and isinstance(c, int):
+            net = g - c - (1 if risk == "high" else 0)
+            if net >= 2:
+                tier, zh_lbl, en_lbl, pill = "high", "高性价比 · 优先推进", "High Leverage", "pill-done"
+            elif net >= 0:
+                tier, zh_lbl, en_lbl, pill = "mid", "均衡推进", "Balanced", "pill-running"
+            else:
+                tier, zh_lbl, en_lbl, pill = "low", "高成本 / 高风险", "High Cost / Risk", "pill-failed"
+            score = net + 10
+        else:
+            pri = str(br.get("priority") or "normal")
+            if pri == "P0":
+                tier, zh_lbl, en_lbl, pill, score = "high", "P0 主线 · 待补成本", "P0 · Fill Plan", "pill-p0", 8
+            elif pri == "P1":
+                tier, zh_lbl, en_lbl, pill, score = "mid", "P1 候选", "P1 Candidate", "pill-queued", 5
+            else:
+                tier, zh_lbl, en_lbl, pill, score = "tbd", "待补收益/成本", "Plan TBD", "pill-muted", 2
+        step_plans[bid] = {
+            "tier": tier,
+            "score": score,
+            "label": zh_lbl,
+            "en_label": en_lbl,
+            "pill_cls": pill,
+        }
+
+    has_data = bool(
+        coverage.get("has_axes_tagged")
+        or preflight
+        or hygiene
+        or (isinstance(state.get("exploration_axes"), list) and len(state["exploration_axes"]) > 0)
+        or any(isinstance(b.get("step_plan"), dict) or isinstance(b.get("preflight"), dict) for b in branches)
+    )
+    return {
+        "has_data": has_data,
+        "axes_defs": axes_defs,
+        "coverage": coverage,
+        "preflight": preflight,
+        "hygiene": hygiene,
+        "momentum": momentum,
+        "step_plans": step_plans,
+    }
 
 
 def reflect_memory(
@@ -1238,6 +1416,23 @@ def reflect_memory(
         lines.append("Orphan Causal Nodes (missing parent/pivot_badge): " + ", ".join(str(o.get("id")) for o in orphans[:6]))
     if stale_sessions:
         lines.append("Stale Sessions: " + ", ".join(str(s.get("session_id")) for s in stale_sessions[:5]))
+    if preflight_warnings:
+        lines.append(f"Pre-flight Trap Alerts ({len(preflight_warnings)}):")
+        for w in preflight_warnings[:4]:
+            lines.append(f"- [{w.get('severity', 'warn')}] {w.get('branch_id')} ({w.get('ref_id') or w.get('source')}): {str(w.get('note') or '')[:110]}")
+    if weight_decay_items:
+        lines.append(f"Hygiene / Cleanup Items ({len(weight_decay_items)}):")
+        for d in weight_decay_items[:4]:
+            lines.append(f"- [{d.get('kind')}] {str(d.get('title') or '')[:110]}")
+    if orthogonal_coverage.get("has_axes_tagged"):
+        col = ", ".join(orthogonal_coverage.get("collinear_axes") or [])
+        blk = ", ".join(orthogonal_coverage.get("blank_axes") or [])
+        cov_parts = [f"{orthogonal_coverage.get('covered_count', 0)}/{orthogonal_coverage.get('total_axes', 0)} axes covered"]
+        if col:
+            cov_parts.append(f"over-concentrated={col}")
+        if blk:
+            cov_parts.append(f"unexplored={blk}")
+        lines.append("Axis Coverage: " + " | ".join(cov_parts))
     if unpromoted_findings:
         lines.append(f"Unpromoted Branch Findings ({len(unpromoted_findings)} branches without structured beliefs):")
         for x in unpromoted_findings[:4]:
@@ -1246,7 +1441,7 @@ def reflect_memory(
         lines.append("Suggested Next Actions:")
         for act in suggested_actions[:6]:
             lines.append(f"- {act}")
-    else:
+    elif not preflight_warnings and not weight_decay_items:
         lines.append("Status: Clean — no contradictions, graveyard leaks, or pending adoptions detected.")
 
     rendered = "\n".join(lines)

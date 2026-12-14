@@ -555,10 +555,11 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertEqual(u_res["highlight"]["color"], "rose")
         self.assertEqual(u_res["highlight"]["note"], "Updated annotation note")
 
-        # Brief & Recall surface Highlights cleanly
+        # Brief surfaces Starred Focus (including starred nodes!) & keeps text-selection Highlights section out; Recall still indexes highlights
         brief_txt = self.store.brief()
-        self.assertIn("Highlights:", brief_txt)
-        self.assertIn("Initial baseline run", brief_txt)
+        self.assertIn("Starred Focus:", brief_txt)
+        self.assertIn("N_BASE", brief_txt)
+        self.assertNotIn("Highlights:", brief_txt)
         rec = self.store.recall(query="Initial baseline", max_chars=2400)
         self.assertIn("Highlights:", rec["rendered"])
 
@@ -641,8 +642,8 @@ class TestSchemaAndStore(unittest.TestCase):
 
         # Brief, Recall, Reflect handle structured findings cleanly (never raw dict repr)
         brief_txt = self.store.brief(max_chars=2400)
-        self.assertIn("目的: Verify lifting cap to 8K", brief_txt)
-        self.assertIn("结论: Confirmed +18 pp gain", brief_txt)
+        self.assertIn("Goal: Verify lifting cap to 8K", brief_txt)
+        self.assertIn("-> Confirmed +18 pp gain", brief_txt)
         rec = self.store.recall(query="8K truncated long plans", max_chars=2400)
         self.assertIn("purpose: Verify lifting cap to 8K", rec["rendered"])
         self.assertIn("takeaway: Confirmed +18 pp gain", rec["rendered"])

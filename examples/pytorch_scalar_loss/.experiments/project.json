@@ -1,0 +1,39 @@
+{
+  "project": "ViT-ScalarLoss",
+  "title": "ViT-Small · Validation Loss & LR Schedule Study",
+  "adapter": "generic",
+  "ui_lang": "en",
+  "remote_label": "local",
+  "refresh_button_label": "Refresh",
+  "primary_metric": {
+    "kind": "scalar",
+    "key": "val_loss",
+    "format": "number",
+    "label": "Val Loss",
+    "unit": "",
+    "higher_is_better": false
+  },
+  "secondary_metrics": [
+    {
+      "key": "val_acc",
+      "label": "Val Acc",
+      "axis_label": "Validation Accuracy (%, higher is better)",
+      "prefix": "",
+      "suffix": "%",
+      "decimals": 1,
+      "higher_is_better": true
+    },
+    {
+      "key": "train_min",
+      "label": "Train Time",
+      "axis_label": "Wall-clock Train Time (min, lower is better)",
+      "prefix": "",
+      "suffix": "m",
+      "decimals": 1,
+      "higher_is_better": false
+    }
+  ],
+  "small_sample_threshold": 0,
+  "small_sample_label": "Probe",
+  "baseline_label": "Baseline"
+}

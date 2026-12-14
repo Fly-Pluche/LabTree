@@ -104,24 +104,24 @@ class CockpitHandler(BaseHTTPRequestHandler):
         try:
             length = int(raw_len)
         except ValueError as exc:
-            raise ValidationError("非法的 Content-Length") from exc
+            raise ValidationError("Invalid Content-Length header") from exc
         if length < 0 or length > MAX_BODY_BYTES:
-            raise ValidationError("请求体超过大小限制")
+            raise ValidationError("Request body exceeds maximum size limit")
         if length == 0:
             return {}
         raw = self.rfile.read(length)
         try:
             data = json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValidationError(f"非法的 JSON 请求体：{exc}") from exc
+            raise ValidationError(f"Invalid JSON request body: {exc}") from exc
         if not isinstance(data, dict):
-            raise ValidationError("请求体必须是 JSON 对象")
+            raise ValidationError("Request body must be a JSON object")
         return data
 
     def _serve_static(self, rel_path: str) -> None:
         decoded = unquote(rel_path).lstrip("/")
         if not decoded or "\\" in decoded or "\x00" in decoded or ".." in Path(decoded).parts:
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "静态资源不存在"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Static asset not found"})
             return
         for static_root in self.server.store.resolve_static_roots():
             candidate = (static_root / decoded).resolve()
@@ -134,7 +134,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 ctype = STATIC_MIME_TYPES.get(ext) or mimetypes.guess_type(str(candidate))[0] or "application/octet-stream"
                 self._send_bytes(HTTPStatus.OK, candidate.read_bytes(), ctype)
                 return
-        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"静态资源不存在：{decoded}"})
+        self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Static asset not found: {decoded}"})
 
     def do_GET(self) -> None:
         parsed = urlparse(self.path)
@@ -240,9 +240,28 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 try:
                     max_chars = max(256, min(int(raw_max), 20000))
                 except ValueError as exc:
-                    raise ValidationError("max_chars 必须是整数") from exc
+                    raise ValidationError("max_chars must be an integer") from exc
                 res = self.server.store.reflect(max_chars=max_chars)
                 self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/brief":
+                raw_max = (query.get("max_chars") or ["2400"])[0]
+                try:
+                    max_chars = max(256, min(int(raw_max), 20000))
+                except ValueError as exc:
+                    raise ValidationError("max_chars must be an integer") from exc
+                brief_text = self.server.store.brief(max_chars=max_chars)
+                st = self.server.store.read_state()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "rev": int(st.get("rev") or 1),
+                        "brief": brief_text,
+                        "chars": len(brief_text),
+                    },
+                )
                 return
 
             if path == "/api/export":
@@ -255,7 +274,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 )
                 return
 
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知路径：{path}"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown path: {path}"})
         except (ValidationError, ValueError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except (NotFoundError, FileNotFoundError, KeyError) as exc:
@@ -266,7 +285,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
         if not self._check_local_origin():
-            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝非本机来源请求"})
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden: non-local request origin"})
             return
 
         try:
@@ -317,6 +336,24 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path in ("/api/run/log", "/api/node/create"):
+                body = self._read_json_body()
+                res = self.server.store.log_run(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path in ("/api/run/invalidate", "/api/node/invalidate"):
+                body = self._read_json_body()
+                res = self.server.store.invalidate_node(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path == "/api/node/adopt-all":
+                body = self._read_json_body()
+                res = self.server.store.adopt_all_discovered(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             if path == "/api/belief/upsert":
                 body = self._read_json_body()
                 res = self.server.store.upsert_belief(body)
@@ -361,7 +398,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown endpoint: {path}"})
         except (ConflictError, RefreshBusyError) as exc:
             self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
         except (NotFoundError, KeyError) as exc:
@@ -374,7 +411,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
     def _handle_put_or_patch(self) -> None:
         path = urlparse(self.path).path
         if not self._check_local_origin():
-            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝非本机来源请求"})
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden: non-local request origin"})
             return
         try:
             if path in ("/api/charter", "/api/overview/charter"):
@@ -403,7 +440,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 res = self.server.store.update_node(body)
                 self._send_json(HTTPStatus.OK, res)
                 return
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown endpoint: {path}"})
         except (ConflictError, RefreshBusyError) as exc:
             self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
         except (NotFoundError, KeyError) as exc:
@@ -423,7 +460,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         if not self._check_local_origin():
-            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝非本机来源请求"})
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "Forbidden: non-local request origin"})
             return
         try:
             if path.startswith("/api/highlights/"):
@@ -438,7 +475,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 res = self.server.store.delete_highlight(hid, body)
                 self._send_json(HTTPStatus.OK, res)
                 return
-            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown endpoint: {path}"})
         except (ConflictError, RefreshBusyError) as exc:
             self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
         except (NotFoundError, KeyError) as exc:
@@ -452,7 +489,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
 def _validate_loopback_host(host: str) -> str:
     h = (host or DEFAULT_HOST).strip()
     if h not in ("127.0.0.1", "localhost"):
-        raise ValidationError(f"安全限制：仅允许绑定本机回环地址 (127.0.0.1 / localhost)，拒绝 {h!r}")
+        raise ValidationError(f"Security restriction: loopback bind only (127.0.0.1 / localhost), rejected {h!r}")
     return h
 
 

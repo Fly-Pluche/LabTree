@@ -895,9 +895,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .branch-card.status-abandoned {
   background: var(--card-soft-bg);
   border: 1px dashed var(--rose-border);
-  opacity: 0.74;
+  opacity: 0.84;
 }
-.branch-card.status-abandoned:hover { opacity: 0.94; }
+.branch-card.status-abandoned:hover { opacity: 0.98; }
 .branch-card.search-match {
   box-shadow: 0 0 0 2px var(--sky), var(--shadow-card);
 }
@@ -928,12 +928,13 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  opacity: 0.68;
+  opacity: 0.28;
   transition: opacity 0.15s;
   flex-shrink: 0;
 }
 .branch-card:hover .bc-actions,
 .bc-actions:focus-within { opacity: 1; }
+.bc-actions .hl-star-btn.is-on { opacity: 1; }
 .bc-act-btn {
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid var(--border);
@@ -956,7 +957,7 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   line-height: 1.3;
   letter-spacing: -0.01em;
 }
-.branch-card.status-abandoned .bc-title { text-decoration: line-through; color: var(--text-2); }
+.branch-card.status-abandoned .bc-title { color: var(--text-2); }
 .bc-sub { font-size: 11.5px; color: var(--text-3); }
 
 /* Rationale + Changes Compact Block */
@@ -3399,10 +3400,30 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .bird-kpi-metric {
   font-weight: 700;
   color: var(--text-strong);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.bird-kpi-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+  font-weight: 550;
+  color: var(--text-2);
+}
+.bird-kpi-val {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.bird-kpi-line .cmp-delta,
+.bird-kpi-line .pill {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 .bird-summary {
   font-size: 10.8px;
@@ -3505,15 +3526,18 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   top: -14px;
   z-index: 6;
   margin: -14px -18px 0;
-  padding: 8px 18px;
+  padding: 7px 18px;
   background: var(--drawer-head-bg);
   border-bottom: 1px solid var(--border);
   backdrop-filter: blur(10px);
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.drawer-toc::-webkit-scrollbar { display: none; }
 .drawer-toc-btn {
   border: 1px solid var(--border);
   background: var(--surface-sub);
@@ -3840,6 +3864,9 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
+}
+.drawer .step-gates-4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 @media (max-width: 1024px) {
   .step-gates-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -4740,3 +4767,204 @@ mark.user-hl.hl-jump-flash {
   .pt-col-purpose { width: 35%; }
   .pt-col-takeaway { width: 35%; }
 }
+
+
+/* ---------- v0.3.0: Tools Dropdown, Memory Drawer, 2-Run Diff, Multi-Seed & Light Theme Polish ---------- */
+.tools-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.tools-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 95;
+  min-width: 230px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--drawer-bg);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+}
+.tools-dropdown.open { display: flex; }
+.tools-item {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 7px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  transition: background 0.12s, color 0.12s;
+}
+.tools-item:hover { background: var(--card-hover); color: var(--text-strong); }
+.tools-item-label { display: inline-flex; align-items: center; gap: 6px; }
+.tools-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
+/* 2-Run Side-by-Side Diff */
+.sc-diff-col { width: 28px; text-align: center; padding-left: 8px !important; padding-right: 4px !important; }
+.sc-diff-cb { cursor: pointer; accent-color: var(--sky); width: 14px; height: 14px; }
+.diff-panel {
+  border-color: var(--sky-border);
+  margin-bottom: 12px;
+}
+.diff-grid {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.diff-table th, .diff-table td {
+  padding: 6px 9px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.diff-table th {
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--text-3);
+  background: var(--surface-sub);
+}
+.diff-table tr.is-changed td { background: var(--amber-bg); }
+.diff-sec-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  margin-bottom: 4px;
+}
+
+/* Multi-seed aggregate rows */
+.sc-group-row {
+  background: var(--surface-sub);
+  font-weight: 600;
+  cursor: pointer;
+}
+.sc-group-row:hover { background: var(--card-hover); }
+.sc-seed-child td:first-child { padding-left: 16px !important; }
+.sc-seed-child { background: rgba(148, 163, 184, 0.03); }
+
+/* Node metadata badges (git commit, external tracker URL, seed/group) */
+.meta-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ext-url-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--sky-bg);
+  border: 1px solid var(--sky-border);
+  color: var(--pill-run-text);
+  font-size: 11px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.ext-url-chip:hover { background: rgba(56, 189, 248, 0.22); }
+.git-sha-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  color: var(--text-2);
+  font-size: 10.5px;
+}
+.git-sha-chip.is-dirty { border-color: var(--amber-border); color: var(--pill-queue-text); background: var(--amber-bg); }
+
+/* Memory & Reflect Drawer */
+.mem-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--nav-bg);
+  border: 1px solid var(--border);
+}
+.mem-tab {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.mem-tab.active { background: var(--nav-active); color: var(--nav-active-text); }
+.mem-pre {
+  background: var(--log-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 11.2px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--text);
+  max-height: 460px;
+  overflow-y: auto;
+}
+
+/* Form Advanced Fold */
+.form-adv-fold {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-sub);
+  padding: 0;
+  overflow: hidden;
+}
+.form-adv-fold > summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 8px 11px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--text-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.form-adv-fold > summary::-webkit-details-marker { display: none; }
+.form-adv-body {
+  padding: 10px 11px 12px;
+  border-top: 1px solid var(--border);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+/* Light theme readability & contrast improvements */
+:root[data-theme="light"] .tools-dropdown { box-shadow: 0 12px 30px rgba(15, 23, 42, 0.16); }
+:root[data-theme="light"] .bc-act-btn { background: rgba(15, 23, 42, 0.03); }
+:root[data-theme="light"] .bc-act-btn.fork:hover { color: #0369a1; }
+:root[data-theme="light"] .bc-act-btn.del:hover { color: #be123c; }
+:root[data-theme="light"] .grave-box label,
+:root[data-theme="light"] .grave-box .grave-status-txt { color: #be123c !important; }
+:root[data-theme="light"] .branch-card.status-abandoned { opacity: 0.88; }

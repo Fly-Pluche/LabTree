@@ -49,28 +49,72 @@ class TestLabTreeMCPServer(unittest.TestCase):
         assert ping_resp is not None
         self.assertEqual(ping_resp["result"], {})
 
-        # Tools list
+        # Tools list: slimmed to 7 cohesive v0.3 tools (while keeping all 16 v0.2 names as silent aliases!)
         tl = srv.handle_request({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
         assert tl is not None
         tool_names = {t["name"] for t in tl["result"]["tools"]}
-        self.assertTrue({
-            "labtree_brief",
-            "labtree_recall",
-            "labtree_reflect",
-            "labtree_retain",
-            "labtree_belief_list",
-            "labtree_belief_upsert",
-            "labtree_belief_delete",
-            "labtree_branch_list",
-            "labtree_branch_create",
-            "labtree_branch_update",
-            "labtree_branch_add_finding",
-            "labtree_node_adopt",
-            "labtree_session_claim",
-            "labtree_session_handoff",
-            "labtree_pull",
-            "labtree_doctor",
-        }.issubset(tool_names))
+        self.assertEqual(
+            tool_names,
+            {
+                "labtree_context",
+                "labtree_branch",
+                "labtree_run",
+                "labtree_claim",
+                "labtree_event",
+                "labtree_reflect",
+                "labtree_sync",
+            },
+        )
+
+        # Verify canonical v0.3 tools work cleanly
+        ctx_resp = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 301,
+            "method": "tools/call",
+            "params": {"name": "labtree_context", "arguments": {"query": "4K cap", "max_chars": 1600}},
+        })
+        assert ctx_resp is not None
+        self.assertFalse(ctx_resp["result"]["isError"])
+        self.assertIn("Graveyard Warnings", ctx_resp["result"]["content"][0]["text"])
+
+        # Structured finding via legacy labtree_branch_add_finding alias (must NOT mangle dict via str())
+        sf_resp = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 302,
+            "method": "tools/call",
+            "params": {
+                "name": "labtree_branch_add_finding",
+                "arguments": {
+                    "id": "br_budget",
+                    "finding": {"tag": "Result", "headline": "Structured dict preserved", "detail": "No raw repr"},
+                },
+            },
+        })
+        assert sf_resp is not None
+        self.assertFalse(sf_resp["result"]["isError"])
+        last_f = sf_resp["result"]["structuredContent"]["branch"]["findings"][-1]
+        self.assertIsInstance(last_f, dict)
+        self.assertEqual(last_f["headline"], "Structured dict preserved")
+
+        # Run log + invalidate via v0.3 labtree_run
+        rl_resp = srv.handle_request({
+            "jsonrpc": "2.0",
+            "id": 303,
+            "method": "tools/call",
+            "params": {
+                "name": "labtree_run",
+                "arguments": {
+                    "action": "log",
+                    "id": "MCP_RUN_1",
+                    "branch_id": "br_budget",
+                    "metrics": {"clean_pass": 25, "total": 50, "completed": 50},
+                    "params": {"thinking_budget": 8192},
+                },
+            },
+        })
+        assert rl_resp is not None
+        self.assertFalse(rl_resp["result"]["isError"])
+        self.assertEqual(rl_resp["result"]["structuredContent"]["node"]["id"], "MCP_RUN_1")
 
         # Recall with Graveyard safety
         rec = srv.handle_request({
@@ -115,6 +159,7 @@ class TestLabTreeMCPServer(unittest.TestCase):
         self.assertEqual(ret["result"]["structuredContent"]["redactions"], 1)
 
         # Upsert belief + CAS conflict handling
+        cur_rev = rl_resp["result"]["structuredContent"]["rev"]
         b1 = srv.handle_request({
             "jsonrpc": "2.0",
             "id": 7,
@@ -125,14 +170,14 @@ class TestLabTreeMCPServer(unittest.TestCase):
                     "id": "bel_mcp_test",
                     "claim": "MCP tool write path stays CAS-safe.",
                     "branch_ids": ["br_budget"],
-                    "expected_rev": 1,
+                    "expected_rev": cur_rev,
                 },
             },
         })
         assert b1 is not None
         self.assertFalse(b1["result"]["isError"])
         new_rev = b1["result"]["structuredContent"]["rev"]
-        self.assertEqual(new_rev, 2)
+        self.assertEqual(new_rev, cur_rev + 1)
 
         b_conflict = srv.handle_request({
             "jsonrpc": "2.0",
@@ -140,13 +185,13 @@ class TestLabTreeMCPServer(unittest.TestCase):
             "method": "tools/call",
             "params": {
                 "name": "labtree_belief_upsert",
-                "arguments": {"id": "bel_mcp_test", "evidence_kind": "support", "expected_rev": 1},
+                "arguments": {"id": "bel_mcp_test", "evidence_kind": "support", "expected_rev": cur_rev},
             },
         })
         assert b_conflict is not None
         self.assertTrue(b_conflict["result"]["isError"])
         self.assertTrue(b_conflict["result"]["structuredContent"]["conflict"])
-        self.assertEqual(b_conflict["result"]["structuredContent"]["current_rev"], 2)
+        self.assertEqual(b_conflict["result"]["structuredContent"]["current_rev"], new_rev)
 
         # Resources list & read
         rl = srv.handle_request({"jsonrpc": "2.0", "id": 9, "method": "resources/list"})

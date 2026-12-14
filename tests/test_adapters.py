@@ -76,7 +76,7 @@ class TestAdapters(unittest.TestCase):
             adapter = SshReadOnlyAdapter(config={"ssh_host": bad_host})
             res = adapter.pull_live({"nodes": []})
             self.assertFalse(res["ok"])
-            self.assertIn("非法", res["error"])
+            self.assertIn("Invalid", res["error"])
 
     def test_ssh_adapter_parse_probe_payload(self) -> None:
         adapter = SshReadOnlyAdapter(config={"ssh_host": "gpu-box"})

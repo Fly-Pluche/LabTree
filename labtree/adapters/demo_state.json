@@ -1,0 +1,812 @@
+{
+  "schema_version": 2,
+  "rev": 1,
+  "project": "CodeAgent-Bench",
+  "title": "LabTree Demo · CodeAgent Reasoning & Routing Study",
+  "updated_at": "__STAMP__",
+  "north_star": {
+    "p0_question": "Is the local 27B model weak (28%), or just throttled by the 4K thinking cap?",
+    "hero_sub": "Calibrate true local ceiling first via 2×2 budget×deadline matrix before tuning router thresholds",
+    "latest_pivot": "88% of local 27B failures hit the 4K thinking budget alarm; paused subagent prompt tweaks to run 2×2 calibration first.",
+    "falsification": "If lifting the 4K cap does not push clean pass above 45%, bottleneck shifts from thinking budget to base model capability.",
+    "baseline_id": "BASE_LARGE",
+    "active_node_id": "B1_UNLIM_30M",
+    "queued_hint": "Queued next: 4K·60m (B2) → Unlimited·60m (B3)",
+    "metric_label": "Clean Pass / 50 (Isolated Sandbox)"
+  },
+  "stages": [
+    {"id": "graveyard", "label": "🪦 Invalidated / Graveyard", "collapsed_by_default": true},
+    {"id": "s1_base", "label": "Stage 1 · Clean Baselines", "collapsed_by_default": false},
+    {"id": "s2_controls", "label": "Stage 2 · Delegation Smoke Tests", "collapsed_by_default": false},
+    {"id": "s3_p0", "label": "Stage 3 · P0 Budget Calibration", "collapsed_by_default": false}
+  ],
+  "branches": [
+    {
+      "id": "br_baseline",
+      "parent_id": null,
+      "title": "Baseline Sweep: Frontier vs Routers vs Local",
+      "subtitle": "50-task isolated benchmark · offline 30m",
+      "status": "completed",
+      "priority": "normal",
+      "view_kind": "baseline_bars",
+      "axes": ["eval", "strategy"],
+      "node_ids": ["BASE_LARGE", "ROUTE_RULE", "ROUTE_4B", "BASE_LOCAL"],
+      "highlight_node_id": "BASE_LOCAL",
+      "highlight_note": "88% hit 4K cap",
+      "purpose": "Establish a leak-free offline baseline comparing frontier, routers, and capped local 27B.",
+      "takeaway": "Rule Router hits 62% ($4.10) vs 4B Router 56% ($4.45); local 27B falls to 28% because 88% hit the 4K thinking cap.",
+      "rationale": "Establish leak-free offline baseline after invalidating early web-enabled runs.",
+      "changes": "Fixed offline Docker sandbox, 30m limit, 4K reasoning cap on local model.",
+      "findings": [
+        {"tag": "Result", "headline": "Rule Router outperforms 4B Router on pass rate & cost", "detail": "62% ($4.10) vs 56% ($4.45) on identical 50-task offline benchmark; Frontier upper bound is 72% ($7.20)."},
+        {"tag": "Root Cause", "headline": "Local 27B collapse (28%) is confounded by 4K thinking cap", "detail": "44/50 local runs hit the 4K cap; Rule Router escalated 16/50 solely on that cap alarm."}
+      ],
+      "execution_notes": [
+        "Evaluated on 50-task offline Docker sandbox with strict single-pass clean scoring (30m timeout).",
+        "Prior web-enabled runs archived to Graveyard (OLD_WEB_LEAK / OLD_STITCHED) before running this sweep."
+      ],
+      "decision_gate": "Split into two parallel tracks: diagnose local 4K cap & test natural subagent delegation.",
+      "owner_session_id": null,
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "br_budget",
+      "parent_id": "br_baseline",
+      "title": "Local Model 2×2 Budget × Deadline Calibration",
+      "subtitle": "50 tasks · $0 cloud cost · Active P0",
+      "status": "running",
+      "priority": "P0",
+      "highlighted": true,
+      "highlight_color": "amber",
+      "highlight_note": "Weekly review focus: check if uncapped 27B clears 45% gate",
+      "view_kind": "matrix_2x2",
+      "axes": ["hparam"],
+      "step_plan": {
+        "expected_gain": "+17~22 pp over 4K-capped local anchor (28% → 45%+)",
+        "gain_score": 4,
+        "cost_estimate": "$0 cloud · ~8 GPU-h on local 8×GPU cluster",
+        "cost_score": 1,
+        "risk_level": "low",
+        "risk_note": "Zero API spend; latency blowup bounded by 30m/60m task deadlines.",
+        "warmup_probe": "22/50 live slice on Unlimited·30m already trending 45.5%",
+        "full_step": "Complete 50-task B1 → B2 → B3 2×2 matrix under identical offline sandbox",
+        "stop_loss_gate": "Stop B3 if B1_UNLIM_30M finishes < 36% or causes > 5× timeout spike",
+        "rollback_anchor": "BASE_LOCAL"
+      },
+      "preflight": {
+        "status": "clear",
+        "checked_traps": ["OLD_WEB_LEAK", "OLD_STITCHED"],
+        "warnings": [
+          {
+            "ref_id": "OLD_STITCHED",
+            "ref_kind": "graveyard",
+            "severity": "warn",
+            "note": "Keep strict single-pass clean scoring; never stitch timeout retries into clean pass."
+          }
+        ]
+      },
+      "node_ids": ["BASE_LOCAL", "B1_UNLIM_30M", "B2_4K_60M", "B3_UNLIM_60M"],
+      "matrix": {
+        "rows": ["4K Cap", "Unlimited"],
+        "cols": ["30m Limit", "60m Limit"],
+        "cells": [
+          ["BASE_LOCAL", "B2_4K_60M"],
+          ["B1_UNLIM_30M", "B3_UNLIM_60M"]
+        ],
+        "corner_label": "Cap\\Time",
+        "cell_hints": {
+          "BASE_LOCAL": "Anchor · 88% capped",
+          "B1_UNLIM_30M": "Lift cap only",
+          "B2_4K_60M": "Extend time only",
+          "B3_UNLIM_60M": "Lift both"
+        }
+      },
+      "purpose": "Decouple thinking cap (4K vs Unlimited) and deadline (30m vs 60m) to measure true local 27B ceiling.",
+      "takeaway": "Live Unlimited·30m slice trends 45.5% (+17.5 pp over 4K anchor at $0 cloud); awaiting full 2×2 completion.",
+      "rationale": "44/50 local runs hit the 4K thinking ceiling; routing gains may rest on an artificially crippled baseline.",
+      "changes": "Ablate thinking cap (4K → Unlimited) and task deadline (30m → 60m) independently.",
+      "findings": [
+        {"tag": "Result", "headline": "Lifting 4K cap lifts local 27B early slice to 45.5%", "detail": "22/50 completed on Unlimited·30m vs 28% capped anchor at $0 cloud spend."},
+        {"tag": "Boundary", "headline": "Zero API cost across full 2×2 matrix", "detail": "All 4 cells run on local 8×GPU cluster with bounded 30m/60m deadlines."}
+      ],
+      "execution_notes": [
+        "Owner session worker-budget executing queue B1 → B2 → B3 sequentially.",
+        "Pre-flight verified single-pass clean scoring with no timeout stitching."
+      ],
+      "decision_gate": "If Unlimited > 45%, re-evaluate whether router escalation is still worth the $4.10 cost.",
+      "owner_session_id": "worker-budget",
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "br_subagent",
+      "parent_id": "br_baseline",
+      "title": "Natural Subagent Delegation Smoke Test",
+      "subtitle": "10-task quick falsification · Stopped at smoke",
+      "status": "completed",
+      "priority": "normal",
+      "view_kind": "smoke_list",
+      "axes": ["strategy", "eval"],
+      "node_ids": ["SMOKE_RAND", "SMOKE_L2S", "SMOKE_S2L"],
+      "purpose": "Test whether large or small models spontaneously delegate subtasks without prompt engineering.",
+      "takeaway": "Falsified natural delegation (0/10 Large→Small calls, 2/10 Small→Large calls); cancelled 50-task scale-up.",
+      "rationale": "Red-team check: can large/small models delegate subtasks naturally without custom router logic?",
+      "changes": "Expose subagent tool in sandbox; measure natural delegation rate on 10 tasks.",
+      "findings": [
+        {"tag": "Falsified", "headline": "Large→Small triggered 0/10 natural subagent calls", "detail": "Scored 8/10 solely by running Frontier solo with zero offloading."},
+        {"tag": "Falsified", "headline": "Small→Large rarely escalated and degraded pass rate", "detail": "Only 2/10 tasks triggered delegation, landing at 3/10 clean pass."}
+      ],
+      "execution_notes": [
+        "10-task quick falsification smoke test; cancelled 50-task expansion immediately upon 0/10 call telemetry."
+      ],
+      "decision_gate": "Cancelled 50-task scale-up; natural delegation rate is too low without prompt guidance.",
+      "owner_session_id": null,
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "br_guided",
+      "parent_id": "br_subagent",
+      "title": "Prompt-Guided Subagent Delegation",
+      "subtitle": "10-task smoke · Paused pending P0",
+      "status": "paused",
+      "priority": "low",
+      "view_kind": "summary",
+      "axes": ["strategy"],
+      "hygiene_status": "parked_intentional",
+      "step_plan": {
+        "expected_gain": "Unlock real subagent calls (>40%) to trim frontier cloud spend",
+        "gain_score": 3,
+        "cost_estimate": "10-task smoke ~$1.20 cloud",
+        "cost_score": 2,
+        "risk_level": "medium",
+        "risk_note": "Prompt rubric may still yield <20% real delegation or extra latency.",
+        "warmup_probe": "10-task smoke checking verified subagent call rate",
+        "full_step": "50-task paired comparison vs BASE_LARGE & ROUTE_RULE",
+        "stop_loss_gate": "Abort if verified subagent calls < 3/10 tasks",
+        "rollback_anchor": "BASE_LARGE"
+      },
+      "node_ids": ["GUIDED_SMOKE"],
+      "purpose": "Verify if a 3-line system-prompt delegation rubric unlocks ≥40% real subagent calls.",
+      "takeaway": "Intentionally paused pending P0 2×2 local ceiling; resume only if uncapped local still needs frontier help.",
+      "rationale": "Test whether explicit delegation guidelines in system prompt unlock subagent tool usage.",
+      "changes": "Add 3-line delegation rubric to system prompt; keep budget & sandbox identical.",
+      "findings": [
+        {"tag": "Decision", "headline": "Parked intentionally to keep local 8×GPU dedicated to P0", "detail": "Will resume only if uncapped 27B stays below frontier parity on hard tasks."}
+      ],
+      "execution_notes": [
+        "Queued by side-session, then marked parked_intentional (exempt from hygiene expiry)."
+      ],
+      "decision_gate": "Resume only if P0 calibration shows local 27B still needs frontier help on hard tasks.",
+      "owner_session_id": null,
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "br_router_v2",
+      "parent_id": "br_baseline",
+      "title": "Confidence-Calibrated Router v2",
+      "subtitle": "Planned idea · Not started yet",
+      "status": "planned",
+      "priority": "low",
+      "view_kind": "summary",
+      "axes": ["strategy", "hparam"],
+      "step_plan": {
+        "expected_gain": "Match or beat 62% Rule Router while cutting cloud spend < $2.50",
+        "gain_score": 3,
+        "cost_estimate": "50-task run ~$2.50 cloud",
+        "cost_score": 2,
+        "risk_level": "medium",
+        "risk_note": "Depends on whether uncapped local 27B lands between 40% and 60%.",
+        "warmup_probe": "Offline threshold replay on uncapped B1 traces",
+        "full_step": "50-task isolated benchmark vs ROUTE_RULE & BASE_LARGE",
+        "stop_loss_gate": "Cancel if uncapped local 27B already exceeds 60% or stays < 35%",
+        "rollback_anchor": "ROUTE_RULE"
+      },
+      "preflight": {
+        "status": "caution",
+        "checked_traps": [],
+        "warnings": [
+          {
+            "ref_id": "ROUTE_4B",
+            "ref_kind": "node",
+            "severity": "warn",
+            "note": "Prior 4B router overspent ($4.45) due to misrouted easy tasks; verify calibration before live spend."
+          }
+        ]
+      },
+      "node_ids": [],
+      "purpose": "Test calibrated turn-2 uncertainty escalation to match 62% Rule Router while cutting cloud cost < $2.50.",
+      "takeaway": "Planned gate: kick off only if P0 uncapped local ceiling lands in the 40%–60% routing sweet spot.",
+      "rationale": "Remove false-positive escalations caused by the 4K thinking alarm and cut cloud spend < $2.50.",
+      "changes": "Replace static alarm trigger with calibrated turn-2 uncertainty score.",
+      "findings": [
+        {"tag": "Decision", "headline": "Blocked on P0 2×2 local ceiling calibration", "detail": "Cancel if uncapped 27B already exceeds 60% or falls below 35%."}
+      ],
+      "execution_notes": [
+        "Pre-flight notes ROUTE_4B overspent ($4.45); requires offline replay calibration on B1 traces before live spend."
+      ],
+      "decision_gate": "Kick off if local ceiling lands between 40% and 60%.",
+      "owner_session_id": null,
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "br_prompt_compress",
+      "parent_id": "br_baseline",
+      "title": "Aggressive LLM History Compression",
+      "subtitle": "20-task pilot · Abandoned (-11% drop)",
+      "status": "abandoned",
+      "priority": "low",
+      "view_kind": "summary",
+      "axes": ["data"],
+      "node_ids": ["COMP_PILOT"],
+      "purpose": "Evaluate if summarizing long tool outputs via a 4B model fits more productive coding turns.",
+      "takeaway": "Abandoned (-11 pp drop to 45%): 4B summarizer dropped exact line numbers and tracebacks; deterministic head+tail truncation wins.",
+      "rationale": "Try summarizing tool outputs with a 4B summarizer to fit more agent turns.",
+      "changes": "Compress every tool output > 2K tokens via 4B LLM call.",
+      "findings": [
+        {"tag": "Falsified", "headline": "Summarizer dropped exact line numbers & stack symbols", "detail": "Cut clean pass rate from 56% to 45% (-11 pp) on 20-task pilot."},
+        {"tag": "Decision", "headline": "Deterministic head+tail truncation strictly dominates", "detail": "Zero hallucinated line edits and zero extra inference latency."}
+      ],
+      "decision_gate": "Abandoned — deterministic truncation strictly dominates.",
+      "owner_session_id": null,
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "BASE_LARGE",
+      "plain_name": "Frontier Large",
+      "title": "Frontier Large Model (100% Cloud)",
+      "stage": "s1_base",
+      "status": "completed",
+      "priority": "baseline",
+      "is_baseline": true,
+      "is_graveyard": false,
+      "parents": [],
+      "hypothesis": "Upper-bound accuracy and cost anchor.",
+      "config_diff": "100% Frontier cloud model, offline sandbox, 30m limit",
+      "params": {"model": "frontier-large", "sandbox": "offline", "timeout_min": 30, "thinking_budget": "auto"},
+      "git_commit": "a4f91c2",
+      "git_dirty": false,
+      "seed": 42,
+      "metrics": {"clean_pass": 36, "total": 50, "completed": 50, "cloud_usd": 7.20, "avg_min": 14.2},
+      "signal": {"tier": "confirmed", "n": 50, "n_units": "tasks", "verdict": "Offline upper-bound anchor (72.0%, $7.20)"},
+      "confidence": "verified",
+      "confidence_label": "Verified 50/50",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "path": "/cluster/runs/base_large_50"},
+      "session_id": "runner-01"
+    },
+    {
+      "id": "ROUTE_RULE",
+      "plain_name": "Rule Router",
+      "title": "Heuristic Turn-0 Cascade Router",
+      "stage": "s1_base",
+      "status": "completed",
+      "priority": "normal",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_LARGE"],
+      "hypothesis": "Start local, escalate to cloud on structural difficulty signals.",
+      "config_diff": "Rule-based escalation + 4K local thinking cap",
+      "params": {"router": "rule_v1", "local_model": "local-27b", "thinking_budget": 4096, "timeout_min": 30},
+      "git_commit": "a4f91c2",
+      "git_dirty": false,
+      "seed": 42,
+      "metrics": {"clean_pass": 31, "total": 50, "completed": 50, "cloud_usd": 4.10, "avg_min": 19.6},
+      "signal": {"tier": "directional", "n": 50, "n_units": "tasks", "delta": "-10.0 pp vs Large", "verdict": "Saves 43% spend ($4.10 vs $7.20), but 16/50 escalations were 4K-cap artifacts"},
+      "confidence": "verified",
+      "confidence_label": "Verified 50/50",
+      "caveats": ["16/50 tasks escalated due to 4K thinking alarm"],
+      "remote": {"host": "demo-cluster", "path": "/cluster/runs/route_rule_50"},
+      "session_id": "runner-01"
+    },
+    {
+      "id": "ROUTE_4B",
+      "plain_name": "4B Learned Router",
+      "title": "4B Classifier Cascade Router",
+      "stage": "s1_base",
+      "status": "completed",
+      "priority": "normal",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_LARGE"],
+      "hypothesis": "4B classifier predicts difficulty from initial issue prompt.",
+      "config_diff": "4B router classifier on first 1000 chars of prompt",
+      "params": {"router": "learned_4b", "local_model": "local-27b", "thinking_budget": 4096, "timeout_min": 30},
+      "git_commit": "b7c02d8",
+      "git_dirty": false,
+      "seed": 42,
+      "metrics": {"clean_pass": 28, "total": 50, "completed": 50, "cloud_usd": 4.45, "avg_min": 17.8},
+      "signal": {"tier": "falsified", "n": 50, "n_units": "tasks", "delta": "-6.0 pp vs Rule", "verdict": "Worse accuracy and higher cloud spend than Rule Router"},
+      "confidence": "caveat",
+      "confidence_label": "Verified 50/50 · Caveat",
+      "caveats": ["Higher $/pass than Frontier Large due to misrouted easy tasks"],
+      "remote": {"host": "demo-cluster", "path": "/cluster/runs/route_4b_50"},
+      "session_id": "runner-01"
+    },
+    {
+      "id": "BASE_LOCAL",
+      "plain_name": "Local 27B (4K Cap)",
+      "title": "Local 27B Model with 4K Thinking Cap",
+      "stage": "s1_base",
+      "status": "completed",
+      "priority": "normal",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": [],
+      "hypothesis": "Zero-cloud-cost local lower bound.",
+      "config_diff": "100% Local 27B, thinking_budget=4096, 30m",
+      "params": {"model": "local-27b", "thinking_budget": 4096, "timeout_min": 30},
+      "git_commit": "a4f91c2",
+      "git_dirty": false,
+      "seed": 42,
+      "metrics": {"clean_pass": 14, "total": 50, "completed": 50, "cloud_usd": 0.0, "avg_min": 24.8},
+      "confidence": "verified",
+      "confidence_label": "Verified 50/50",
+      "caveats": ["44/50 runs triggered 4K thinking budget truncation"],
+      "remote": {"host": "demo-cluster", "path": "/cluster/runs/base_local_4k"},
+      "session_id": "runner-01"
+    },
+    {
+      "id": "B1_UNLIM_30M",
+      "plain_name": "Unlimited · 30m",
+      "title": "Local 27B — Unlimited Thinking Cap, 30m",
+      "stage": "s3_p0",
+      "status": "running",
+      "priority": "P0",
+      "highlighted": true,
+      "highlight_color": "emerald",
+      "highlight_note": "Live uncapped probe trending 45.5% at $0",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_LOCAL", "ROUTE_RULE"],
+      "pivot_badge": "44/50 hit 4K cap → test uncapped thinking first",
+      "hypothesis": "Removing 4K thinking cap alone lifts local pass rate > 45%.",
+      "config_diff": "thinking_budget=0 (unlimited), deadline=30m, $0 local",
+      "params": {"model": "local-27b", "thinking_budget": 0, "timeout_min": 30},
+      "git_commit": "d92e5a1",
+      "git_dirty": false,
+      "seed": 42,
+      "command": "python eval_suite.py --model local-27b --thinking-budget 0 --timeout 30m",
+      "metrics": {"clean_pass": 10, "total": 50, "completed": 22, "cloud_usd": 0.0, "avg_min": 22.1},
+      "signal": {"tier": "noisy_probe", "n": 22, "n_units": "live tasks", "delta": "+17.5 pp (partial)", "verdict": "In-flight partial sample (22/50); wait for completion before gating"},
+      "confidence": "live",
+      "confidence_label": "Live 22/50",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "path": "/cluster/experiments/p0_budget/b1_unlim_30m", "queue_dir": "/cluster/experiments/p0_budget", "pid": 48210, "ports": "8000-8002"},
+      "session_id": "worker-budget"
+    },
+    {
+      "id": "B2_4K_60M",
+      "plain_name": "4K Cap · 60m",
+      "title": "Local 27B — 4K Cap, 60m Deadline",
+      "stage": "s3_p0",
+      "status": "queued",
+      "priority": "P0",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_LOCAL"],
+      "hypothesis": "Isolate wall-clock timeout effect while keeping 4K cap fixed.",
+      "config_diff": "thinking_budget=4096, deadline=60m, $0 local",
+      "params": {"model": "local-27b", "thinking_budget": 4096, "timeout_min": 60},
+      "metrics": {"clean_pass": null, "total": 50, "completed": 0, "cloud_usd": 0.0, "avg_min": null},
+      "confidence": "live",
+      "confidence_label": "Queued",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "queue_dir": "/cluster/experiments/p0_budget"},
+      "session_id": "worker-budget"
+    },
+    {
+      "id": "B3_UNLIM_60M",
+      "plain_name": "Unlimited · 60m",
+      "title": "Local 27B — Unlimited Cap + 60m Deadline",
+      "stage": "s3_p0",
+      "status": "queued",
+      "priority": "P0",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["B1_UNLIM_30M", "B2_4K_60M"],
+      "hypothesis": "Measure upper-bound local capability when both caps are lifted.",
+      "config_diff": "thinking_budget=0, deadline=60m, $0 local",
+      "params": {"model": "local-27b", "thinking_budget": 0, "timeout_min": 60},
+      "metrics": {"clean_pass": null, "total": 50, "completed": 0, "cloud_usd": 0.0, "avg_min": null},
+      "confidence": "live",
+      "confidence_label": "Queued",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "queue_dir": "/cluster/experiments/p0_budget"},
+      "session_id": "worker-budget"
+    },
+    {
+      "id": "SMOKE_RAND",
+      "plain_name": "Random Control",
+      "title": "Random 50/50 Routing Smoke Control",
+      "stage": "s2_controls",
+      "status": "completed",
+      "priority": "normal",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["ROUTE_RULE"],
+      "hypothesis": "Ensure routers beat a naive 50/50 coin flip.",
+      "config_diff": "Random coin-flip routing on 10-task smoke subset",
+      "metrics": {"clean_pass": 5, "total": 10, "completed": 10, "cloud_usd": 0.95, "avg_min": 18.4},
+      "confidence": "smoke",
+      "confidence_label": "Smoke 10/10",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "path": "/cluster/experiments/smoke_delegation/rand"},
+      "session_id": "reviewer-1"
+    },
+    {
+      "id": "SMOKE_L2S",
+      "plain_name": "Large → Small Subagent",
+      "title": "Frontier Orchestrator + Local Subagent",
+      "stage": "s2_controls",
+      "status": "blocked",
+      "priority": "normal",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_LARGE"],
+      "hypothesis": "Frontier orchestrator delegates routine edits to local 27B.",
+      "config_diff": "Subagent tool exposed without forced prompt",
+      "metrics": {"clean_pass": 8, "total": 10, "completed": 10, "cloud_usd": 1.48, "avg_min": 13.5},
+      "signal": {"tier": "falsified", "n": 10, "n_units": "smoke tasks", "verdict": "0/10 verified subagent calls; gate blocked scale-up"},
+      "confidence": "smoke",
+      "confidence_label": "0 subagent calls",
+      "caveats": ["0/10 verified subagent calls — gate blocked scale-up"],
+      "remote": {"host": "demo-cluster", "path": "/cluster/experiments/smoke_delegation/l2s"},
+      "session_id": "reviewer-1"
+    },
+    {
+      "id": "SMOKE_S2L",
+      "plain_name": "Small → Large Subagent",
+      "title": "Local Orchestrator + Frontier Subagent",
+      "stage": "s2_controls",
+      "status": "completed",
+      "priority": "normal",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["BASE_LOCAL"],
+      "hypothesis": "Local orchestrator asks frontier model for hard debugging.",
+      "config_diff": "Subagent tool exposed without forced prompt",
+      "metrics": {"clean_pass": 3, "total": 10, "completed": 10, "cloud_usd": 0.36, "avg_min": 26.1},
+      "confidence": "smoke",
+      "confidence_label": "Only 2/10 triggered",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "path": "/cluster/experiments/smoke_delegation/s2l"},
+      "session_id": "reviewer-1"
+    },
+    {
+      "id": "GUIDED_SMOKE",
+      "plain_name": "Guided Delegation",
+      "title": "Prompt-Guided Subagent Smoke (Paused)",
+      "stage": "s3_p0",
+      "status": "paused",
+      "priority": "low",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["SMOKE_L2S"],
+      "hypothesis": "Explicit delegation prompt increases subagent usage > 50%.",
+      "config_diff": "System prompt delegation rubric + 10-task smoke",
+      "metrics": {"clean_pass": null, "total": 10, "completed": 0, "cloud_usd": null, "avg_min": null},
+      "confidence": "live",
+      "confidence_label": "Paused · 0/10",
+      "caveats": [],
+      "remote": {"host": "demo-cluster", "queue_dir": "/cluster/experiments/guided_smoke", "pid": 49102, "ports": "8010-8012"},
+      "session_id": "side-session-09"
+    },
+    {
+      "id": "COMP_PILOT",
+      "plain_name": "4B History Compression",
+      "title": "LLM Output Compression Pilot (Abandoned)",
+      "stage": "s2_controls",
+      "status": "failed",
+      "priority": "low",
+      "is_baseline": false,
+      "is_graveyard": false,
+      "parents": ["ROUTE_4B"],
+      "hypothesis": "Compressing verbose tool outputs improves long-horizon context.",
+      "config_diff": "4B summarizer on tool outputs > 2K tokens",
+      "metrics": {"clean_pass": 9, "total": 20, "completed": 20, "cloud_usd": 1.60, "avg_min": 21.4},
+      "confidence": "smoke",
+      "confidence_label": "Disproved (-11%)",
+      "caveats": ["Dropped exact traceback line numbers"],
+      "remote": {"host": "demo-cluster", "path": "/cluster/runs/comp_pilot_20"},
+      "session_id": "context-exp"
+    },
+    {
+      "id": "OLD_WEB_LEAK",
+      "plain_name": "Old Baseline (Web Leak)",
+      "title": "Invalidated Pre-Isolation Baseline",
+      "stage": "graveyard",
+      "status": "invalidated",
+      "priority": "low",
+      "is_baseline": false,
+      "is_graveyard": true,
+      "graveyard_reason": "Sandbox allowed outbound HTTP; 31 tasks fetched upstream GitHub commits directly.",
+      "old_vs_truth": {
+        "misleading": "Early Frontier baseline scored 84% (42/50)",
+        "truth": "31/50 runs leaked answers via outbound web fetch; replaced by offline BASE_LARGE (72%, $7.20)."
+      },
+      "parents": [],
+      "metrics": {"clean_pass": 42, "total": 50, "completed": 50, "cloud_usd": 6.10, "avg_min": 10.5},
+      "confidence": "invalidated",
+      "confidence_label": "Invalidated · Web Leak",
+      "caveats": [],
+      "session_id": "Legacy"
+    },
+    {
+      "id": "OLD_STITCHED",
+      "plain_name": "Old Stitched 2-Pass Local",
+      "title": "Invalidated 2-Pass Rerun Local Score",
+      "stage": "graveyard",
+      "status": "invalidated",
+      "priority": "low",
+      "is_baseline": false,
+      "is_graveyard": true,
+      "graveyard_reason": "Combined 30m pass1 + 60m rerun of timed-out tasks into one score (not single-pass).",
+      "old_vs_truth": {
+        "misleading": "Old local model appeared to score 58% vs clean 28%",
+        "truth": "Stitched 2 separate passes (30m + 60m retries on timeouts); single-pass clean rate was 28%."
+      },
+      "parents": [],
+      "metrics": {"clean_pass": 29, "total": 50, "completed": 50, "cloud_usd": 0.0, "avg_min": 52.0},
+      "confidence": "invalidated",
+      "confidence_label": "Invalidated · 2-Pass Stitched",
+      "caveats": [],
+      "session_id": "Legacy"
+    }
+  ],
+  "sessions": [
+    {
+      "session_id": "worker-budget",
+      "harness": "codex",
+      "label": "P0 Budget Runner",
+      "status": "active",
+      "intent": "Monitoring 2×2 local thinking budget calibration queue on demo-cluster",
+      "branch_ids": ["br_budget"],
+      "node_ids": ["B1_UNLIM_30M"],
+      "ttl_sec": 7200,
+      "claimed_at": "__STAMP__",
+      "last_heartbeat_at": "__STAMP__"
+    },
+    {
+      "session_id": "reviewer-1",
+      "harness": "cli",
+      "label": "Red-Team Reviewer",
+      "status": "handed_off",
+      "intent": "Completed 10-task natural delegation falsification",
+      "handoff_note": "Natural delegation < 20%; handed GPU priority to P0 budget calibration.",
+      "branch_ids": ["br_subagent"],
+      "node_ids": ["SMOKE_L2S"],
+      "ttl_sec": 3600,
+      "claimed_at": "__STAMP__",
+      "last_heartbeat_at": "__STAMP__"
+    }
+  ],
+  "beliefs": [
+    {
+      "id": "bel_4k_cap_bottleneck",
+      "claim": "Local 27B collapsed to 28% mainly because 44/50 tasks tripped the 4K thinking cap, not weak base capability.",
+      "status": "supported",
+      "confidence": 0.85,
+      "proof_count": 2,
+      "branch_ids": ["br_baseline", "br_budget"],
+      "supporting_nodes": ["BASE_LOCAL", "B1_UNLIM_30M"],
+      "contradicting_nodes": [],
+      "tags": ["thinking_budget", "local_27b"],
+      "evidence_log": [
+        {
+          "ts": "__STAMP__",
+          "kind": "support",
+          "node_id": "BASE_LOCAL",
+          "note": "44/50 baseline local runs tripped the 4K thinking alarm",
+          "session_id": "runner-01"
+        },
+        {
+          "ts": "__STAMP__",
+          "kind": "support",
+          "node_id": "B1_UNLIM_30M",
+          "note": "Early Unlimited·30m live signal trending at 45%+ vs 28% anchor",
+          "session_id": "worker-budget"
+        }
+      ],
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "bel_natural_delegation_low",
+      "claim": "Unprompted natural subagent delegation is too rare (<20%) to justify scaling up without explicit prompt rubrics.",
+      "status": "supported",
+      "confidence": 0.82,
+      "proof_count": 2,
+      "branch_ids": ["br_subagent", "br_guided"],
+      "supporting_nodes": ["SMOKE_L2S", "SMOKE_S2L"],
+      "contradicting_nodes": [],
+      "tags": ["subagent", "delegation"],
+      "evidence_log": [
+        {
+          "ts": "__STAMP__",
+          "kind": "support",
+          "node_id": "SMOKE_L2S",
+          "note": "Large->Small fired 0/10 subagent calls",
+          "session_id": "reviewer-1"
+        },
+        {
+          "ts": "__STAMP__",
+          "kind": "support",
+          "node_id": "SMOKE_S2L",
+          "note": "Small->Large fired only 2/10 calls (3/10 pass)",
+          "session_id": "reviewer-1"
+        }
+      ],
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    },
+    {
+      "id": "bel_llm_history_compression",
+      "claim": "Compressing long tool outputs with a 4B summarizer improves multi-turn coding pass rate.",
+      "status": "refuted",
+      "confidence": 0.1,
+      "proof_count": 0,
+      "branch_ids": ["br_prompt_compress"],
+      "supporting_nodes": [],
+      "contradicting_nodes": ["COMP_PILOT"],
+      "tags": ["context", "compression"],
+      "evidence_log": [
+        {
+          "ts": "__STAMP__",
+          "kind": "contradict",
+          "node_id": "COMP_PILOT",
+          "note": "Dropped exact line numbers & stack symbols; pass rate fell -11% (56% -> 45%).",
+          "session_id": "context-exp"
+        }
+      ],
+      "created_at": "__STAMP__",
+      "updated_at": "__STAMP__"
+    }
+  ],
+  "overview": {
+    "eyebrow": "ONBOARDING BRIEF · CHARTER, CONTEXT & CURRENT STATE",
+    "headline": "CodeAgent-Bench: Local-First Reasoning Calibration & Hybrid Routing Study",
+    "summary": "Systematic evaluation of local 27B vs frontier cloud models on an isolated 50-task coding benchmark before deploying any production routing policy.",
+    "charter": {
+      "updated_at": "__DATE__",
+      "motivation": {
+        "headline": "Bridge the 44pp quality gap between free local 27B (28%) and costly frontier cloud ($7.20 / 72%) without sacrificing clean pass reliability.",
+        "points": [
+          "Pure frontier cloud passes 72% (36/50) at $7.20 per 50-task run; pure local 27B costs $0 but stalled at 28% (14/50).",
+          "Telemetry revealed 44/50 local runs hit the 4K thinking cap, risking router over-engineering on top of an artificially crippled baseline."
+        ],
+        "source": "Synthetic demo benchmark telemetry (offline 50-task suite)"
+      },
+      "survey": {
+        "headline": "Prior baselines & failure forensics established leak-free evaluation rules before routing iterations.",
+        "items": [
+          {
+            "topic": "Offline Sandbox & Leak Audit",
+            "finding": "Early web-enabled runs leaked answers on 31/50 tasks; two-pass stitched retries masked true 28% single-pass rate.",
+            "takeaway": "Moved both runs to Graveyard and locked strict --network=none single-pass evaluation."
+          },
+          {
+            "topic": "Rule vs 4B Learned Router",
+            "finding": "Rule Router (62%, $4.10) beat 4B Learned Router (56%, $4.45) while 16/50 escalations came from 4K cap alarms.",
+            "takeaway": "Calibrate uncapped local ceiling via 2×2 matrix before investing in Router v2."
+          }
+        ]
+      },
+      "consensus": {
+        "headline": "Locked research guardrails for all sessions & experiments",
+        "rules": [
+          {"title": "Leak-Free Offline Sandbox", "detail": "All runs execute with --network=none and single-pass scoring; invalidated runs stay isolated in Graveyard.", "status": "locked"},
+          {"title": "Evidence Before Scale-Up", "detail": "No 50-task expansion for subagent delegation unless 10-task smoke verifies real child-session tool calls.", "status": "locked"},
+          {"title": "Single-Variable Attribution", "detail": "Separate thinking-cap relief from timeout extension via 2×2 controls instead of changing both at once.", "status": "evolving"}
+        ]
+      },
+      "goals": {
+        "north_star": "Deliver >=65% clean pass at <=50% frontier cloud spend ($3.60) with reproducible offline evaluation.",
+        "milestones": [
+          {"horizon": "Short-term", "target": "Finish 2×2 budget×deadline calibration", "metric": "Measure uncapped local ceiling vs 45% gate", "status": "active"},
+          {"horizon": "Mid-term", "target": "Calibrate Confidence Router v2", "metric": ">=62% pass at <$2.50 cloud spend", "status": "planned"},
+          {"horizon": "Endgame", "target": "Production hybrid coding router", "metric": "Verified OOD stability & cost budget", "status": "planned"}
+        ],
+        "non_goals": [
+          "Do not scale unprompted subagent delegation while natural trigger rate is 0/10.",
+          "Do not deploy LLM history compression after -11pp falsification."
+        ]
+      }
+    }
+  },
+  "glossary": [
+    {
+      "term": "Clean Pass",
+      "scope": "project",
+      "aliases": ["Single-Pass Clean", "clean_pass"],
+      "short": "Project scoring rule: solved within one strict deadline without snapshot stitching",
+      "full": "Project Benchmark Rule · Clean Single-Pass Resolution Rate",
+      "category": "Metric",
+      "desc": "Project-local evaluation rule agreed for this benchmark (not a universal metric name): the agent exits cleanly before the wall-clock deadline and passes the full hidden test suite on its first valid patch. Timed-out partial snapshots are excluded to keep every comparison fair.",
+      "example": "On 50 tasks with a 30m limit, 31 tasks exit early and pass all tests → Clean Pass = 31/50 (62.0%).",
+      "pitfall": "Never blend timeout-snapshot recoveries into Clean Pass — early stitched runs looked +9pp higher only because they hid extra compute.",
+      "related": ["4K Thinking Cap", "Rule Router"],
+      "diagram": {
+        "kind": "compare_flow",
+        "caption": "Why Clean Pass separates on-time exits from timeout snapshots",
+        "lanes": [
+          {
+            "badge": "VALID",
+            "label": "Clean Pass",
+            "tone": "emerald",
+            "nodes": [
+              {"title": "Agent exits ≤ 30m", "sub": "rc = 0 · valid patch", "tone": "emerald"},
+              {"title": "Full hidden tests", "sub": "All assertions pass", "tone": "emerald"}
+            ],
+            "outcome": {"label": "Counted ✅", "sub": "Strict Clean Pass", "tone": "emerald"}
+          },
+          {
+            "badge": "EXCLUDED",
+            "label": "Timeout Snapshot",
+            "tone": "rose",
+            "nodes": [
+              {"title": "Hits 30m wall-clock", "sub": "rc = 124 killed", "tone": "rose"},
+              {"title": "Partial diff salvaged", "sub": "Unverified workdir", "tone": "amber"}
+            ],
+            "outcome": {"label": "Excluded ❌", "sub": "Tracked separately", "tone": "rose"}
+          }
+        ]
+      }
+    },
+    {
+      "term": "Rule Router",
+      "scope": "project",
+      "aliases": ["ROUTE_RULE", "Cascade Router"],
+      "short": "Project routing arm: starts cheap on Local 27B, escalates to Frontier only on alarms",
+      "full": "Project Experiment Arm · Deterministic Cascade Routing Policy",
+      "category": "Routing",
+      "desc": "A routing strategy defined in our baseline experiment plan (node ROUTE_RULE): runs the local 27B model first at $0 cloud cost, and hands off to Frontier only if a deterministic safety trigger fires (such as hitting the thinking budget cap or repeating failing test edits).",
+      "example": "On 50 tasks, 34 stay local ($0) and 16 escalate to Frontier → 62% Clean Pass at $4.10 total spend (vs $7.20 all-frontier).",
+      "pitfall": "When the local 4K thinking cap is too tight, Rule Router escalates tasks that Local 27B could solve alone if uncapped.",
+      "related": ["4K Thinking Cap", "Clean Pass"],
+      "diagram": {
+        "kind": "flow",
+        "caption": "Deterministic local-first routing with one-way escalation to Frontier",
+        "nodes": [
+          {"badge": "STEP 1", "title": "Incoming Task", "sub": "50-task offline sandbox", "tone": "sky"},
+          {"badge": "LOCAL $0", "title": "Local 27B Draft", "sub": "Try cheap local solve", "tone": "emerald"},
+          {"badge": "GATE", "title": "Alarm Check", "sub": "Budget cap / edit loop?", "tone": "amber"},
+          {"badge": "CLOUD", "title": "Escalate Frontier", "sub": "Only flagged tasks pay", "tone": "indigo"}
+        ],
+        "feedback": {"from": 2, "to": 1, "label": "No alarm → submit local patch ($0)", "tone": "emerald"}
+      }
+    },
+    {
+      "term": "4K Thinking Cap",
+      "scope": "project",
+      "aliases": ["4K Cap", "Thinking Budget"],
+      "short": "Project protocol setting: 4,096-token reasoning cap that throttled 88% of local runs",
+      "full": "Project Protocol Config · Per-Turn Chain-of-Thought Cap (4,096)",
+      "category": "Protocol",
+      "desc": "A local harness cap configured in Stage 1 of our experiment plan. Telemetry revealed 44/50 local 27B runs hit this cap mid-plan, motivating our P0 2×2 calibration matrix (B1–B3) to measure the true uncapped ceiling.",
+      "example": "Lifting 4K Cap → Unlimited on 30m limit already pushed early local 27B pass rate from 28% toward 45%+ at $0 cloud spend.",
+      "pitfall": "Always calibrate the uncapped local ceiling before claiming a learned router beats local execution.",
+      "related": ["Rule Router", "Clean Pass", "Holm-Bonferroni FWER"]
+    },
+    {
+      "term": "Holm-Bonferroni FWER",
+      "scope": "general",
+      "aliases": ["Holm FWER", "FWER"],
+      "short": "Standard statistical correction to avoid false winners when comparing many arms",
+      "full": "Holm–Bonferroni Family-Wise Error Rate Correction",
+      "category": "Statistics",
+      "desc": "General statistical procedure used whenever multiple experimental arms are tested against the same baseline: it adjusts p-values step-down so the probability of even one false positive stays below α (typically 0.05).",
+      "example": "Testing 6 candidate routers simultaneously at raw p < 0.05 creates a ~26% chance of a fluke winner; Holm FWER requires the strongest arm to beat p < 0.05 / 6 = 0.0083.",
+      "pitfall": "Small smoke sets (n = 10) rarely have enough power to pass Holm FWER — treat smoke wins as directional until confirmed on full n ≥ 50.",
+      "related": ["Clean Pass", "Rule Router"]
+    }
+  ],
+  "highlights": [],
+  "ignored_ghosts": []
+}

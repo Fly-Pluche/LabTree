@@ -2,7 +2,7 @@
 
 Security invariants:
 - Never uses shell=True or dynamic command interpolation.
-- Validates ssh_host strictly against `^[A-Za-z0-9._@-]+$`.
+- Validates ssh_host strictly against `^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$` (forbids leading `-`) and passes `--` before host.
 - Executes a fixed, AST-auditable read-only Python probe (`READONLY_SSH_PROBE`)
   importing only `{json, sys, time, pathlib}` — zero writes, kills, or signals.
 """
@@ -18,7 +18,7 @@ from typing import Any
 
 from .local_json import LocalJsonAdapter
 
-SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9._@-]{1,128}$")
+SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 
 # Fixed read-only remote probe. Accepts config via argv[1] JSON, reads only declared dirs & /proc/<pid>.
 READONLY_SSH_PROBE = r'''
@@ -102,7 +102,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
     """Declarative strictly read-only SSH probe adapter configured via `project.json`.
 
     Required/optional `project.json` keys:
-    - `ssh_host`: SSH host or ~/.ssh/config alias (e.g. `"gpu-node-1"` or `"14"`)
+    - `ssh_host`: SSH host or ~/.ssh/config alias (e.g. `"gpu-node-1"` or `"user@cluster-head"`)
     - `remote_runs_dir`: remote directory containing `<run_id>/<summary_filename>`
     - `remote_queues_dir`: remote directory containing `<queue_id>/<queue_status_filename>`
     - `summary_filename`: default `"summary.json"`
@@ -120,7 +120,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "fetched_at": _utc_iso(),
                 "duration_ms": 0,
                 "host": meta.get("remote_label") or "ssh",
-                "error": "project.json 未配置 ssh_host",
+                "error": "Missing ssh_host in project.json",
                 "queues": [],
                 "node_updates": {},
                 "ghost_queues": [],
@@ -132,7 +132,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "fetched_at": _utc_iso(),
                 "duration_ms": 0,
                 "host": host,
-                "error": f"非法的 ssh_host 名称：{host!r}",
+                "error": f"Invalid ssh_host name: {host!r}",
                 "queues": [],
                 "node_updates": {},
                 "ghost_queues": [],
@@ -153,6 +153,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                     "ssh",
                     "-o", f"ConnectTimeout={timeout}",
                     "-o", "BatchMode=yes",
+                    "--",
                     host,
                     "python3",
                     "-",
@@ -170,7 +171,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "fetched_at": _utc_iso(),
                 "duration_ms": int((time.monotonic() - t0) * 1000),
                 "host": host,
-                "error": f"SSH 只读连接异常：{exc}",
+                "error": f"SSH read-only connection failed: {exc}",
                 "queues": [],
                 "node_updates": {},
                 "ghost_queues": [],
@@ -185,7 +186,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "fetched_at": _utc_iso(),
                 "duration_ms": duration_ms,
                 "host": host,
-                "error": f"SSH 只读探针返回失败：{err_msg}",
+                "error": f"SSH read-only probe failed: {err_msg}",
                 "queues": [],
                 "node_updates": {},
                 "ghost_queues": [],
@@ -200,7 +201,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "fetched_at": _utc_iso(),
                 "duration_ms": duration_ms,
                 "host": host,
-                "error": f"远端返回非合法 JSON：{exc}",
+                "error": f"Remote probe returned invalid JSON: {exc}",
                 "queues": [],
                 "node_updates": {},
                 "ghost_queues": [],
@@ -254,7 +255,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "status": status,
                 "metrics": metrics,
                 "confidence": "live",
-                "confidence_label": f"远端实测 ({host})",
+                "confidence_label": f"Remote live ({host})",
                 "live_detail": str(summary.get("detail") or f"{host}:{info.get('path')}"),
                 "remote_updated_at": str(summary.get("updated_at") or info.get("mtime") or raw.get("now_utc") or _utc_iso()),
             }
@@ -268,7 +269,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                     "status": status,
                     "metrics": metrics,
                     "confidence": "live",
-                    "confidence_label": f"远端新发现 ({host})",
+                    "confidence_label": f"Discovered ({host})",
                     "remote": {"host": host, "remote_key": run_name, "path": str(info.get("path") or "")},
                     "remote_updated_at": entry["remote_updated_at"],
                 })
@@ -290,7 +291,11 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
             else:
                 st = "stopped"
 
-            is_registered = (not known_qdirs) or (qpath in known_qdirs) or any(qname in k for k in known_qdirs)
+            is_registered = (
+                (not known_qdirs)
+                or (qpath in known_qdirs)
+                or any(k == qname or Path(k).name == qname for k in known_qdirs)
+            )
             q_rec = {
                 "queue_id": qname,
                 "label": str(qs.get("label") or qname),

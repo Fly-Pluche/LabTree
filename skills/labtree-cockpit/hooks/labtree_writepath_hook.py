@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Ultra-lightweight global Codex lifecycle hook closing the LabTree Research Memory write path.
+"""Ultra-lightweight lifecycle hook closing the LabTree Research Memory write path.
+
+Compatible with Codex (`~/.codex/hooks.json`) and Claude Code (`~/.claude/settings.json`).
 
 Invariants:
-- Zero business repository pollution (lives strictly under ~/.codex/hooks/; ephemeral per-session
-  tracking lives under /tmp/labtree-codex-hook-<uid>/).
+- Zero business repository pollution (ephemeral tracker lives under `<tempdir>/labtree-hook-<uid>/`, mode 0700).
 - Zero external dependencies (Python 3 stdlib only, <30 ms typical runtime).
-- Zero-noise on non-LabTree repos (exits 0 with {} immediately when no .experiments/state.json exists).
+- Zero-noise on non-LabTree repos (exits 0 with `{}` immediately when no `.experiments/state.json` exists).
 - Strictly read-only against repos and remote hosts (never writes repo files, never runs SSH).
 - Memory Defense: scrubs API keys, tokens, and URL credentials from captured action snippets.
 - Anti-loop protected on Stop: checks both `stop_hook_active` and per-(session, turn) reminder latch.
@@ -17,6 +18,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -25,7 +27,7 @@ from typing import Any
 EXP_FILE_RE = re.compile(
     r"(?:^|/)(?:experiments|runs|evals?|benchmarks?|train(?:ing)?|rl|sweeps?|queues?)/"
     r"|(?:^|/)(?:run_|eval_|train_|sweep_|launch_|queue_|bench_)[^/\s]+\.(?:py|sh|ya?ml|json)"
-    r"|summary(?:_2way)?\.json|queue-status\.json|plan\.json",
+    r"|summary\.json|metrics\.json|queue-status\.json|plan\.json",
     re.IGNORECASE,
 )
 
@@ -38,13 +40,14 @@ EXP_CMD_RE = re.compile(
 )
 
 LABTREE_SYNC_CMD_RE = re.compile(
-    r"\b(?:labtree|cockpit_cli\.py|\.experiments/cli\.py)\s+(?:branch|node|session|pull|refresh|retain|belief)\b"
-    r"|/api/(?:branch|node|session|refresh|retain|belief)\b",
+    r"\blabtree\s+(?:branch|node|log|import|session|pull|refresh|retain|belief)\b"
+    r"|/api/(?:branch|node|run|session|refresh|retain|belief)\b",
     re.IGNORECASE,
 )
 
 MCP_SYNC_TOOL_RE = re.compile(
-    r"(?:^|__)labtree_(?:retain|belief_upsert|belief_delete|branch_create|branch_update|"
+    r"(?:^|__)labtree_(?:branch|run|claim|event|sync|"
+    r"retain|belief_upsert|belief_delete|branch_create|branch_update|"
     r"branch_add_finding|node_adopt|session_claim|session_handoff|pull)$",
     re.IGNORECASE,
 )
@@ -54,7 +57,7 @@ READONLY_CMD_PREFIX_RE = re.compile(
 )
 SHELL_CHAIN_OR_REDIRECT_RE = re.compile(r"(?:&&|\|\||;|>>?|\|)")
 
-# Lightweight inline secret redaction so command snippets never leak tokens into /tmp or reminders.
+# Fallback inline secret redaction when run outside an installed labtree environment.
 _REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bsk-(?:proj-|ant-api\d*-|live-|test-)?[A-Za-z0-9_-]{20,}\b"), "[REDACTED:API_KEY]"),
     (re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED:GITHUB_TOKEN]"),
@@ -93,10 +96,15 @@ SHELL_TOOLS = frozenset({
 
 
 def _redact_snippet(text: str) -> str:
-    out = text
-    for pat, repl in _REDACT_PATTERNS:
-        out = pat.sub(repl, out)
-    return out
+    try:
+        from labtree.redact import redact_text  # type: ignore[import-not-found]
+        redacted, _ = redact_text(text)
+        return redacted
+    except Exception:
+        out = text
+        for pat, repl in _REDACT_PATTERNS:
+            out = pat.sub(repl, out)
+        return out
 
 
 def _is_pure_readonly_cmd(cmd: str) -> bool:
@@ -131,8 +139,12 @@ def _read_json_safe(path: Path) -> dict[str, Any] | None:
 
 def _tracker_path(session_id: str, exp_dir: Path) -> Path:
     uid = os.getuid() if hasattr(os, "getuid") else 0
-    tmp_root = Path(f"/tmp/labtree-codex-hook-{uid}")
-    tmp_root.mkdir(parents=True, exist_ok=True)
+    tmp_root = Path(tempfile.gettempdir()) / f"labtree-hook-{uid}"
+    tmp_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(tmp_root, 0o700)
+    except OSError:
+        pass
     key = hashlib.sha256(f"{session_id}::{exp_dir}".encode("utf-8")).hexdigest()[:16]
     return tmp_root / f"track_{key}.json"
 
@@ -164,7 +176,7 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
     proj = str(state.get("project") or exp_dir.parent.name)
     ns = state.get("north_star") if isinstance(state.get("north_star"), dict) else {}
     story = state.get("story") if isinstance(state.get("story"), dict) else {}
-    p0 = str(story.get("hero_question") or ns.get("p0_question") or "-")
+    p0 = str(ns.get("p0_question") or story.get("hero_question") or "-")
     branches = state.get("branches") if isinstance(state.get("branches"), list) else []
     beliefs = state.get("beliefs") if isinstance(state.get("beliefs"), list) else []
     queues = live.get("queues") if isinstance(live.get("queues"), list) else []
@@ -174,7 +186,7 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
         if isinstance(n, dict) and (n.get("is_graveyard") or n.get("status") == "invalidated")
     ]
 
-    short_sid = f"Codex:{session_id[:8]}" if session_id else "Codex:session"
+    short_sid = f"Agent:{session_id[:8]}" if session_id else "Agent:session"
     lines = [
         f"[LabTree Research Memory · {proj}] rev={rev} live={live.get('fetched_at') or 'none'}",
         f"P0: {p0}",
@@ -190,7 +202,7 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
                 )
     if grave_nodes:
         g_ids = ", ".join(str(n.get("id")) for n in grave_nodes[:4])
-        lines.append(f"Graveyard (DO NOT compare as clean): {g_ids}")
+        lines.append(f"Graveyard (DO NOT cite as valid): {g_ids}")
     lines.append("Branches:")
     for b in branches[:8]:
         if not isinstance(b, dict):
@@ -212,8 +224,8 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
         lines.append(f"Unadopted discovered runs: {d_ids}")
     lines.append(
         f"Write-path rule: when launching/editing/pivoting experiments, sync via "
-        f"`labtree retain` / `labtree belief upsert` / `labtree branch create|add-finding --session-id {short_sid} --expected-rev {rev}` "
-        f"(or LabTree MCP tools; zero new .md files; remote SSH strictly read-only)."
+        f"`labtree log` / `labtree retain` / `labtree branch add-finding --session-id {short_sid} --expected-rev {rev}` "
+        f"(or LabTree MCP tools `labtree_run` / `labtree_event` / `labtree_branch`; zero new .md files; remote SSH strictly read-only)."
     )
     text = "\n".join(lines)
     return text[:1580] + ("..." if len(text) > 1580 else "")
@@ -274,8 +286,7 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
     tpath = _tracker_path(sid, exp_dir)
     tracker = _load_tracker(tpath)
     turns = tracker.setdefault("turns", {})
-    state_json = exp_dir / "state.json"
-    state_obj = _read_json_safe(state_json) or {}
+    state_obj = _read_json_safe(exp_dir / "state.json") or {}
     cur_rev = int(state_obj.get("rev") or 1)
 
     trec = turns.setdefault(turn_id, {
@@ -302,7 +313,7 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
                 changed = True
             elif not _is_pure_readonly_cmd(cmd):
                 if EXP_CMD_RE.search(cmd) or EXP_FILE_RE.search(cmd):
-                    if not re.search(r"\b(?:labtree|cockpit_cli|triage_scan)\b", cmd):
+                    if not re.search(r"\b(?:labtree|triage_scan)\b", cmd):
                         snippet = _redact_snippet(" ".join(cmd.strip().split()))[:120]
                         trec["actions"].append(f"cmd: {snippet}")
                         changed = True
@@ -329,7 +340,7 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
 
 
 def _handle_stop(data: dict[str, Any], exp_dir: Path) -> int:
-    # Hard anti-loop guard #1: Codex sets stop_hook_active=True on continuation after a Stop block.
+    # Hard anti-loop guard #1: host sets stop_hook_active=True on continuation after a Stop block.
     if bool(data.get("stop_hook_active")):
         return _emit({})
 
@@ -359,24 +370,24 @@ def _handle_stop(data: dict[str, Any], exp_dir: Path) -> int:
         return _emit({})
 
     last_msg = str(data.get("last_assistant_message") or "")
-    if re.search(r"labtree\s+(?:branch|node|session|pull|retain|belief)\b", last_msg):
+    if re.search(r"labtree\s+(?:branch|node|log|import|session|pull|retain|belief)\b", last_msg):
         return _emit({})
 
     trec["reminded"] = True
     trec["updated_ts"] = time.time()
     _save_tracker(tpath, tracker)
 
-    short_sid = f"Codex:{sid[:8]}" if sid and sid != "default" else "Codex:session"
+    short_sid = f"Agent:{sid[:8]}" if sid and sid != "default" else "Agent:session"
     actions_preview = "; ".join(actions[:3])
     reason = (
-        f"[LabTree Write-Path Reminder] 本轮检测到实验相关操作（{actions_preview}），"
-        f"但尚未同步到 `{exp_dir.parent.name}/.experiments/state.json` (当前 rev={cur_rev})。\n"
-        f"如果本轮产生了新的实验分支、关键变轨、干预行为或实测结论，请顺手同步（严禁新增 .md 文件）：\n"
-        f"- 记录行为/观察：`labtree retain \"...\" --kind action --branch-id <bid> --session-id {short_sid}`\n"
-        f"- 演化研究信念：`labtree belief upsert --id <bel_id> --claim \"...\" --evidence-kind support --expected-rev {cur_rev}`\n"
-        f"- 追加分支发现：`labtree branch add-finding --id <bid> --finding \"...\" --session-id {short_sid} --expected-rev {cur_rev}`\n"
-        f"- 若已挂载 LabTree MCP，可直接调用 `labtree_retain` / `labtree_belief_upsert` / `labtree_branch_*`；"
-        f"若本轮仅临时试跑、暂无值得沉淀的新结论，直接简短回复结束即可（不会再次拦截）。"
+        f"[LabTree Write-Path Reminder] Detected experiment activity ({actions_preview}), "
+        f"not yet synced to `{exp_dir.parent.name}/.experiments/state.json` (rev={cur_rev}).\n"
+        f"If this turn produced a new run, branch, pivot, or finding, sync without creating .md files:\n"
+        f"- Log run: `labtree log <run_id> --branch <bid> -m key=val --session-id {short_sid}`\n"
+        f"- Retain action/observation: `labtree retain \"...\" --kind action --branch-id <bid> --session-id {short_sid}`\n"
+        f"- Append finding: `labtree branch add-finding --id <bid> --finding \"...\" --session-id {short_sid} --expected-rev {cur_rev}`\n"
+        f"- Or call LabTree MCP tools (`labtree_run` / `labtree_event` / `labtree_branch`). "
+        f"If this was only a scratch check with nothing worth persisting, reply briefly to finish (will not block again)."
     )
     return _emit({
         "decision": "block",
@@ -398,12 +409,10 @@ def main() -> int:
         try:
             with open(dbg_path, "a", encoding="utf-8") as dfh:
                 dfh.write(json.dumps({
+                    "ts": time.time(),
                     "event": data.get("hook_event_name"),
-                    "tool_name": data.get("tool_name"),
-                    "turn_id": data.get("turn_id"),
                     "cwd": data.get("cwd"),
-                    "keys": sorted(data.keys()),
-                    "stop_hook_active": data.get("stop_hook_active"),
+                    "tool": data.get("tool_name"),
                 }, ensure_ascii=False) + "\n")
         except OSError:
             pass

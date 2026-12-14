@@ -22,16 +22,21 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Install LabTree (zero external runtime dependencies)
-        run: pip install -e .
+      - name: Build and install LabTree wheel (verify package-data & zero deps)
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip wheel --no-deps --no-build-isolation . -w dist
+          python -m pip install --force-reinstall --no-deps dist/labtree-*.whl
+          python -c "import labtree, pathlib; p = pathlib.Path(labtree.__file__).parent; assert (p/'adapters'/'demo_state.json').is_file(); assert (p/'hooks'/'writepath_hook.py').is_file(); assert (p/'web'/'index.html').is_file(); assert (p/'py.typed').is_file(); print('Wheel package-data OK:', labtree.__version__)"
 
-      - name: Run unit, concurrency, AST security & API test suite
+      - name: Run unit, SDK, importer, MCP, concurrency & AST security test suite
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Validate example repositories with labtree doctor
         run: |
           labtree doctor --dir examples/local_benchmark
           labtree doctor --dir examples/ssh_cluster_template
+          labtree doctor --dir examples/pytorch_scalar_loss
 
       - name: Syntax-check vanilla frontend JS
         uses: actions/setup-node@v4

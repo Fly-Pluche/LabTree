@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "labtree"
-version = "0.2.0"
-description = "Zero-dependency Research Memory, visual experiment branch tree & multi-agent cockpit (CLI + stdio MCP)"
+version = "0.3.0"
+description = "Zero-dependency Research Memory, visual experiment branch tree & multi-agent cockpit (Python SDK + CLI + stdio MCP)"
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.10"
 authors = [
   {name = "LabTree Contributors"}
@@ -17,16 +17,17 @@ keywords = [
   "agentic-research",
   "mlops",
   "research-cockpit",
+  "research-memory",
   "branch-tree",
   "visualization",
+  "mcp",
   "zero-dependency",
 ]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Science/Research",
   "Intended Audience :: Developers",
-  "License :: OSI Approved :: MIT License",
-  "Operating System :: POSIX",
+  "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3.10",
@@ -44,9 +45,17 @@ labtree = "labtree.cli:main"
 Homepage = "https://github.com/Fly-Pluche/LabTree"
 Repository = "https://github.com/Fly-Pluche/LabTree"
 Issues = "https://github.com/Fly-Pluche/LabTree/issues"
+Changelog = "https://github.com/Fly-Pluche/LabTree/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["labtree*"]
 
 [tool.setuptools.package-data]
-labtree = ["web/*.html", "web/*.css", "web/*.js"]
+labtree = [
+  "web/*.html",
+  "web/*.css",
+  "web/*.js",
+  "adapters/*.json",
+  "hooks/*.py",
+  "py.typed",
+]

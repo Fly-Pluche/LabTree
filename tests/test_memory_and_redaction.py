@@ -247,20 +247,28 @@ class TestMemoryAndRedaction(unittest.TestCase):
         self.assertEqual(migrated["beliefs"], [])
         self.assertEqual(migrated["rev"], 5)
 
-        # Verify all bundled example projects work cleanly with recall, reflect, doctor
-        for rel in ("examples/local_benchmark/.experiments", "examples/ssh_cluster_template/.experiments"):
-            ex_dir = REPO_ROOT / rel
-            if not (ex_dir / "state.json").is_file():
+        # Verify all bundled example projects work cleanly with recall, reflect, doctor (isolated in temp dir so examples/ stays clean!)
+        for rel in (
+            "examples/local_benchmark",
+            "examples/ssh_cluster_template",
+            "examples/pytorch_scalar_loss",
+        ):
+            src_ex = REPO_ROOT / rel
+            if not (src_ex / ".experiments" / "state.json").is_file():
                 continue
-            store = CockpitStore(ex_dir)
-            st = store.read_state()
-            self.assertIsInstance(st["beliefs"], list)
-            rec = store.recall("baseline")
-            self.assertTrue(rec["ok"])
-            ref = store.reflect()
-            self.assertTrue(ref["ok"])
-            diag = store.diagnose()
-            self.assertTrue(diag["ok"], f"Doctor failed on {rel}: {diag}")
+            with tempfile.TemporaryDirectory(prefix="lt-ex-check-") as td:
+                copied = Path(td) / src_ex.name
+                shutil.copytree(src_ex, copied)
+                ex_dir = copied / ".experiments"
+                store = CockpitStore(ex_dir)
+                st = store.read_state()
+                self.assertIsInstance(st["beliefs"], list)
+                rec = store.recall("baseline")
+                self.assertTrue(rec["ok"])
+                ref = store.reflect()
+                self.assertTrue(ref["ok"])
+                diag = store.diagnose()
+                self.assertTrue(diag["ok"], f"Doctor failed on {rel}: {diag}")
 
     def test_cli_memory_commands_end_to_end(self) -> None:
         self.assertEqual(cli_main(["recall", "4K cap", "--dir", str(self.tmp)]), 0)

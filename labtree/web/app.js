@@ -65,7 +65,7 @@
     ovAllExpanded: false,
     charterCollapsed: false,
     charterShowAll: false,
-    diagOpen: null, // null (auto: default open when project has optimizer data) | true | false
+    diagOpen: false, // Default collapsed to keep first screen clean; toggle via button or 'd'
     diagTab: "axes", // "axes" | "purpose" | "step" | "momentum" | "decay"
     purposeFilter: "all", // "all" | "axis" | "open"
     axisFilter: null,
@@ -77,18 +77,25 @@
     hlFilterTab: "all",
     branchFilter: "all", // "all" | "highlighted" | "p0" | "running" | "pending" | "completed" | "negative"
     searchQuery: "",
+    imeComposing: false,
     zoom: 1,
     collapsedBranches: new Set(),
     expandedDetails: new Set(),
     expandedTables: new Set(),
     compareCohort: "all",
     scatterX: null,
+    scatterYAuto: false,
     scatterShowGrave: false,
     scFilter: "valid", // "valid" | "small" | "all"
     scSort: "primary",
+    scGroupSeeds: false,
+    expandedSeedGroups: new Set(),
+    diffIds: [],
+    memoryTab: "beliefs", // "beliefs" | "recall" | "reflect"
+    memoryQuery: "",
     selectedNodeId: null,
     selectedBranchId: null,
-    drawerMode: null, // "node" | "branch" | "ghost" | "branch_form" | "branch_delete" | "sessions"
+    drawerMode: null, // "node" | "branch" | "ghost" | "branch_form" | "branch_delete" | "sessions" | "memory" | "highlights"
     dismissedError: null,
     refreshing: false,
   };
@@ -141,6 +148,28 @@
     applyLang(chosen, false);
   }
 
+  function renderShortcutsGrid() {
+    const grid = $("kbd-modal-grid");
+    if (!grid) return;
+    const rows = [
+      [L("搜索分支 / 依据 / 节点", "Search branches / nodes"), `<kbd class="kbd-key">/</kbd>`],
+      [L("切换主视图（1 树 · 2 对比 · 3 集群 · 4 总览）", "Switch tabs (1 Tree · 2 Compare · 3 Ops · 4 Overview)"), `<kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd> <kbd class="kbd-key">4</kbd>`],
+      [L("打开记忆与体检（Beliefs / Recall / Reflect）", "Open Memory & Reflect (Beliefs / Recall / Reflect)"), `<kbd class="kbd-key">m</kbd>`],
+      [L("展开 / 收起探索诊断面板（覆盖 / 预检 / 清理）", "Toggle Diagnostics panel (Coverage / Pre-flight / Hygiene)"), `<kbd class="kbd-key">d</kbd>`],
+      [L("新建实验分支", "New experiment branch"), `<kbd class="kbd-key">n</kbd>`],
+      [L("打开一页研究交接简报（预览与复制）", "Open Research Brief modal"), `<kbd class="kbd-key">c</kbd>`],
+      [L("打开重点收藏汇总", "Open Starred Focus drawer"), `<kbd class="kbd-key">h</kbd>`],
+      [L("打开项目术语词典", "Open Project Glossary"), `<kbd class="kbd-key">g</kbd>`],
+      [L("刷新远端 / 本地实测状态", "Sync live run status"), `<kbd class="kbd-key">r</kbd>`],
+      [L("切换深色 / 浅色主题", "Toggle Dark / Light theme"), `<kbd class="kbd-key">t</kbd>`],
+      [L("切换中 / 英文界面", "Switch EN / ZH language"), `<kbd class="kbd-key">l</kbd>`],
+      [L("画布缩放 / 重置 100%（支持 ⌘/Ctrl+滚轮、拖拽平移）", "Canvas zoom / reset 100% (Cmd/Ctrl+wheel, drag to pan)"), `<kbd class="kbd-key">-</kbd> <kbd class="kbd-key">+</kbd> <kbd class="kbd-key">0</kbd>`],
+      [L("关闭抽屉或弹窗 / 清空搜索", "Close drawer/modal or clear search"), `<kbd class="kbd-key">Esc</kbd>`],
+      [L("打开 / 关闭快捷键说明", "Toggle this shortcuts help"), `<kbd class="kbd-key">?</kbd>`],
+    ];
+    grid.innerHTML = rows.map(([lbl, keys]) => `<div class="kbd-row"><span>${esc(lbl)}</span><span>${keys}</span></div>`).join("");
+  }
+
   function applyLang(lang, persist = true) {
     ui.lang = lang === "en" ? "en" : "zh";
     if (persist) {
@@ -148,17 +177,64 @@
       try { localStorage.setItem("labtree_lang", ui.lang); } catch {}
     }
     document.documentElement.lang = ui.lang === "en" ? "en" : "zh-CN";
-    const langBtn = $("btn-lang");
-    if (langBtn) {
-      langBtn.textContent = ui.lang === "en" ? "中" : "EN";
-      langBtn.title = ui.lang === "en" ? "切换为中文界面 (l)" : "Switch to English UI (l)";
+    const langLbl = $("btn-lang-label");
+    if (langLbl) langLbl.textContent = ui.lang === "en" ? "🌐 切换中文" : "🌐 Switch to English";
+    const themeLbl = $("btn-theme-label");
+    if (themeLbl) {
+      themeLbl.textContent = ui.theme === "light"
+        ? L("🌙 深色研究主题", "🌙 Dark Research Theme")
+        : L("☀️ 浅色论文主题", "☀️ Light Paper Theme");
+    }
+    const topNew = $("btn-top-new-branch");
+    if (topNew) topNew.textContent = L("+ 新建", "+ New");
+    const memBtn = $("btn-memory");
+    if (memBtn) {
+      const sp = memBtn.querySelector(".tools-item-label");
+      if (sp) sp.textContent = L("🧠 记忆与体检", "🧠 Memory & Reflect");
     }
     const copyBtn = $("btn-copy-brief");
-    if (copyBtn) copyBtn.textContent = L("📋 简报", "📋 Brief");
+    if (copyBtn) {
+      const sp = copyBtn.querySelector(".tools-item-label");
+      if (sp) sp.textContent = L("📋 研究交接简报", "📋 Research Brief");
+    }
     const glossBtn = $("btn-glossary");
-    if (glossBtn) glossBtn.textContent = L("📖 术语", "📖 Glossary");
+    if (glossBtn) {
+      const sp = glossBtn.querySelector(".tools-item-label");
+      if (sp) sp.textContent = L("📖 术语词典", "📖 Glossary");
+    }
+    const sessMenuBtn = $("btn-sessions-menu");
+    if (sessMenuBtn) {
+      const sp = sessMenuBtn.querySelector(".tools-item-label");
+      if (sp) sp.textContent = L("👥 会话认领与交接", "👥 Sessions & Handoffs");
+    }
     const expBtn = $("btn-export");
-    if (expBtn) expBtn.textContent = L("导出", "Export");
+    if (expBtn) {
+      const sp = expBtn.querySelector(".tools-item-label");
+      if (sp) sp.textContent = L("⬇️ 导出离线 HTML", "⬇️ Export Offline HTML");
+    }
+    const kbdBtn = $("btn-shortcuts");
+    if (kbdBtn) {
+      const sp = kbdBtn.querySelector(".tools-item-label");
+      if (sp) sp.textContent = L("⌨️ 键盘快捷键", "⌨️ Keyboard Shortcuts");
+    }
+    const kbdTitle = $("kbd-modal-title");
+    if (kbdTitle) kbdTitle.textContent = L("⌨️ 键盘快捷键", "⌨️ Keyboard Shortcuts");
+    renderShortcutsGrid();
+    const bTitle = $("brief-modal-title");
+    if (bTitle) bTitle.textContent = L("📋 一页研究交接简报", "📋 One-Page Research Brief");
+    const bHint = $("brief-modal-hint");
+    if (bHint) bHint.textContent = L("可直接粘贴给新接手研究者、评审同事或下一轮 Agent 会话，同步主问题、基线、分支、关键信念与墓地红线。", "Paste directly into a coding agent session, review thread, or collaborator handoff to sync P0 goals, branches, beliefs, and Graveyard warnings.");
+    const bCopy = $("btn-brief-modal-copy");
+    if (bCopy) bCopy.textContent = L("📋 一键复制到剪贴板", "📋 Copy to Clipboard");
+    const bDone = $("btn-brief-modal-done");
+    if (bDone) bDone.textContent = L("关闭", "Close");
+    const gTitle = $("glossary-modal-title");
+    if (gTitle) gTitle.textContent = L("📖 项目术语与代号词典", "📖 Project Glossary & Terms");
+    const gSearch = $("glossary-search-input");
+    if (gSearch) gSearch.placeholder = L("搜索术语、代号或缩写...", "Search terms, aliases, or definitions...");
+    const bSearch = $("branch-search-input");
+    if (bSearch) bSearch.placeholder = L("搜索分支 / 依据 / 节点", "Search branches / nodes");
+
     const scTitle = $("scatter-title");
     if (scTitle) scTitle.textContent = L("帕累托权衡散点", "Pareto Trade-Off Scatter");
     const scHint = $("scatter-hint");
@@ -168,7 +244,7 @@
     const cardTitle = $("scorecard-title");
     if (cardTitle) cardTitle.textContent = L("视觉记分卡", "Visual Scorecard");
     const cardHint = $("scorecard-hint");
-    if (cardHint) cardHint.textContent = L("竖线为基线标尺 · 点击行下钻详情", "Vertical tick = baseline · click row to inspect");
+    if (cardHint) cardHint.textContent = L("勾选 2 行做 Diff · 点击行下钻详情", "Check 2 runs to diff · click row to inspect");
     if (ui.payload) renderAll();
   }
 
@@ -181,10 +257,11 @@
   function applyTheme(theme, persist = true) {
     ui.theme = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", ui.theme);
-    const btn = $("btn-theme");
-    if (btn) {
-      btn.textContent = ui.theme === "light" ? "🌙" : "☀️";
-      btn.title = ui.theme === "light" ? "切换为深色研究主题 (t)" : "切换为浅色论文主题 (t)";
+    const lbl = $("btn-theme-label");
+    if (lbl) {
+      lbl.textContent = ui.theme === "light"
+        ? L("🌙 深色研究主题", "🌙 Dark Research Theme")
+        : L("☀️ 浅色论文主题", "☀️ Light Paper Theme");
     }
     if (persist) {
       try { localStorage.setItem("labtree_theme", ui.theme); } catch {}
@@ -195,25 +272,63 @@
   function openShortcutsModal(open) {
     const el = $("kbd-modal-backdrop");
     if (!el) return;
+    if (open) renderShortcutsGrid();
     el.classList.toggle("open", Boolean(open));
     el.setAttribute("aria-hidden", open ? "false" : "true");
   }
 
-  function openBriefModal(open) {
+  let _cachedBriefText = "";
+
+  async function fetchResearchBrief(maxChars = 2400) {
+    if (!ui.staticMode) {
+      try {
+        const resp = await fetch(`/api/brief?max_chars=${encodeURIComponent(maxChars)}`, { cache: "no-store" });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data && typeof data.brief === "string") {
+            _cachedBriefText = data.brief;
+            return data.brief;
+          }
+        }
+      } catch {}
+    }
+    if (ui.payload && typeof ui.payload.brief_text === "string" && ui.payload.brief_text.trim()) {
+      _cachedBriefText = ui.payload.brief_text;
+      return ui.payload.brief_text;
+    }
+    const st = (ui.payload && ui.payload.state) || {};
+    const ns = getNorthStar();
+    const lines = [
+      `[${st.project || getMeta().project}] rev=${getRev()}`,
+      `P0: ${ns.p0_question || (getStory().hero_question) || "-"}`,
+    ];
+    for (const b of getBranches().slice(0, 8)) {
+      lines.push(`- ${b.id} [${normBranchStatus(b.status)}/${b.priority || "normal"}] ${b.title}`);
+    }
+    const graves = getNodes().filter(isGraveNode);
+    if (graves.length) {
+      lines.push(`Graveyard (DO NOT cite as valid): ${graves.slice(0, 6).map((n) => n.id).join(", ")}`);
+    }
+    _cachedBriefText = lines.join("\n");
+    return _cachedBriefText;
+  }
+
+  async function openBriefModal(open) {
     const el = $("brief-modal-backdrop");
     if (!el) return;
+    el.classList.toggle("open", Boolean(open));
+    el.setAttribute("aria-hidden", open ? "false" : "true");
     if (open) {
-      const text = buildClientBrief();
       const pre = $("brief-preview-text");
-      if (pre) pre.textContent = text;
       const badge = $("brief-meta-badge");
+      if (pre) pre.textContent = L("正在生成简报...", "Loading brief...");
+      const text = await fetchResearchBrief(2400);
+      if (pre) pre.textContent = text;
       if (badge) {
-        const estTok = Math.max(1, Math.round(text.length / 2.2));
+        const estTok = Math.max(1, Math.round(text.length / 3.2));
         badge.textContent = `${text.length} chars · ~${estTok} tok`;
       }
     }
-    el.classList.toggle("open", Boolean(open));
-    el.setAttribute("aria-hidden", open ? "false" : "true");
   }
 
   function _glossTextUnits(str) {
@@ -852,7 +967,7 @@
       "SVG", "PRE", "CODE", "BUTTON", "INPUT", "TEXTAREA", "SELECT",
       "A", "SCRIPT", "STYLE", "KBD", "SUMMARY",
     ]);
-    const SKIP_SEL = ".term-tip, .code-tag, .nav-tab, .pill, .period-chip, .owner-chip, .belief-pill-chip, .copy-mini-btn, .gloss-card, .bc-actions, .drawer-toc, .ov-svg-wrap, .ov-formula, .ov-copy-code, .cmp-delta, .bird-kpi-metric, svg";
+    const SKIP_SEL = ".term-tip, .code-tag, .nav-tab, .pill, .period-chip, .owner-chip, .belief-pill-chip, .copy-mini-btn, .gloss-card, .bc-actions, .drawer-toc, .ov-svg-wrap, .ov-formula, .ov-copy-code, .cmp-delta, .bird-kpi-metric, .bc-title, .bc-head-main, .hero-question, .bird-summary, svg";
 
     const termHits = new Map();
     const MAX_HITS_PER_TERM = 3;
@@ -1393,40 +1508,8 @@
   }
 
   function handleSelectionCheck() {
-    if (ui.staticMode) return;
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      if (!_pendingSel || !($("hl-sel-note-input"))) hideSelBar();
-      return;
-    }
-    const range = sel.getRangeAt(0);
-    const quote = stripLoneSurrogates(sel.toString()).trim();
-    if (quote.length < 2 || quote.length > 600) {
-      hideSelBar();
-      return;
-    }
-    const startScope = resolveSelectionScope(range.startContainer);
-    const endScope = resolveSelectionScope(range.endContainer);
-    if (!startScope || !endScope || startScope.rootEl !== endScope.rootEl) {
-      hideSelBar();
-      return;
-    }
-    const rect = range.getBoundingClientRect();
-    if (!rect || (rect.width < 2 && rect.height < 2)) {
-      hideSelBar();
-      return;
-    }
-    const { prefix, suffix } = extractPrefixSuffix(startScope.rootEl, range, quote);
-    _pendingSel = {
-      tab: startScope.tab,
-      scope_kind: startScope.scope_kind,
-      scope_id: startScope.scope_id,
-      quote,
-      prefix,
-      suffix,
-      rect,
-    };
-    renderSelBar(rect, false, "amber");
+    // Global text-selection popup intentionally disabled in v0.3 so selecting/copying text is never interrupted.
+    return;
   }
 
   function showMarkPopover(markEl) {
@@ -2319,28 +2402,35 @@
     $("tab-label-ops").textContent = meta.tab_labels.ops || DEFAULT_META.tab_labels.ops;
 
     const glossBtn = $("btn-glossary");
-    if (glossBtn) glossBtn.style.display = getGlossary().length > 0 ? "inline-flex" : "none";
+    if (glossBtn) glossBtn.style.display = getGlossary().length > 0 ? "flex" : "none";
     const hlBtn = $("btn-highlights");
     const hlBadge = $("hl-count-badge");
     if (hlBtn) {
       const hlTotal = getHighlightedBranches().length + getHighlightedNodes().length + getTextHighlights().length;
       hlBtn.classList.toggle("has-hl", hlTotal > 0);
       const lblEl = hlBtn.querySelector(".hl-btn-label");
-      if (lblEl) lblEl.textContent = L("高亮", "Highlights");
+      if (lblEl) lblEl.textContent = L("★ 重点收藏", "★ Starred Focus");
       if (hlBadge) {
         hlBadge.style.display = hlTotal > 0 ? "inline-flex" : "none";
         hlBadge.textContent = String(hlTotal);
       }
     }
     const langBtn = $("btn-lang");
-    if (langBtn) langBtn.style.display = meta.hide_lang_toggle ? "none" : "inline-flex";
+    if (langBtn) langBtn.style.display = meta.hide_lang_toggle ? "none" : "flex";
 
     if (!ui.refreshing) {
-      $("refresh-label").textContent = meta.refresh_button_label || DEFAULT_META.refresh_button_label;
+      $("refresh-label").textContent = meta.refresh_button_label || L("同步", "Sync");
     }
 
+    const sessPill = $("btn-sessions");
+    if (sessPill) {
+      sessPill.style.display = activeSessions.length > 0 ? "inline-flex" : "none";
+    }
     $("sessions-pill-text").textContent = L(`${activeSessions.length} 活跃会话`, `${activeSessions.length} Active`);
     $("sessions-stale-dot").style.display = hasStaleSession ? "inline-block" : "none";
+
+    const topNewBtn = $("btn-top-new-branch");
+    if (topNewBtn) topNewBtn.style.display = ui.staticMode ? "none" : "inline-flex";
 
     const staticPill = $("static-pill");
     if (ui.staticMode) {
@@ -2352,7 +2442,7 @@
     } else {
       staticPill.style.display = "none";
       $("btn-refresh").disabled = ui.refreshing;
-      $("btn-export").style.display = "inline-flex";
+      $("btn-export").style.display = "flex";
     }
 
     const ghostDot = $("ops-ghost-dot");
@@ -2396,29 +2486,33 @@
     }
   }
 
-  /* ---------- Optimizer-Inspired Deterministic Diagnostics Engine (Zero-LLM, Offline Parity) ---------- */
-  const DEFAULT_EXPLORATION_AXES = [
-    { id: "base_model", label: "基座模型", en: "Base Model", desc: "底层预训练/微调基座更换与规模跃迁" },
-    { id: "algorithm",  label: "训练算法", en: "Algorithm", desc: "优化器、损失函数、KL 约束与更新配方" },
-    { id: "data",       label: "数据与题池", en: "Data & Pool", desc: "训练题池扩充、清洗、回放配比与合成数据" },
-    { id: "protocol",   label: "推理协议与预算", en: "Protocol / Budget", desc: "步数上限、输出截断、多阶段协作与采样协议" },
-    { id: "policy",     label: "路由与协同策略", en: "Policy / Routing", desc: "选审策略、动态路由阈值与子代理分工" },
-    { id: "infra",      label: "工程与安全护栏", en: "Infra & Safety", desc: "超时回退、异步并发、容器隔离与流式稳定性" },
-    { id: "eval",       label: "评测与口径校准", en: "Eval & Calibration", desc: "留出集防泄漏、统计门控、基准清洗与归因审计" },
-  ];
-
-  const OPT_STOPWORDS = new Set([
-    "模型", "实验", "基线", "评测", "通过", "效果", "结果", "测试", "方案", "分支",
-    "任务", "数据", "训练", "推理", "验证", "策略", "问题", "方法", "系统", "状态",
-    "对比", "评估", "指标", "样本", "分数", "成本", "时间", "运行", "阶段", "版本",
-    "model", "test", "eval", "run", "base", "task", "data", "train", "branch",
-    "baseline", "result", "score", "metric", "experiment", "policy", "check", "with",
-    "from", "that", "this", "only", "still", "next", "after", "before", "into",
-  ]);
+  /* ---------- Server-Computed Research Diagnostics (Single Source of Truth in labtree/memory.py) ---------- */
+  function getServerDiagnostics() {
+    const d = ui.payload && ui.payload.diagnostics;
+    return (d && typeof d === "object") ? d : null;
+  }
 
   function getExplorationAxes() {
+    const diag = getServerDiagnostics();
+    if (diag && Array.isArray(diag.axes_defs) && diag.axes_defs.length) {
+      return diag.axes_defs.map((a) => ({
+        id: String(a.id || "").trim().toLowerCase(),
+        label: String(a.label || a.id),
+        en: String(a.en || a.label || a.id),
+        desc: String(a.desc || ""),
+      }));
+    }
     const raw = ui.payload && ui.payload.state && ui.payload.state.exploration_axes;
-    const list = (Array.isArray(raw) && raw.length) ? raw : DEFAULT_EXPLORATION_AXES;
+    const fallback = [
+      { id: "model",     label: "模型架构",   en: "Model / Arch",      desc: "Backbone, architecture, or scale changes" },
+      { id: "data",      label: "数据与特征", en: "Data / Features",   desc: "Dataset filtering, augmentation, or mixing" },
+      { id: "objective", label: "目标与损失", en: "Objective / Loss",  desc: "Loss function, reward shaping, or regularization" },
+      { id: "hparam",    label: "超参与预算", en: "Hyperparams",       desc: "Learning rate, batch size, token/time budgets" },
+      { id: "strategy",  label: "策略与编排", en: "Strategy / Policy", desc: "Routing, prompting, decoding, or search policy" },
+      { id: "infra",     label: "工程与系统", en: "Infra / Systems",   desc: "Runtime stability, concurrency, or sandbox fixes" },
+      { id: "eval",      label: "评测与口径", en: "Eval / Metrics",    desc: "Held-out splits, leak audits, statistical gates" },
+    ];
+    const list = (Array.isArray(raw) && raw.length) ? raw : fallback;
     return list.filter((a) => a && a.id).map((a) => ({
       id: String(a.id).trim().toLowerCase(),
       label: String(a.label || a.id),
@@ -2431,30 +2525,6 @@
     const k = String(axisId || "").trim().toLowerCase();
     const hit = getExplorationAxes().find((a) => a.id === k);
     return hit ? L(hit.label, hit.en) : k;
-  }
-
-  function _extractDomainTokens(text) {
-    const s = String(text || "");
-    const out = new Set();
-    const asc = s.match(/[A-Za-z0-9][A-Za-z0-9._/-]*/g) || [];
-    for (const raw of asc) {
-      const tok = raw.toLowerCase().replace(/^[._/-]+|[._/-]+$/g, "");
-      if (tok.length >= 2 && !/^\d+$/.test(tok) && !OPT_STOPWORDS.has(tok)) out.add(tok);
-      const parts = tok.split(/[._/-]+/);
-      if (parts.length > 1) {
-        for (const p of parts) {
-          if (p.length >= 2 && !/^\d+$/.test(p) && !OPT_STOPWORDS.has(p)) out.add(p);
-        }
-      }
-    }
-    const cjkRuns = s.match(/[\u4e00-\u9fff]{2,}/g) || [];
-    for (const run of cjkRuns) {
-      for (let i = 0; i < run.length - 1; i++) {
-        const bg = run.slice(i, i + 2);
-        if (!OPT_STOPWORDS.has(bg)) out.add(bg);
-      }
-    }
-    return out;
   }
 
   /* ① SGD Signal-to-Noise Badge (Zero fabricated p/std; preserves effectiveDenom) */
@@ -2519,74 +2589,30 @@
     return `<span class="snr-pill snr-${esc(sig.tier)} mono" title="${esc(tipParts.join(" · "))}">${info.icon} ${L(info.zh, info.en)}${esc(suffix)}</span>`;
   }
 
-  /* ④ Muon Orthogonal Coverage & Collinearity Detector */
-  function computeMuonCoverage() {
-    const branches = getBranches();
-    const beliefs = getBeliefs();
-    const defs = getExplorationAxes();
-    const axisMap = new Map();
-    const order = [];
-    for (const ad of defs) {
-      order.push(ad.id);
-      axisMap.set(ad.id, {
-        ...ad,
-        total: 0, completed: 0, running: 0, planned: 0,
-        positive: 0, diminishing: 0, branchIds: [], dots: [],
-      });
+  /* Server-backed exploration coverage reader (single source of truth in labtree/memory.py) */
+  function getCoverageDiagnostics() {
+    const diag = getServerDiagnostics();
+    if (diag && diag.coverage && Array.isArray(diag.coverage.axes)) {
+      const cov = diag.coverage;
+      const axes = cov.axes.map((ax) => ({
+        ...ax,
+        dots: Array.isArray(ax.dots) ? ax.dots : [],
+      }));
+      return {
+        hasAxes: Boolean(cov.has_axes || cov.has_axes_tagged || Number(cov.tagged_branches || 0) > 0),
+        tagged: Number(cov.tagged_branches || 0),
+        totalBranches: Number(cov.total_branches || getBranches().length),
+        covered: Number(cov.covered_count ?? cov.covered ?? 0),
+        totalAxes: Number(cov.total_axes || axes.length),
+        collinear: axes.filter((a) => a.status === "collinear"),
+        blank: axes.filter((a) => a.status === "blank"),
+        axes,
+      };
     }
-    const negBelBranches = new Set();
-    for (const bel of beliefs) {
-      if (bel.status === "refuted" || bel.status === "weakened") {
-        (bel.branch_ids || []).forEach((bid) => negBelBranches.add(String(bid)));
-      }
-    }
-    let tagged = 0;
-    for (const br of branches) {
-      const st = normBranchStatus(br.status);
-      const bAxes = Array.isArray(br.axes) ? br.axes.map((x) => String(x).trim().toLowerCase()).filter(Boolean) : [];
-      if (!bAxes.length) continue;
-      tagged += 1;
-      const isDim = st === "failed" || st === "abandoned" || (st === "paused" && br.hygiene_status !== "parked_intentional") || negBelBranches.has(br.id);
-      const isPos = st === "completed" && !isDim;
-      for (const aid of bAxes) {
-        if (!axisMap.has(aid)) {
-          order.push(aid);
-          axisMap.set(aid, { id: aid, label: aid, en: aid, desc: "", total: 0, completed: 0, running: 0, planned: 0, positive: 0, diminishing: 0, branchIds: [], dots: [] });
-        }
-        const slot = axisMap.get(aid);
-        slot.total += 1;
-        if (!slot.branchIds.includes(br.id)) slot.branchIds.push(br.id);
-        if (st === "completed") slot.completed += 1;
-        else if (st === "running") slot.running += 1;
-        else if (st === "planned" || st === "paused") slot.planned += 1;
-        if (isPos) slot.positive += 1;
-        if (isDim) slot.diminishing += 1;
-        slot.dots.push(st === "running" ? "var(--sky)" : (isPos ? "var(--emerald)" : (isDim ? "var(--rose)" : "var(--indigo)")));
-      }
-    }
-    const denom = Math.max(1, tagged);
-    const axes = [];
-    const collinear = [];
-    const blank = [];
-    let covered = 0;
-    for (const aid of order) {
-      const slot = axisMap.get(aid);
-      slot.share = tagged > 0 ? slot.total / denom : 0;
-      if (slot.total >= 3 && (slot.diminishing >= 2 || (slot.share >= 0.4 && slot.diminishing >= 1))) {
-        slot.status = "collinear";
-        collinear.push(slot);
-      } else if (slot.positive >= 1 && slot.diminishing === 0) {
-        slot.status = "breakthrough";
-      } else if (slot.total === 0 || slot.completed === 0) {
-        slot.status = "blank";
-        blank.push(slot);
-      } else {
-        slot.status = "balanced";
-      }
-      if (slot.completed > 0 || slot.running > 0) covered += 1;
-      axes.push(slot);
-    }
-    return { hasAxes: tagged > 0, tagged, totalBranches: branches.length, covered, totalAxes: axes.length, collinear, blank, axes };
+    const defs = getExplorationAxes().map((ad) => ({
+      ...ad, total: 0, completed: 0, running: 0, planned: 0, positive: 0, diminishing: 0, share: 0, status: "blank", dots: [],
+    }));
+    return { hasAxes: false, tagged: 0, totalBranches: getBranches().length, covered: 0, totalAxes: defs.length, collinear: [], blank: defs, axes: defs };
   }
 
   /* ③ AdamW Step-Plan Ranking (NO fake decimal ROI shown in UI; plain-language tier only!) */
@@ -2670,353 +2696,62 @@
     return { hops, label, tone };
   }
 
-  /* ② Nesterov Pre-Flight Trap Matching (Strict 3-Tier Priority: Explicit -> Lineage -> Guarded Lexical <=2) */
-  function computeNesterovPreflight(branch) {
+  /* Server-backed Pre-Flight & Hygiene readers (never surface pre-flight alerts on completed/abandoned/failed branches) */
+  function getAllPreflightWarnings() {
+    const diag = getServerDiagnostics();
+    const list = (diag && Array.isArray(diag.preflight)) ? diag.preflight : [];
+    const bMap = getBranchMap();
+    return list.filter((w) => {
+      if (!w || !w.branch_id) return false;
+      const br = bMap.get(w.branch_id);
+      if (!br) return false;
+      const st = normBranchStatus(br.status);
+      return st === "running" || st === "planned" || st === "paused";
+    });
+  }
+
+  function getBranchPreflightWarnings(branch) {
     if (!branch) return [];
-    const bMap = getBranchMap();
-    const nodeMap = getNodeMap();
-    const beliefs = getBeliefs();
-    const graveNodes = getNodes().filter(isGraveNode);
-    const negBeliefs = beliefs.filter((bel) => bel.status === "refuted" || bel.status === "weakened");
-
-    const pf = (branch.preflight && typeof branch.preflight === "object") ? branch.preflight : {};
-    const checked = new Set(Array.isArray(pf.checked_traps) ? pf.checked_traps.map(String) : []);
-    const explicitWarns = Array.isArray(pf.warnings) ? pf.warnings.filter((w) => w && typeof w === "object") : [];
-
-    const items = [];
-    const seenRefs = new Set();
-
-    // Priority 1: Explicit branch.preflight.warnings
-    for (const w of explicitWarns) {
-      const refId = String(w.ref_id || "");
-      if (refId) seenRefs.add(refId);
-      items.push({
-        branch_id: branch.id,
-        branch_title: branch.title || branch.id,
-        ref_id: refId,
-        ref_kind: w.ref_kind || "belief",
-        severity: w.severity || "warn",
-        source: "explicit",
-        note: String(w.note || ""),
-      });
-    }
-
-    // Priority 2: Lineage hits (self + ancestors)
-    const ancIds = [];
-    let cur = branch;
-    const guard = new Set();
-    while (cur && !guard.has(cur.id)) {
-      guard.add(cur.id);
-      ancIds.push(cur.id);
-      cur = cur.parent_id ? bMap.get(cur.parent_id) : null;
-    }
-    const ancSet = new Set(ancIds);
-    for (const bel of negBeliefs) {
-      if (!bel.id || seenRefs.has(bel.id) || checked.has(bel.id)) continue;
-      if ((bel.branch_ids || []).some((bid) => ancSet.has(bid))) {
-        seenRefs.add(bel.id);
-        items.push({
-          branch_id: branch.id,
-          branch_title: branch.title || branch.id,
-          ref_id: bel.id,
-          ref_kind: "belief",
-          severity: bel.status === "refuted" ? "blocker" : "warn",
-          source: "lineage",
-          note: String(bel.claim || "").slice(0, 140),
-        });
-      }
-    }
-    for (const abid of ancIds) {
-      const ab = bMap.get(abid);
-      if (!ab) continue;
-      for (const nid of (ab.node_ids || [])) {
-        const nd = nodeMap.get(nid);
-        if (nd && isGraveNode(nd) && !seenRefs.has(nid) && !checked.has(nid)) {
-          seenRefs.add(nid);
-          items.push({
-            branch_id: branch.id,
-            branch_title: branch.title || branch.id,
-            ref_id: nid,
-            ref_kind: "graveyard",
-            severity: "warn",
-            source: "lineage",
-            note: String(nd.graveyard_reason || plainName(nd)).slice(0, 140),
-          });
-        }
-      }
-    }
-
-    // Priority 3: Lexical overlap fallback ONLY when branch has NO explicit preflight warnings (cap <= 2)
-    if (explicitWarns.length === 0) {
-      const brToks = _extractDomainTokens(`${branch.title || ""} ${formatBranchRationale(branch)} ${formatBranchChanges(branch)} ${branch.decision_gate || ""}`);
-      let autoCnt = 0;
-      if (brToks.size >= 2) {
-        for (const gn of graveNodes) {
-          if (autoCnt >= 2) break;
-          if (!gn.id || seenRefs.has(gn.id) || checked.has(gn.id)) continue;
-          const ovt = (gn.old_vs_truth && typeof gn.old_vs_truth === "object") ? gn.old_vs_truth : {};
-          const gToks = _extractDomainTokens(`${plainName(gn)} ${gn.graveyard_reason || ""} ${ovt.truth || ""}`);
-          const shared = [...brToks].filter((t) => gToks.has(t));
-          if (shared.length >= 2) {
-            seenRefs.add(gn.id);
-            items.push({
-              branch_id: branch.id,
-              branch_title: branch.title || branch.id,
-              ref_id: gn.id,
-              ref_kind: "graveyard",
-              severity: "warn",
-              source: "auto_hint",
-              note: `${L("自动提示", "Auto hint")} (${shared.slice(0, 3).join(", ")})：${String(gn.graveyard_reason || plainName(gn)).slice(0, 105)}`,
-            });
-            autoCnt += 1;
-          }
-        }
-        for (const bel of negBeliefs) {
-          if (autoCnt >= 2) break;
-          if (!bel.id || seenRefs.has(bel.id) || checked.has(bel.id)) continue;
-          const bToks = _extractDomainTokens(`${bel.claim || ""} ${(bel.tags || []).join(" ")}`);
-          const shared = [...brToks].filter((t) => bToks.has(t));
-          if (shared.length >= 2) {
-            seenRefs.add(bel.id);
-            items.push({
-              branch_id: branch.id,
-              branch_title: branch.title || branch.id,
-              ref_id: bel.id,
-              ref_kind: "belief",
-              severity: "warn",
-              source: "auto_hint",
-              note: `${L("自动提示", "Auto hint")} (${shared.slice(0, 3).join(", ")})：${String(bel.claim || "").slice(0, 105)}`,
-            });
-            autoCnt += 1;
-          }
-        }
-      }
-    }
-    return items;
+    const st = normBranchStatus(branch.status);
+    if (st === "completed" || st === "abandoned" || st === "failed") return [];
+    return getAllPreflightWarnings().filter((w) => w.branch_id === branch.id);
   }
 
-  function computeAllPreflightWarnings() {
-    const out = [];
-    for (const b of getBranches()) {
-      const st = normBranchStatus(b.status);
-      if (st === "running" || st === "planned" || st === "paused") {
-        out.push(...computeNesterovPreflight(b));
-      }
-    }
-    const rank = { blocker: 0, warn: 1, info: 2 };
-    out.sort((a, b) => (rank[a.severity] ?? 2) - (rank[b.severity] ?? 2));
-    return out;
+  function getHygieneItems() {
+    const diag = getServerDiagnostics();
+    return (diag && Array.isArray(diag.hygiene)) ? diag.hygiene : [];
   }
 
-  /* ③ AdamW Weight Decay Hygiene: Strictly 5 high-SNR smells clocked off state.updated_at */
-  function computeWeightDecayItems() {
-    const state = (ui.payload && ui.payload.state) || {};
-    const branches = getBranches();
-    const bMap = getBranchMap();
-    const nodes = getNodes();
-    const nodeMap = getNodeMap();
-    const beliefs = getBeliefs();
-    const sessions = getSessions();
-    const sessMap = getSessionMap();
-    const graveIds = new Set(nodes.filter(isGraveNode).map((n) => n.id));
-    const refTs = Date.parse(state.updated_at || "");
-    const pm = getMeta().primary_metric;
-    const compKey = pm.completed_key || "completed";
-
-    const items = [];
-
-    // 1. graveyard_leak
-    for (const bel of beliefs) {
-      const badSup = (bel.supporting_nodes || []).filter((nid) => graveIds.has(nid));
-      if (badSup.length && bel.status !== "refuted" && bel.status !== "superseded") {
-        items.push({
-          kind: "graveyard_leak",
-          severity: "blocker",
-          target_kind: "belief",
-          target_id: bel.id,
-          branch_id: (bel.branch_ids || [])[0] || null,
-          title: L(`信念 ${bel.id} 引用了墓地节点 ${badSup.join(", ")}`, `Belief ${bel.id} cites graveyard node ${badSup.join(", ")}`),
-          action: L("降级为 weakened/refuted 或移除无效支持节点", "Downgrade belief or drop invalidated node"),
-        });
-      }
-    }
-    for (const br of branches) {
-      const st = normBranchStatus(br.status);
-      if (st !== "running" && st !== "planned" && st !== "paused") continue;
-      const bad = (br.node_ids || []).filter((nid) => graveIds.has(nid));
-      if (bad.length) {
-        items.push({
-          kind: "graveyard_leak",
-          severity: "info",
-          target_kind: "branch",
-          target_id: br.id,
-          branch_id: br.id,
-          title: L(`分支「${br.title}」仍关联已作废节点 ${bad.join(", ")}`, `Branch "${br.title}" still links graveyard ${bad.join(", ")}`),
-          action: L("确认仅作反面对照，否则从活跃列表移出", "Verify counter-example role or unlink"),
-        });
-      }
-    }
-
-    // 2. belief_drift
-    for (const bel of beliefs) {
-      const sup = bel.supporting_nodes || [];
-      const con = bel.contradicting_nodes || [];
-      if (con.length && !sup.length && (bel.status === "supported" || bel.status === "hypothesis" || bel.status === "weakened")) {
-        items.push({
-          kind: "belief_drift",
-          severity: "warn",
-          target_kind: "belief",
-          target_id: bel.id,
-          branch_id: (bel.branch_ids || [])[0] || null,
-          title: L(`信念 ${bel.id} 仅存反证 (${con.join(", ")}) 却仍停在 ${bel.status}`, `Belief ${bel.id} has only contradicting evidence (${con.join(", ")})`),
-          action: L("衰减状态为 refuted 或补充正例证据", "Decay to refuted or add supporting evidence"),
-        });
-      }
-      const unrunSup = sup.filter((nid) => {
-        const nd = nodeMap.get(nid);
-        if (!nd) return false;
-        const comp = nd.metrics && nd.metrics[compKey];
-        return nd.status === "planned" || ((nd.status === "paused" || nd.status === "queued") && (!isNum(comp) || comp <= 0));
-      });
-      if (unrunSup.length) {
-        items.push({
-          kind: "belief_drift",
-          severity: "warn",
-          target_kind: "belief",
-          target_id: bel.id,
-          branch_id: (bel.branch_ids || [])[0] || null,
-          title: L(`信念 ${bel.id} 将未运行节点 ${unrunSup.join(", ")} 当作实证支持`, `Belief ${bel.id} cites unrun node ${unrunSup.join(", ")} as proof`),
-          action: L("移出 supporting_nodes，改标为静态审计依据", "Remove unrun node from supporting_nodes"),
-        });
-      }
-    }
-
-    // 3. zombie_branch (strictly skip hygiene_status === "parked_intentional")
-    for (const br of branches) {
-      const st = normBranchStatus(br.status);
-      if (st !== "paused" && st !== "planned") continue;
-      if (br.hygiene_status === "parked_intentional") continue;
-      const parent = br.parent_id ? bMap.get(br.parent_id) : null;
-      if (!parent || normBranchStatus(parent.status) !== "completed") continue;
-      const anyProg = (br.node_ids || []).some((nid) => {
-        const nd = nodeMap.get(nid);
-        if (!nd) return false;
-        const comp = nd.metrics && nd.metrics[compKey];
-        return nd.status === "completed" || nd.status === "done" || nd.status === "running" || (isNum(comp) && comp > 0);
-      });
-      if (!anyProg && (br.priority === "low" || br.priority === "normal")) {
-        items.push({
-          kind: "zombie_branch",
-          severity: "warn",
-          target_kind: "branch",
-          target_id: br.id,
-          branch_id: br.id,
-          title: L(`滞留分支「${br.title}」(${st}, 0 进展)，父分支已完成`, `Stalled branch "${br.title}" (${st}, 0 progress) after completed parent`),
-          action: L("启动验证、归档关闭，或标为「有意暂缓」", "Start, archive, or mark parked_intentional"),
-        });
-      }
-    }
-
-    // 4. stale_node_label
-    for (const nd of nodes) {
-      if (isGraveNode(nd)) continue;
-      const st = String(nd.status || "");
-      const comp = nd.metrics && nd.metrics[compKey];
-      const isZeroIdle = (st === "planned" || st === "paused") && (!isNum(comp) || comp <= 0);
-      const isTerminal = st === "completed" || st === "done" || st === "stopped";
-      const conf = String(nd.confidence || "");
-      const clbl = String(nd.confidence_label || "");
-      if ((isTerminal || isZeroIdle) && (conf === "live" || /实时|运行中|刚纳管/.test(clbl))) {
-        items.push({
-          kind: "stale_node_label",
-          severity: "warn",
-          target_kind: "node",
-          target_id: nd.id,
-          title: L(`节点 ${nd.id} (${st}) 仍挂过期标记 ${conf || "-"} / ${clbl || "-"}`, `Node ${nd.id} (${st}) still has stale live label`),
-          action: L("修正为 verified/planned 并清理陈旧文案", "Update confidence & clear stale live wording"),
-        });
-      }
-    }
-
-    // 5. stale_session (clocked off state.updated_at for offline snapshot parity)
-    for (const br of branches) {
-      if (!br.owner_session_id) continue;
-      const sess = sessMap.get(br.owner_session_id);
-      if (sess && (sess.status === "handed_off" || sess.status === "closed")) {
-        items.push({
-          kind: "stale_session",
-          severity: "warn",
-          target_kind: "branch",
-          target_id: br.id,
-          branch_id: br.id,
-          title: L(`分支「${br.title}」仍归属已结束会话 ${br.owner_session_id} (${sess.status})`, `Branch "${br.title}" still owned by ${sess.status} session ${br.owner_session_id}`),
-          action: L("清空或交接给当前活跃会话", "Clear or hand off owner_session_id"),
-        });
-      }
-    }
-    if (!Number.isNaN(refTs)) {
-      for (const s of sessions) {
-        if (s.status !== "active") continue;
-        const hbTs = Date.parse(s.last_heartbeat_at || s.claimed_at || "");
-        if (!Number.isNaN(hbTs) && isNum(s.ttl_sec) && (refTs - hbTs) / 1000 > s.ttl_sec) {
-          items.push({
-            kind: "stale_session",
-            severity: "warn",
-            target_kind: "session",
-            target_id: s.session_id,
-            title: L(`会话 ${s.session_id} 心跳已超期`, `Session ${s.session_id} heartbeat expired`),
-            action: L("在会话面板续约或释放", "Renew or release session"),
-          });
-        }
-      }
-    }
-
-    const rank = { blocker: 0, warn: 1, info: 2 };
-    items.sort((a, b) => (rank[a.severity] ?? 2) - (rank[b.severity] ?? 2));
-    return items;
+  function isDiagPanelOpen() {
+    return ui.diagOpen === true;
   }
 
-  function hasOptimizerData(muon, preflightAll, decayAll) {
-    if (muon && muon.hasAxes) return true;
-    if (Array.isArray(preflightAll) && preflightAll.length > 0) return true;
-    if (Array.isArray(decayAll) && decayAll.length > 0) return true;
-    const st = (ui.payload && ui.payload.state) || {};
-    if (Array.isArray(st.exploration_axes) && st.exploration_axes.length > 0) return true;
-    return getBranches().some((b) => Boolean(b && (b.step_plan || b.preflight)));
-  }
-
-  function isDiagPanelOpen(muon, preflightAll, decayAll) {
-    if (ui.diagOpen === true) return true;
-    if (ui.diagOpen === false) return false;
-    return hasOptimizerData(muon, preflightAll, decayAll);
-  }
-
-  function renderTreeDiagPanel(muon, preflightAll, decayAll, nodeMap) {
-    if (!isDiagPanelOpen(muon, preflightAll, decayAll)) return "";
+  function renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap) {
+    if (!isDiagPanelOpen()) return "";
     const branches = getBranches();
     const tabDefs = [
-      { key: "axes",     label: L("🧭 正交维度", "🧭 Orthogonal Axes"), cnt: `${muon.covered}/${muon.totalAxes}` },
+      { key: "axes",     label: L("🧭 覆盖维度", "🧭 Coverage"), cnt: `${coverage.covered}/${coverage.totalAxes}` },
       { key: "purpose",  label: L("🎯 实验目的与结论", "🎯 Purposes & Takeaways"), cnt: branches.length },
       { key: "step",     label: L("📊 成本收益与止损", "📊 Step Plan & Gates"), cnt: branches.filter((b) => { const s = normBranchStatus(b.status); return s === "running" || s === "planned" || Boolean(b.step_plan); }).length },
-      { key: "momentum", label: L("🔭 动量与避坑", "🔭 Momentum & Traps"), cnt: preflightAll.length },
-      { key: "decay",    label: L("🧹 衰减清理", "🧹 Weight Decay"), cnt: decayAll.length },
+      { key: "momentum", label: L("🔭 动量与预检避坑", "🔭 Trajectory & Pre-flight"), cnt: preflightAll.length },
+      { key: "decay",    label: L("🧹 健康清理", "🧹 Hygiene"), cnt: hygieneAll.length },
     ];
 
     let bodyHtml = "";
     if (ui.diagTab === "axes") {
-      if (!muon.hasAxes) {
-        bodyHtml = `<div class="diag-insight-line">${L("当前项目尚未给分支标注探索维度 (axes)。点击任意分支「编辑」即可 1 键打标，自动检测过密共线与正交空白。", "No branches tagged with exploration axes yet. Edit any branch to tag axes and detect collinearity.")}</div>`;
+      if (!coverage.hasAxes) {
+        bodyHtml = `<div class="diag-insight-line">${L("当前项目尚未给分支标注探索维度 (axes)。点击任意分支「编辑」即可打标，自动检测过度集中与未探索空白。", "No branches tagged with exploration axes yet. Edit any branch to tag axes and inspect coverage gaps.")}</div>`;
       } else {
-        const colNames = muon.collinear.map((a) => L(a.label, a.en)).join(" / ");
-        const blkNames = muon.blank.map((a) => L(a.label, a.en)).join(" / ");
+        const colNames = coverage.collinear.map((a) => L(a.label, a.en)).join(" / ");
+        const blkNames = coverage.blank.map((a) => L(a.label, a.en)).join(" / ");
         const insight = [
-          colNames ? L(`🔴 过密共线：${colNames}（同轴多支边际递减或占比 ≥40%）`, `🔴 Collinear: ${colNames}`) : L("✓ 暂无过密共线轴", "✓ No collinear cluster"),
-          blkNames ? L(`🔵 正交空白：${blkNames}`, `🔵 Unexplored: ${blkNames}`) : L("✓ 全部维度已有实测覆盖", "✓ All axes covered"),
+          colNames ? L(`🔴 过度集中：${colNames}（同维多支边际递减或占比 ≥40%）`, `🔴 Over-concentrated: ${colNames}`) : L("✓ 暂无过度集中维度", "✓ No over-concentrated axis"),
+          blkNames ? L(`🔵 尚未探索：${blkNames}`, `🔵 Unexplored: ${blkNames}`) : L("✓ 全部维度已有实测覆盖", "✓ All axes covered"),
         ].join(" · ");
         const stBadge = {
-          collinear:    { zh: "🔴 过密共线", en: "🔴 Collinear", cls: "pill-failed" },
+          collinear:    { zh: "🔴 过度集中", en: "🔴 Over-concentrated", cls: "pill-failed" },
           breakthrough: { zh: "🟢 已突破",   en: "🟢 Breakthrough", cls: "pill-done" },
-          blank:        { zh: "🔵 正交空白", en: "🔵 Blank", cls: "pill-planned" },
+          blank:        { zh: "🔵 未探索",   en: "🔵 Unexplored", cls: "pill-planned" },
           balanced:     { zh: "⚪ 均衡推进", en: "⚪ Balanced", cls: "pill-muted" },
         };
         let axisStripHtml = "";
@@ -3045,13 +2780,13 @@
                       </button>`;
                   }).join("")}
                 </div>
-              ` : `<div class="axis-strip-empty">${L("该维度尚无实测分支（正交空白）", "No branches tested on this axis yet (orthogonal gap).")}</div>`}
+              ` : `<div class="axis-strip-empty">${L("该维度尚无实测分支（未探索空白）", "No branches tested on this axis yet (unexplored gap).")}</div>`}
             </div>`;
         }
         bodyHtml = `
-          <div class="diag-insight-line">${esc(insight)} <span style="color:var(--text-3);">· ${L("点击任意轴卡筛选分支树并展开该维度实验目的速览", "Click any axis card to filter the tree & preview branch purposes")}</span></div>
+          <div class="diag-insight-line">${esc(insight)} <span style="color:var(--text-3);">· ${L("点击任意维度卡筛选分支树并预览目的", "Click any axis card to filter the tree & preview branch purposes")}</span></div>
           <div class="axis-grid">
-            ${muon.axes.map((ax) => {
+            ${coverage.axes.map((ax) => {
               const sb = stBadge[ax.status] || stBadge.balanced;
               const isAct = ui.axisFilter === ax.id;
               return `
@@ -3062,7 +2797,7 @@
                   </div>
                   <div class="axis-card-meta mono">
                     <span>${ax.total} ${L("支", "br")} · ${ax.completed}${L("完", "d")}/${ax.running}${L("跑", "r")}/${ax.planned}${L("待", "p")}</span>
-                    <span>${Math.round(ax.share * 100)}%</span>
+                    <span>${Math.round((ax.share || 0) * 100)}%</span>
                   </div>
                   <div class="axis-dots">
                     ${ax.dots.length ? ax.dots.map((c) => `<span class="axis-dot" style="background:${c};"></span>`).join("") : `<span style="font-size:10px;color:var(--text-3);">${L("尚未实测", "Untested")}</span>`}
@@ -3164,7 +2899,7 @@
         bodyHtml = `<div class="diag-insight-line">${L("暂无进行中或待启动的候选分支。", "No active or planned candidate branches.")}</div>`;
       } else {
         bodyHtml = `
-          <div class="diag-insight-line">${L("按预期收益 / 成本 / 风险分档排序（拒绝伪精确小数，直接展示实验目的、真实收益预期、成本与 4 段式止损回滚门控；缺项标「待补录」）。", "Candidates grouped by qualitative gain/cost/risk tier with purpose and 4-stage warmup → full step → stop-loss → rollback gates.")}</div>
+          <div class="diag-insight-line">${L("按预期收益 / 成本 / 风险分档排序，展示实验目的、成本与 4 段式止损回滚门控。", "Candidates grouped by qualitative gain/cost/risk tier with 4-stage warmup → full step → stop-loss → rollback gates.")}</div>
           <div class="step-list">
             ${cands.map(({ b, v }) => {
               const sp = (b.step_plan && typeof b.step_plan === "object") ? b.step_plan : {};
@@ -3213,7 +2948,7 @@
                 const hb = bMapLocal.get(h.id);
                 const hPurp = hb ? getBranchPurpose(hb) : "";
                 const hTk = hb ? getBranchTakeaway(hb) : "";
-                const tip = [h.title, hPurp ? `🎯 目的：${hPurp}` : "", hTk ? `💡 结论：${hTk}` : ""].filter(Boolean).join("\n");
+                const tip = [h.title, hPurp ? `🎯 ${L("目的：", "Goal: ")}${hPurp}` : "", hTk ? `💡 ${L("结论：", "Takeaway: ")}${hTk}` : ""].filter(Boolean).join("\n");
                 return `${idx > 0 ? "<span>→</span>" : ""}<button type="button" class="mom-hop" data-inspect-branch="${esc(h.id)}" title="${esc(tip)}">${esc(h.title.length > 20 ? `${h.title.slice(0, 19)}…` : h.title)}</button>`;
               }).join("")}
             </div>
@@ -3231,7 +2966,7 @@
               <div class="trap-row sev-${esc(w.severity)}">
                 <div class="trap-main">
                   <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <span class="pill ${sevCls}">${w.severity === "blocker" ? L("阻断红线", "Blocker") : L("前瞻预警", "Caution")}</span>
+                    <span class="pill ${sevCls}">${w.severity === "blocker" ? L("阻断红线", "Blocker") : L("预检提醒", "Caution")}</span>
                     <span class="pill pill-muted">${srcLbl}</span>
                     <span style="font-weight:600;color:var(--text-strong);">${esc(w.branch_title)}</span>
                     ${w.ref_id ? `<span class="code-tag">${esc(w.ref_id)}</span>` : ""}
@@ -3241,16 +2976,16 @@
                 <button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("定位 →", "Inspect →")}</button>
               </div>`;
           }).join("")}
-        </div>` : `<div class="diag-insight-line">✓ ${L("当前进行中与待启动分支暂无未处理的前瞻避坑预警。", "No open pre-flight trap warnings.")}</div>`;
+        </div>` : `<div class="diag-insight-line">✓ ${L("当前进行中与待启动分支暂无未处理的预检避坑预警。", "No open pre-flight trap warnings.")}</div>`;
       bodyHtml = `
-        <div class="diag-insight-line">${L("动量脉络追踪父→子连续增益/变轨方向；前瞻避坑在开跑前拦截历史墓地陷阱与已证伪信念。", "Momentum tracks parent→child trajectory; Pre-Flight flags known graveyard traps & refuted beliefs before spending compute.")}</div>
+        <div class="diag-insight-line">${L("追踪父→子演进方向，并在开跑前拦截历史墓地陷阱与已证伪信念。", "Tracks parent→child trajectory and flags known graveyard traps & refuted beliefs before spending compute.")}</div>
         ${momHtml ? `<div class="mom-grid">${momHtml}</div>` : ""}
         ${trapsHtml}`;
     } else if (ui.diagTab === "decay") {
-      if (!decayAll.length) {
-        bodyHtml = `<div class="diag-insight-line" style="color:var(--pill-done-text);border-color:var(--emerald-border);background:var(--emerald-bg);">✓ ${L("权重衰减体检通过：0 墓地污染、0 信念漂移、0 僵尸滞留、0 过期标签、0 死会话归属。", "Weight Decay hygiene clean: 0 graveyard leaks, 0 belief drift, 0 zombies, 0 stale labels, 0 stale sessions.")}</div>`;
+      if (!hygieneAll.length) {
+        bodyHtml = `<div class="diag-insight-line" style="color:var(--pill-done-text);border-color:var(--emerald-border);background:var(--emerald-bg);">✓ ${L("健康清理体检通过：0 墓地污染、0 信念漂移、0 僵尸滞留、0 过期标签、0 死会话归属。", "Hygiene clean: 0 graveyard leaks, 0 belief drift, 0 zombies, 0 stale labels, 0 stale sessions.")}</div>`;
       } else {
-        const shown = ui.decayShowAll ? decayAll : decayAll.slice(0, 6);
+        const shown = ui.decayShowAll ? hygieneAll : hygieneAll.slice(0, 6);
         const kindLbl = {
           graveyard_leak:   L("墓地泄漏", "Graveyard Leak"),
           belief_drift:     L("信念漂移", "Belief Drift"),
@@ -3259,7 +2994,7 @@
           stale_session:    L("死会话归属", "Stale Session"),
         };
         bodyHtml = `
-          <div class="diag-insight-line">${L(`共检出 ${decayAll.length} 条高信噪比坏味（严格限定 5 类 · 离线零误报），点击右侧只读定位核查。`, `${decayAll.length} high-SNR hygiene item(s) detected across 5 decay checks.`)}</div>
+          <div class="diag-insight-line">${L(`共检出 ${hygieneAll.length} 条高信噪比健康清理项（由后端统一计算），点击右侧定位核查。`, `${hygieneAll.length} high-SNR hygiene item(s) detected by server diagnostics.`)}</div>
           <div class="decay-list">
             ${shown.map((d) => {
               const sevCls = d.severity === "blocker" ? "pill-failed" : (d.severity === "warn" ? "pill-queued" : "pill-muted");
@@ -3280,7 +3015,7 @@
                 </div>`;
             }).join("")}
           </div>
-          ${decayAll.length > 6 ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-decay-more" style="align-self:flex-start;">${ui.decayShowAll ? L("▴ 仅看前 6 条", "▴ Show Top 6") : L(`▾ 展开其余 ${decayAll.length - 6} 条`, `▾ Show ${decayAll.length - 6} more`)}</button>` : ""}`;
+          ${hygieneAll.length > 6 ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-decay-more" style="align-self:flex-start;">${ui.decayShowAll ? L("▴ 仅看前 6 条", "▴ Show Top 6") : L(`▾ 展开其余 ${hygieneAll.length - 6} 条`, `▾ Show ${hygieneAll.length - 6} more`)}</button>` : ""}`;
       }
     }
 
@@ -3294,7 +3029,7 @@
                 <span class="tab-count mono">${esc(t.cnt)}</span>
               </button>`).join("")}
           </div>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-close-diag" title="${L("收起探索诊断面板 (d)", "Collapse diagnostics (d)")}">▴ ${L("收起", "Hide")}</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-close-diag" title="${L("隐藏诊断面板 (d)", "Hide diagnostics (d)")}">▴ ${L("隐藏诊断", "Hide Diagnostics")}</button>
         </div>
         <div class="diag-body">${bodyHtml}</div>
       </div>`;
@@ -3584,71 +3319,8 @@
     }, { passive: false });
   }
 
-  function buildClientBrief() {
-    const st = (ui.payload && ui.payload.state) || {};
-    const ns = getNorthStar();
-    const story = getStory();
-    const branches = getBranches();
-    const nodeMap = getNodeMap();
-    const queues = (ui.payload && ui.payload.queues) || [];
-    const graveNodes = getNodes().filter(isGraveNode);
-    const live = (ui.payload && ui.payload.live) || {};
-
-    const lines = [
-      `[${st.project || getMeta().project}] rev=${getRev()} | live=${live.fetched_at || "offline"}`,
-      `P0: ${story.hero_question || ns.p0_question || "-"}`,
-    ];
-    const charter = (st.overview && typeof st.overview === "object" && st.overview.charter && typeof st.overview.charter === "object")
-      ? st.overview.charter : null;
-    if (charter) {
-      const motHl = charter.motivation && String(charter.motivation.headline || "").trim();
-      const goalNs = charter.goals && String(charter.goals.north_star || "").trim();
-      if (motHl) lines.push(`Motivation: ${motHl}`);
-      if (goalNs) lines.push(`North-Star Goal: ${goalNs}`);
-    }
-    const base = getBaselineNode();
-    if (base) lines.push(`Baseline: ${plainName(base)} (${base.id}) ${fmtPrimaryLabel(base)}`);
-    if (ns.latest_pivot) lines.push(`Pivot: ${ns.latest_pivot}`);
-
-    lines.push("Branches:");
-    for (const b of branches.slice(0, 10)) {
-      const nids = Array.isArray(b.node_ids) ? b.node_ids : [];
-      const topMetrics = nids.slice(0, 2).map((id) => {
-        const n = nodeMap.get(id);
-        return n ? `${id}=${fmtPrimaryShort(n)}` : id;
-      }).join(", ");
-      const owner = b.owner_session_id ? ` @${b.owner_session_id}` : "";
-      lines.push(`- ${b.id} [${normBranchStatus(b.status)}/${b.priority || "normal"}] ${b.title}${topMetrics ? ` (${topMetrics})` : ""}${owner}`);
-    }
-
-    const activeQueues = queues.filter((q) => q.status === "running" || q.status === "paused");
-    if (activeQueues.length) {
-      lines.push("Queues:");
-      for (const q of activeQueues.slice(0, 4)) {
-        const prog = q.progress_total ? ` (${q.progress_done ?? 0}/${q.progress_total})` : "";
-        lines.push(`- ${q.queue_id} [${q.status}]: ${q.current_task || "-"}${prog}`);
-      }
-    }
-
-    const beliefs = getBeliefs();
-    if (beliefs.length) {
-      lines.push("Beliefs:");
-      for (const bel of beliefs.slice(0, 3)) {
-        lines.push(`- ${bel.id} [${bel.status}|proof=${bel.proof_count || 0}] ${String(bel.claim || "").slice(0, 110)}`);
-      }
-    }
-
-    if (graveNodes.length) {
-      lines.push(`Graveyard (${graveNodes.length}): ${graveNodes.slice(0, 4).map((n) => `${n.id} (${plainName(n)})`).join(" | ")}`);
-    }
-
-    let text = lines.join("\n");
-    if (text.length > 1600) text = text.slice(0, 1584).trimEnd() + "\n... (truncated)";
-    return text;
-  }
-
   async function copyResearchBrief() {
-    const text = buildClientBrief();
+    const text = _cachedBriefText || await fetchResearchBrief(2400);
     try {
       if (navigator.clipboard && navigator.clipboard.writeText) {
         await navigator.clipboard.writeText(text);
@@ -3662,9 +3334,9 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      showToast("📋 已复制研究简报（≤500 token，可直接粘贴给 Agent / 团队）");
+      showToast(L("📋 已复制研究简报（≤500 token，可直接粘贴给 Agent / 团队）", "📋 Copied research brief to clipboard"));
     } catch (_err) {
-      showToast("复制失败：请检查浏览器剪贴板权限");
+      showToast(L("复制失败：请检查浏览器剪贴板权限", "Copy failed: check clipboard permissions"));
     }
   }
 
@@ -4209,35 +3881,35 @@
         </div>
       </details>` : "";
 
-    const muonOv = computeMuonCoverage();
-    const pfOv = computeAllPreflightWarnings();
-    const decayOv = computeWeightDecayItems();
-    const colOvTxt = muonOv.collinear.length ? muonOv.collinear.map((a) => L(a.label, a.en)).join(" / ") : L("无过密共线", "None");
-    const blkOvTxt = muonOv.blank.length ? muonOv.blank.slice(0, 3).map((a) => L(a.label, a.en)).join(" / ") : L("已覆盖", "Covered");
+    const covOv = getCoverageDiagnostics();
+    const pfOv = getAllPreflightWarnings();
+    const hygOv = getHygieneItems();
+    const colOvTxt = covOv.collinear.length ? covOv.collinear.map((a) => L(a.label, a.en)).join(" / ") : L("无过度集中", "None");
+    const blkOvTxt = covOv.blank.length ? covOv.blank.slice(0, 3).map((a) => L(a.label, a.en)).join(" / ") : L("已覆盖", "Covered");
     const optPulseFoldHtml = `
       <details class="ov-fold" id="ov-optimizer-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">🧭 ${L("探索效率与风控脉冲（正交维度 / 避坑 / 衰减清理）", "Exploration & Risk Pulse (Axes / Traps / Hygiene)")}</span>
-            <span class="ov-fold-sub mono">${L(`正交覆盖 ${muonOv.covered}/${muonOv.totalAxes} · 避坑预警 ${pfOv.length} · 衰减待清 ${decayOv.length}`, `Axes ${muonOv.covered}/${muonOv.totalAxes} · Traps ${pfOv.length} · Decay ${decayOv.length}`)}</span>
+            <span class="ov-fold-title">🧭 ${L("探索效率与风控脉冲（覆盖维度 / 预检避坑 / 健康清理）", "Exploration & Risk Pulse (Coverage / Pre-flight / Hygiene)")}</span>
+            <span class="ov-fold-sub mono">${L(`覆盖维度 ${covOv.covered}/${covOv.totalAxes} · 预检提醒 ${pfOv.length} · 待清理 ${hygOv.length}`, `Coverage ${covOv.covered}/${covOv.totalAxes} · Pre-flight ${pfOv.length} · Hygiene ${hygOv.length}`)}</span>
           </div>
           <span class="ov-fold-chev mono">${L("点击展开", "Toggle")} ▾</span>
         </summary>
         <div class="ov-fold-body">
           <div class="ov-pulse-grid">
             <div class="ov-pulse-tile">
-              <span class="ov-pulse-k">🧭 ${L("正交探索覆盖", "Orthogonal Coverage")}</span>
-              <span class="ov-pulse-v mono">${muonOv.covered}/${muonOv.totalAxes} ${L("维已实测", "axes tested")}</span>
-              <span class="ov-pulse-sub">${L("过密：", "Collinear: ")}${esc(colOvTxt)} · ${L("空白：", "Blank: ")}${esc(blkOvTxt)}</span>
+              <span class="ov-pulse-k">🧭 ${L("探索覆盖维度", "Exploration Coverage")}</span>
+              <span class="ov-pulse-v mono">${covOv.covered}/${covOv.totalAxes} ${L("维已实测", "axes tested")}</span>
+              <span class="ov-pulse-sub">${L("集中：", "Focused: ")}${esc(colOvTxt)} · ${L("未探索：", "Unexplored: ")}${esc(blkOvTxt)}</span>
             </div>
             <div class="ov-pulse-tile">
-              <span class="ov-pulse-k">🔭 ${L("前瞻避坑与衰减清理", "Pre-Flight & Hygiene")}</span>
-              <span class="ov-pulse-v mono">${pfOv.length} ${L("条避坑", "traps")} · ${decayOv.length} ${L("条待清", "decay")}</span>
-              <span class="ov-pulse-sub">${decayOv.length ? esc(decayOv[0].title) : L("看板数据健康，无高危腐坏项", "Board hygiene is clean")}</span>
+              <span class="ov-pulse-k">🔭 ${L("预检避坑与健康清理", "Pre-Flight & Hygiene")}</span>
+              <span class="ov-pulse-v mono">${pfOv.length} ${L("条提醒", "alerts")} · ${hygOv.length} ${L("条待清", "hygiene")}</span>
+              <span class="ov-pulse-sub">${hygOv.length ? esc(hygOv[0].title) : L("看板数据健康，无高危清理项", "Board hygiene is clean")}</span>
             </div>
           </div>
           <div style="display:flex;justify-content:flex-end;">
-            <button type="button" class="btn btn-sm btn-primary" id="btn-ov-open-diag">🧭 ${L("前往分支树打开完整探索诊断面板 →", "Open Full Diagnostics in Branch Tree →")}</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-ov-open-diag">🧭 ${L("前往分支树打开完整诊断面板 →", "Open Full Diagnostics in Branch Tree →")}</button>
           </div>
         </div>
       </details>`;
@@ -4315,6 +3987,15 @@
 
   function renderTreeTab() {
     const container = $("view-tree");
+    const heroSlot = $("tree-hero-slot");
+    const filterSlot = $("tree-filter-slot");
+    const ctrlLeft = $("tree-controls-left");
+    const ctrlRight = $("tree-controls-right");
+    const diagSlot = $("tree-diag-slot");
+    const syncSlot = $("tree-sync-slot");
+    const canvasSlot = $("tree-canvas-slot");
+    if (!container || !canvasSlot) return;
+
     const meta = getMeta();
     const story = getStory();
     const ns = getNorthStar();
@@ -4324,13 +4005,12 @@
     const sessionMap = getSessionMap();
     const discovered = getDiscoveredNodes();
     const hints = getLedgerHints();
-    const anyCmpTables = branches.some((b) => b && b.comparison_table && Array.isArray(b.comparison_table.rows) && b.comparison_table.rows.length > 0);
     const density = getEffectiveDensity();
 
-    // Optimizer diagnostics (Muon axes, Nesterov pre-flight, AdamW weight decay)
-    const muon = computeMuonCoverage();
-    const preflightAll = computeAllPreflightWarnings();
-    const decayAll = computeWeightDecayItems();
+    // Server-computed research diagnostics (single source of truth in labtree/memory.py)
+    const coverage = getCoverageDiagnostics();
+    const preflightAll = getAllPreflightWarnings();
+    const hygieneAll = getHygieneItems();
     const branchAlertMap = new Map();
     for (const w of preflightAll) {
       if (!w.branch_id) continue;
@@ -4339,55 +4019,57 @@
         branchAlertMap.set(w.branch_id, {
           severity: w.severity || "warn",
           title: w.note || "",
-          label: w.severity === "blocker" ? L("⚠️ 避坑", "⚠️ Trap") : L("⚠️ 预警", "⚠️ Caution"),
+          label: w.severity === "blocker" ? L("⚠️ 阻断", "⚠️ Blocker") : L("⚠️ 预检", "⚠️ Caution"),
         });
       }
     }
-    for (const d of decayAll) {
+    for (const d of hygieneAll) {
       if (!d.branch_id) continue;
       const cur = branchAlertMap.get(d.branch_id);
       if (!cur || (cur.severity !== "blocker" && d.severity === "blocker")) {
         branchAlertMap.set(d.branch_id, {
           severity: d.severity || "warn",
           title: d.title || "",
-          label: L("🧹 待清理", "🧹 Decay"),
+          label: L("🧹 待清理", "🧹 Hygiene"),
         });
       }
     }
-    const diagAlertCnt = preflightAll.length + decayAll.length;
-    const diagOpenNow = isDiagPanelOpen(muon, preflightAll, decayAll);
+    const diagAlertCnt = preflightAll.length + hygieneAll.length;
+    const diagOpenNow = isDiagPanelOpen();
 
-    const heroQuestion = ns.p0_question || story.hero_question || meta.title || "实验分支总览";
+    const heroQuestion = ns.p0_question || story.hero_question || meta.title || L("实验分支总览", "Experiment Branch Tree");
     const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? story.hero_question : "");
     const liveSpotlightHtml = renderSpotlightCard(resolveSpotlight());
 
-    const heroHtml = `
-      <div class="hero-strip">
-        <div class="hero-left">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
-            ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 ${L("零背景接手必读（架构 / 口径 / 决策 / 术语）→", "Onboarding Brief (Architecture / Metrics / Terms) →")}</button>` : ""}
+    if (heroSlot) {
+      heroSlot.innerHTML = `
+        <div class="hero-strip">
+          <div class="hero-left">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+              <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
+              ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 ${L("接手必读（背景 / 架构 / 口径 / 术语）→", "Onboarding Brief (Charter / Architecture / Terms) →")}</button>` : ""}
+            </div>
+            <h1 class="hero-question">${esc(heroQuestion)}</h1>
+            ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
           </div>
-          <h1 class="hero-question">${esc(heroQuestion)}</h1>
-          ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
+          ${liveSpotlightHtml}
         </div>
-        ${liveSpotlightHtml}
-      </div>
-    `;
+      `;
+    }
 
-    // Branch Filter, Search, Density, Zoom & Action Toolbar
+    // Branch Filter, Search (persistent DOM input!), Density, Zoom & Action Toolbar
     const p0Count = branches.filter((b) => branchMatchesFilter(b, "p0")).length;
     const hlBranchCount = branches.filter((b) => branchMatchesFilter(b, "highlighted")).length;
     if (ui.branchFilter === "highlighted" && hlBranchCount === 0) {
       ui.branchFilter = "all";
     }
     const filterDefs = [
-      { key: "all",       label: L("全部分支", "All Branches"),             cnt: branches.length },
-      ...(hlBranchCount > 0 ? [{ key: "highlighted", label: L("⭐ 重点高亮", "⭐ Highlighted"), cnt: hlBranchCount }] : []),
-      ...(p0Count > 0 ? [{ key: "p0", label: L("🔥 只看 P0 主线", "🔥 P0 Mainline"), cnt: p0Count }] : []),
-      { key: "running",   label: L("进行中", "Running"),                    cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
-      { key: "pending",   label: L("📋 未进行 / 暂停", "📋 Planned / Paused"), cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
-      { key: "completed", label: L("✅ 已完赛", "✅ Done"),                  cnt: branches.filter((b) => branchMatchesFilter(b, "completed")).length },
+      { key: "all",       label: L("全部分支", "All"),                       cnt: branches.length },
+      ...(hlBranchCount > 0 ? [{ key: "highlighted", label: L("⭐ 重点", "⭐ Starred"), cnt: hlBranchCount }] : []),
+      ...(p0Count > 0 ? [{ key: "p0", label: L("🔥 P0 主线", "🔥 P0"), cnt: p0Count }] : []),
+      { key: "running",   label: L("进行中", "Running"),                     cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
+      { key: "pending",   label: L("📋 待启动 / 暂停", "📋 Planned / Paused"), cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
+      { key: "completed", label: L("✅ 已完赛", "✅ Done"),                   cnt: branches.filter((b) => branchMatchesFilter(b, "completed")).length },
       { key: "negative",  label: L("🚫 失败 / 放弃", "🚫 Failed / Abandoned"), cnt: branches.filter((b) => branchMatchesFilter(b, "negative")).length },
     ];
 
@@ -4396,53 +4078,69 @@
       ? `<button type="button" class="btn btn-sm hints-toolbar-pill" data-jump-tab="ops" title="${L(`查看并转换 ${hints.length} 条外部记录线索`, `Inspect ${hints.length} external ledger hints`)}">📜 ${hints.length} ${L("线索", "hints")}</button>`
       : "";
 
-    const toolbarHtml = `
-      <div class="branch-toolbar">
-        <div class="filter-pills">
-          ${filterDefs.map((f) => `
-            <button type="button" class="filter-pill ${ui.branchFilter === f.key ? "active" : ""}" data-bfilter="${f.key}">
-              <span>${f.label}</span>
-              <span class="cnt mono">${f.cnt}</span>
-            </button>
-          `).join("")}
-          ${ui.axisFilter ? `<button type="button" class="axis-active-pill" id="btn-clear-axis-filter" title="${L("点击清除探索维度筛选", "Clear exploration axis filter")}">🧭 ${esc(axisLabelById(ui.axisFilter))} ×</button>` : ""}
-        </div>
-        <div class="toolbar-right-controls">
-          ${branches.length >= 2 ? `
-            <div class="density-seg" title="${L("切换卡片视图密度：鸟瞰一屏看全局拓扑，紧凑看主结论，完整直接展开所有对照表", "Switch density: Bird's-eye for 1-screen topology, Compact for KPIs, Detailed for inline tables")}">
-              <button type="button" data-density="bird" class="${density === "bird" ? "active" : ""}">${L("🔭 鸟瞰", "🔭 Bird")}</button>
-              <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
-              <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
-            </div>` : ""}
-          <button type="button" class="btn btn-sm diag-toggle-btn ${diagOpenNow ? "active" : ""}" id="btn-toggle-diag" title="${L("展开/收起探索诊断面板：正交维度 / 成本收益与止损 / 动量避坑 / 衰减清理 (d)", "Toggle Exploration Diagnostics panel (d)")}">
-            🧭 ${L("探索诊断", "Diagnostics")}${diagAlertCnt > 0 ? `<span class="diag-badge mono">${diagAlertCnt}</span>` : ""}
+    if (filterSlot) {
+      filterSlot.innerHTML = `
+        ${filterDefs.map((f) => `
+          <button type="button" class="filter-pill ${ui.branchFilter === f.key ? "active" : ""}" data-bfilter="${f.key}">
+            <span>${f.label}</span>
+            <span class="cnt mono">${f.cnt}</span>
           </button>
-          ${hintsPillInToolbar}
-          <div class="search-box">
-            <span style="font-size:11.5px;color:var(--text-3);">🔍</span>
-            <input type="text" class="search-input" id="branch-search-input" value="${esc(ui.searchQuery)}" placeholder="${L("搜索分支 / 依据 / 节点", "Search branches / nodes")}" aria-label="${L("搜索分支", "Search branches")}" />
-            ${qTrim ? `<button type="button" class="search-clear" id="btn-search-clear" title="${L("清空搜索", "Clear search")}">×</button>` : `<span class="search-kbd">/</span>`}
-          </div>
-          <div class="zoom-group" title="${L("画布缩放（- / + / 0，支持 ⌘/Ctrl+滚轮）", "Canvas zoom (- / + / 0, or Cmd/Ctrl + wheel)")}">
-            <button type="button" class="zoom-btn" id="btn-zoom-out" title="${L("缩小 (-)", "Zoom out (-)")}">−</button>
-            <button type="button" class="zoom-btn zoom-readout" id="zoom-readout" title="${L("重置为 100% (0)", "Reset 100% (0)")}">${Math.round(ui.zoom * 100)}%</button>
-            <button type="button" class="zoom-btn" id="btn-zoom-in" title="${L("放大 (+)", "Zoom in (+)")}">+</button>
-            <button type="button" class="zoom-btn" id="btn-zoom-fit" title="${L("自动适应视口宽度", "Fit tree to viewport")}">${L("适应", "Fit")}</button>
-            ${branches.some((b) => branches.some((c) => c.parent_id === b.id)) ? `
-              <button type="button" class="zoom-btn" id="btn-toggle-all-subtrees" title="${ui.collapsedBranches.size > 0 ? L("展开所有子分支", "Expand all subtrees") : L("收起所有子分支", "Collapse all subtrees")}">${ui.collapsedBranches.size > 0 ? L("展开", "Expand") : L("收起", "Fold")}</button>
-            ` : ""}
-          </div>
-          ${!ui.staticMode ? `
-            <button type="button" class="btn btn-primary" id="btn-create-branch">${L("+ 新建分支", "+ New Branch")}</button>
+        `).join("")}
+        ${ui.axisFilter ? `<button type="button" class="axis-active-pill" id="btn-clear-axis-filter" title="${L("点击清除探索维度筛选", "Clear axis filter")}">🧭 ${esc(axisLabelById(ui.axisFilter))} ×</button>` : ""}
+      `;
+    }
+
+    if (ctrlLeft) {
+      ctrlLeft.innerHTML = `
+        ${branches.length >= 2 ? `
+          <div class="density-seg" title="${L("切换视图密度：鸟瞰一屏看拓扑，紧凑看主结论，完整展开内联表", "Switch density: Bird's-eye, Compact, or Detailed")}">
+            <button type="button" data-density="bird" class="${density === "bird" ? "active" : ""}">${L("🔭 鸟瞰", "🔭 Bird")}</button>
+            <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
+            <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
+          </div>` : ""}
+        <button type="button" class="btn btn-sm diag-toggle-btn ${diagOpenNow ? "active" : ""}" id="btn-toggle-diag" title="${L("展开/隐藏探索诊断面板：覆盖维度 / 止损门控 / 预检避坑 / 健康清理 (d)", "Toggle Diagnostics panel (d)")}">
+          🧭 ${L("诊断", "Diagnostics")}${diagAlertCnt > 0 ? `<span class="diag-badge mono">${diagAlertCnt}</span>` : ""}
+        </button>
+        ${hintsPillInToolbar}
+      `;
+    }
+
+    // Keep persistent search input synced without replacing DOM node (IME-safe!)
+    const searchInput = $("branch-search-input");
+    if (searchInput && !ui.imeComposing && searchInput.value !== ui.searchQuery) {
+      searchInput.value = ui.searchQuery;
+    }
+    const clearSearchBtn = $("btn-search-clear");
+    const kbdHintEl = $("search-kbd-hint");
+    if (clearSearchBtn) clearSearchBtn.style.display = qTrim ? "inline-flex" : "none";
+    if (kbdHintEl) kbdHintEl.style.display = qTrim ? "none" : "inline-flex";
+
+    const hasSubtrees = branches.some((b) => branches.some((c) => c.parent_id === b.id));
+    if (ctrlRight) {
+      ctrlRight.innerHTML = `
+        <div class="zoom-group" title="${L("画布缩放（- / + / 0，支持 ⌘/Ctrl+滚轮）", "Canvas zoom (- / + / 0, or Cmd/Ctrl + wheel)")}">
+          <button type="button" class="zoom-btn" id="btn-zoom-out" title="${L("缩小 (-)", "Zoom out (-)")}">−</button>
+          <button type="button" class="zoom-btn zoom-readout" id="zoom-readout" title="${L("重置为 100% (0)", "Reset 100% (0)")}">${Math.round(ui.zoom * 100)}%</button>
+          <button type="button" class="zoom-btn" id="btn-zoom-in" title="${L("放大 (+)", "Zoom in (+)")}">+</button>
+          <button type="button" class="zoom-btn" id="btn-zoom-fit" title="${L("自动适应视口宽度", "Fit tree to viewport")}">${L("适应", "Fit")}</button>
+          ${hasSubtrees ? `
+            <button type="button" class="zoom-btn" id="btn-toggle-all-subtrees" title="${ui.collapsedBranches.size > 0 ? L("展开所有子分支", "Expand all subtrees") : L("折叠所有子分支", "Fold all subtrees")}">${ui.collapsedBranches.size > 0 ? L("展开子树", "Expand All") : L("折叠子树", "Fold All")}</button>
           ` : ""}
         </div>
-      </div>
-    `;
+        ${!ui.staticMode ? `
+          <button type="button" class="btn btn-primary" id="btn-create-branch">${L("+ 新建分支", "+ New Branch")}</button>
+        ` : ""}
+      `;
+    }
 
-    // Only surface active unadopted remote runs in a full banner; external ledger hints live in the compact toolbar pill above!
+    if (diagSlot) {
+      diagSlot.innerHTML = renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap);
+    }
+
+    // Active unadopted discovered runs banner
     let syncBannerHtml = "";
     if (discovered.length > 0) {
-      const discItems = discovered.map((d) => {
+      const discItems = discovered.slice(0, 6).map((d) => {
         const targetBr = d.suggested_branch_id && branchMap.get(d.suggested_branch_id);
         const prog = fmtPrimaryShort(d);
         return `
@@ -4451,33 +4149,31 @@
             <span class="sync-chip-text" title="${esc(d.title || d.plain_name || d.id)}">
               <b>${esc(plainName(d))}</b>${prog !== "—" ? ` · ${esc(prog)}` : ""}${targetBr ? ` → ${esc(targetBr.title)}` : ""}
             </span>
-            ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-amber" data-adopt-discovered="${esc(d.id)}">${L("纳入分支", "Adopt")}</button>` : ""}
+            ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-amber" data-adopt-discovered="${esc(d.id)}">${L("纳入", "Adopt")}</button>` : ""}
           </div>`;
       }).join("");
 
       const hintsPill = hints.length > 0
-        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="${L("在远端队列与墓地页查看并转换外部记录线索", "Inspect external ledger hints in Ops tab")}">📜 ${L(`${hints.length} 条线索`, `${hints.length} hints`)} →</button>`
+        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="${L("在集群与墓地页查看外部记录线索", "Inspect external ledger hints in Ops tab")}">📜 ${L(`${hints.length} 线索`, `${hints.length} hints`)} →</button>`
         : "";
 
       syncBannerHtml = `
         <div class="sync-strip" id="sync-banner">
           <div class="sync-strip-left">
-            <span class="sync-strip-label">${L(`⚡ 发现 ${discovered.length} 项未纳管远端实验`, `⚡ ${discovered.length} unadopted run(s) found`)}</span>
+            <span class="sync-strip-label">${L(`⚡ 发现 ${discovered.length} 项未纳管实验`, `⚡ ${discovered.length} unadopted run(s) found`)}</span>
             ${discItems}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${!ui.staticMode && discovered.length > 1 ? `<button type="button" class="btn btn-sm btn-amber" id="btn-tree-adopt-all">${L(`一键全部纳入 (${discovered.length})`, `Adopt All (${discovered.length})`)}</button>` : ""}
             ${hintsPill}
-            <button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops">${L("去管理", "Manage")} →</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops">${L("管理", "Manage")} →</button>
           </div>
         </div>
       `;
     }
-
-    const diagPanelHtml = renderTreeDiagPanel(muon, preflightAll, decayAll, nodeMap);
+    if (syncSlot) syncSlot.innerHTML = syncBannerHtml;
 
     // Divergent Recursive Branch Tree (Filter + Axis + Search + Subtree Collapse)
-    // Status/Axis filter retains causal ancestors (visually dimmed with explicit badge) so tree topology stays clear;
-    // Search keeps strict direct matches so instant lookup stays razor-sharp.
     const directMatched = branches.filter(
       (b) => branchMatchesFilter(b, ui.branchFilter)
         && (!ui.axisFilter || (Array.isArray(b.axes) && b.axes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter)))
@@ -4550,7 +4246,9 @@
     if (!directMatched.length) {
       treeBodyHtml = `
         <div class="panel" style="padding:36px 20px;text-align:center;color:var(--text-3);">
-          ${qTrim ? `未找到匹配「${esc(qTrim)}」的实验分支` : `当前筛选条件下暂无实验分支${!ui.staticMode ? " — 点击右上角「+ 新建分支」随时记下新的实验想法" : ""}`}
+          ${qTrim
+            ? L(`未找到匹配「${esc(qTrim)}」的实验分支`, `No branches match "${esc(qTrim)}"`)
+            : L(`当前筛选条件下暂无实验分支${!ui.staticMode ? " — 点击右上角「+ 新建」记下新假设" : ""}`, `No branches match this filter${!ui.staticMode ? " — click + New to add a hypothesis" : ""}`)}
         </div>`;
     } else {
       treeBodyHtml = `
@@ -4564,8 +4262,8 @@
     }
 
     const filterCountNote = ((ui.branchFilter !== "all" || ui.axisFilter) && !qTrim && ancestorCtxIds.size > 0)
-      ? `<span class="mono" style="color:var(--pill-run-text);">命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）</span>`
-      : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与一手证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect tables & evidence") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & nodes inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`;
+      ? `<span class="mono" style="color:var(--pill-run-text);">${L(`命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）`, `${directMatched.length} matched (+${ancestorCtxIds.size} ancestor context)`)}</span>`
+      : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect details") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & runs inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`;
 
     const legendStripHtml = `
       <div class="tree-legend-strip">
@@ -4582,7 +4280,7 @@
     const graveCount = getNodes().filter(isGraveNode).length;
     const footHtml = `
       <div class="story-foot">
-        <span>${L(`点击分支标题查看详情、训练曲线与案例 · 点击实验芯片下钻参数与路径 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch title to inspect findings · click any run row for metrics & logs · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)}</span>
+        <span>${L(`点击分支卡片查看详情与记录实验 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> 开记忆体检 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch card to inspect or log runs · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> for Memory & Reflect · <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)}</span>
         <span>·</span>
         <button type="button" class="foot-link" data-jump-tab="compare">${esc(meta.tab_labels.compare)} →</button>
         <span>·</span>
@@ -4592,11 +4290,11 @@
       </div>
     `;
 
-    container.innerHTML = `${heroHtml}${toolbarHtml}${diagPanelHtml}${syncBannerHtml}${treeBodyHtml}${legendStripHtml}${footHtml}`;
+    canvasSlot.innerHTML = `${treeBodyHtml}${legendStripHtml}${footHtml}`;
     applyTreeZoom();
-    wireTreeCanvasInteractions(container.querySelector(".tree-viewport"));
+    wireTreeCanvasInteractions(canvasSlot.querySelector(".tree-viewport"));
 
-    // Wire events
+    // Wire events across tree slots (never touching #branch-search-input listeners which are bound once at startup!)
     const diagToggleBtn = $("btn-toggle-diag");
     if (diagToggleBtn) {
       diagToggleBtn.addEventListener("click", () => {
@@ -4666,26 +4364,6 @@
         renderTreeTab();
       });
     });
-    const searchInput = $("branch-search-input");
-    if (searchInput) {
-      searchInput.addEventListener("input", (e) => {
-        ui.searchQuery = e.target.value;
-        const pos = e.target.selectionStart;
-        renderTreeTab();
-        const freshInput = $("branch-search-input");
-        if (freshInput) {
-          freshInput.focus();
-          if (typeof pos === "number") freshInput.setSelectionRange(pos, pos);
-        }
-      });
-    }
-    const clearBtn = $("btn-search-clear");
-    if (clearBtn) {
-      clearBtn.addEventListener("click", () => {
-        ui.searchQuery = "";
-        renderTreeTab();
-      });
-    }
     const zOut = $("btn-zoom-out");
     const zIn = $("btn-zoom-in");
     const zReset = $("zoom-readout");
@@ -4704,6 +4382,16 @@
           parentIds.forEach((pid) => ui.collapsedBranches.add(pid));
         }
         renderTreeTab();
+      });
+    }
+    const adoptAllTreeBtn = $("btn-tree-adopt-all");
+    if (adoptAllTreeBtn) {
+      adoptAllTreeBtn.addEventListener("click", async () => {
+        await postJson(
+          "/api/node/adopt-all",
+          { expected_rev: getRev() },
+          { okMsg: L(`已一键纳入全部未纳管实验`, `Batch-adopted all discovered runs`) }
+        );
       });
     }
 
@@ -4786,7 +4474,7 @@
             branch_id: item.suggested_branch_id || null,
             expected_rev: getRev(),
           },
-          { okMsg: `已将 ${plainName(item)} 纳入分支` }
+          { okMsg: L(`已将 ${plainName(item)} 纳入分支`, `Adopted ${plainName(item)}`) }
         );
       });
     });
@@ -4799,8 +4487,8 @@
         await toggleBranchHighlight(btn.dataset.toggleBranchHl);
       });
     });
-    annotateGlossaryTerms(container);
-    applyTextHighlights(container, { tab: "tree", scope_kind: "tab", scope_id: "" });
+    annotateGlossaryTerms(canvasSlot);
+    applyTextHighlights(canvasSlot, { tab: "tree", scope_kind: "tab", scope_id: "" });
   }
 
   function renderBirdKpi(b, nodeMap) {
@@ -4822,11 +4510,14 @@
       }
       const deltaVal = (deltaCol > 0 && cells[deltaCol] !== undefined) ? String(cells[deltaCol]).trim() : "";
       const tone = classifyDeltaTone(deltaVal, isObj ? hlRow.tone : null);
-      const label = [rowTitle, mainVal].filter(Boolean).join(" · ");
-      if (label || deltaVal) {
+      const fullTip = [rowTitle, mainVal, deltaVal].filter(Boolean).join(" · ");
+      if (rowTitle || mainVal || deltaVal) {
         return `
-          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(label)}">
-            <span class="bird-kpi-metric mono">${esc(label || "—")}</span>
+          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(fullTip)}">
+            <span class="bird-kpi-metric mono">
+              ${rowTitle ? `<span class="bird-kpi-label">${esc(rowTitle)}</span>` : ""}
+              ${mainVal ? `<span class="bird-kpi-val">${esc(mainVal)}</span>` : ""}
+            </span>
             ${deltaVal ? `<span class="cmp-delta ${tone} mono">${esc(deltaVal)}</span>` : ""}
           </div>`;
       }
@@ -4839,8 +4530,11 @@
       if (sc !== "—") {
         const badge = getOutcomeBadge(n);
         return `
-          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}">
-            <span class="bird-kpi-metric mono">${esc(plainName(n))} · ${esc(sc)}</span>
+          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(`${plainName(n)} · ${sc}`)}">
+            <span class="bird-kpi-metric mono">
+              <span class="bird-kpi-label">${esc(plainName(n))}</span>
+              <span class="bird-kpi-val">${esc(sc)}</span>
+            </span>
             <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
           </div>`;
       }
@@ -4914,12 +4608,10 @@
 
       const birdActionsHtml = `
         <div class="bc-actions">
-          ${!ui.staticMode ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消重点高亮", "Remove highlight") : L("标亮此分支为重点", "Highlight branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
-          <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看完整对照表、曲线与一手证据", "Inspect full details & evidence")}">${L("详情", "View")}</button>
+          ${!ui.staticMode ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
           ${!ui.staticMode ? `
-            <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支向下分叉新实验", "Fork child branch")}">+</button>
-            <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">${L("改", "Ed")}</button>
-            <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="${L("删除分支", "Delete branch")}">×</button>
+            <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支分叉新实验", "Fork child branch")}">+</button>
+            <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">✎</button>
           ` : ""}
         </div>`;
 
@@ -4934,7 +4626,7 @@
         birdTakeaway ? `💡 ${L("结论：", "Takeaway: ")}${birdTakeaway}` : "",
       ].filter(Boolean).join("\n");
       const birdSubtreeBtn = childCount > 0
-        ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("收起子分支", "Collapse child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ 收起 (${childCount})`, `▾ (${childCount})`)}</button>`
+        ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ ${childCount} 子分支`, `▾ ${childCount} sub`)}</button>`
         : "";
 
       return `
@@ -4992,18 +4684,17 @@
     }
     const brAlert = branchAlertMap && branchAlertMap.get(b.id);
     if (brAlert) {
-      badges.push(`<span class="warn-dot-chip ${brAlert.severity === "blocker" ? "is-blocker" : ""}" title="${esc(brAlert.title)}">${esc(brAlert.label)}</span>`);
+      badges.push(`<span class="warn-dot-chip ${brAlert.severity === "blocker" ? "is-blocker" : "is-warn"}" title="${esc(brAlert.title)}">${esc(brAlert.label)}</span>`);
     }
 
     const actionsHtml = `
       <div class="bc-actions">
-        ${!ui.staticMode ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消重点高亮", "Remove highlight") : L("标亮此分支为重点", "Highlight branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
-        <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看分支详情、指标对比与关键发现", "Inspect branch details & findings")}">${L("详情", "Details")}</button>
+        ${!ui.staticMode ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
         ${!ui.staticMode ? `
-          <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支向下分叉新实验", "Fork a new child branch")}">${L("+ 分叉", "+ Fork")}</button>
-          <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支内容与状态", "Edit branch")}">${L("编辑", "Edit")}</button>
-          <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="${L("从看板删除此分支", "Delete branch")}">${L("删除", "Del")}</button>
-        ` : ""}
+          <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支分叉新实验", "Fork child branch")}">${L("+ 分叉", "+ Fork")}</button>
+          <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">✎</button>
+          <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="${L("删除分支", "Delete branch")}">×</button>
+        ` : `<button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看分支详情", "Inspect details")}">${L("详情", "Details")}</button>`}
       </div>`;
 
     const purpose = getBranchPurpose(b);
@@ -5080,7 +4771,7 @@
     }
 
     const subtreeBtnHtml = childCount > 0
-      ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("收起子分支", "Collapse child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 个子分支`, `▸ Expand ${childCount} child branch(es)`) : L(`▾ 收起子分支 (${childCount})`, `▾ Collapse children (${childCount})`)}</button>`
+      ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 个子分支`, `▸ Expand ${childCount} child(ren)`) : L(`▾ ${childCount} 个子分支`, `▾ ${childCount} child(ren)`)}</button>`
       : "";
 
     return `
@@ -5538,7 +5229,7 @@
     if (!guide || typeof guide !== "object") return "";
     const cards = Array.isArray(guide.cards) ? guide.cards : [];
     if (!cards.length) return "";
-    const isOpen = guide.default_open !== false;
+    const isOpen = guide.default_open === true;
     return `
       <details class="cmp-guide-panel" ${isOpen ? "open" : ""}>
         <summary class="cmp-guide-summary">
@@ -5771,11 +5462,186 @@
     const secHeader = secs.length ? secs.slice(0, 2).map((s) => s.label).join(" / ") : L("补充指标", "Secondary");
     $("scorecard-head").innerHTML = `
       <tr>
+        <th class="sc-diff-col" title="${L("勾选 2 个实验做并排对比", "Select 2 runs to diff side-by-side")}">⇄</th>
         <th>${L("实验方案", "Experiment")}</th>
         <th>${esc(meta.primary_metric.label)} ${L(`对比${meta.baseline_label}`, `vs ${meta.baseline_label}`)}</th>
         <th>${esc(secHeader)}</th>
         <th>${L("状态与口径", "Status & Notes")}</th>
       </tr>`;
+
+    const yScaleBtn = $("btn-scatter-yscale");
+    if (yScaleBtn) {
+      const isPct = meta.primary_metric.kind === "ratio" && meta.primary_metric.format === "percent";
+      yScaleBtn.style.display = isPct ? "inline-flex" : "none";
+      yScaleBtn.textContent = ui.scatterYAuto ? L("Y轴: 自适应", "Y: Auto") : "Y: 0–100%";
+      yScaleBtn.classList.toggle("active", ui.scatterYAuto);
+    }
+
+    const groupBtn = $("btn-sc-group-seeds");
+    if (groupBtn) {
+      const grpCounts = new Map();
+      for (const n of getNodes()) {
+        if (n.group && !isGraveNode(n)) grpCounts.set(n.group, (grpCounts.get(n.group) || 0) + 1);
+      }
+      const multiGroups = [...grpCounts.values()].filter((c) => c >= 2).length;
+      groupBtn.style.display = multiGroups > 0 ? "inline-flex" : "none";
+      groupBtn.textContent = ui.scGroupSeeds
+        ? L(`✓ 已聚合多种子 (${multiGroups})`, `✓ Seeds Grouped (${multiGroups})`)
+        : L(`聚合多种子 (${multiGroups})`, `Group Seeds (${multiGroups})`);
+      groupBtn.classList.toggle("btn-primary", ui.scGroupSeeds);
+      groupBtn.classList.toggle("btn-ghost", !ui.scGroupSeeds);
+    }
+    renderCompareDiffPanel();
+  }
+
+  function renderCompareDiffPanel() {
+    const slot = $("compare-diff-slot");
+    if (!slot) return;
+    const nodeMap = getNodeMap();
+    ui.diffIds = (ui.diffIds || []).filter((id) => nodeMap.has(id)).slice(0, 2);
+    if (ui.diffIds.length === 0) {
+      slot.innerHTML = "";
+      return;
+    }
+    if (ui.diffIds.length === 1) {
+      const a = nodeMap.get(ui.diffIds[0]);
+      slot.innerHTML = `
+        <div class="panel diff-panel">
+          <div class="panel-head">
+            <div class="panel-title">
+              <span>⇄ ${L("并排 Run Diff", "2-Run Side-by-Side Diff")}</span>
+              <span class="panel-hint">${L(`已选 ${plainName(a)} (${a.id}) — 请在记分卡再勾选 1 个实验进行对比`, `Selected ${plainName(a)} (${a.id}) — check 1 more run in Scorecard to compare`)}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-diff-clear">${L("取消", "Clear")}</button>
+          </div>
+        </div>`;
+      if ($("btn-diff-clear")) $("btn-diff-clear").onclick = () => { ui.diffIds = []; renderCompareDiffPanel(); renderScorecard(); };
+      return;
+    }
+
+    const a = nodeMap.get(ui.diffIds[0]);
+    const b = nodeMap.get(ui.diffIds[1]);
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+
+    // Metrics diff
+    const mA = a.metrics || {};
+    const mB = b.metrics || {};
+    const metricKeys = [...new Set([...Object.keys(mA), ...Object.keys(mB)])].filter((k) => isNum(mA[k]) || isNum(mB[k]));
+    const scA = primaryScore(a);
+    const scB = primaryScore(b);
+    const primDelta = (scA !== null && scB !== null) ? (scB - scA) : null;
+    const primUnit = pm.format === "percent" ? "pp" : (pm.unit || "");
+    const primGood = primDelta === null ? null : (pm.higher_is_better === false ? primDelta < 0 : primDelta > 0);
+    const primCls = primDelta === null || Math.abs(primDelta) < 0.0001 ? "zero" : (primGood ? "pos" : "neg");
+
+    // Params diff
+    const pA = { ...(a.hyperparams || {}), ...(a.params || {}) };
+    const pB = { ...(b.hyperparams || {}), ...(b.params || {}) };
+    if (a.seed !== undefined || b.seed !== undefined) { pA.seed = a.seed ?? "—"; pB.seed = b.seed ?? "—"; }
+    if (a.git_commit || b.git_commit) { pA.git_commit = a.git_commit || "—"; pB.git_commit = b.git_commit || "—"; }
+    const paramKeys = [...new Set([...Object.keys(pA), ...Object.keys(pB)])];
+
+    // Failure modes
+    const fmA = (Array.isArray(a.failure_modes) ? a.failure_modes : []).map((x) => typeof x === "string" ? x : `${x.label || ""}${x.count ? ` (${x.count})` : ""}`);
+    const fmB = (Array.isArray(b.failure_modes) ? b.failure_modes : []).map((x) => typeof x === "string" ? x : `${x.label || ""}${x.count ? ` (${x.count})` : ""}`);
+
+    slot.innerHTML = `
+      <div class="panel diff-panel" id="compare-diff-panel">
+        <div class="panel-head">
+          <div class="panel-title">
+            <span>⇄ ${L("并排实验 Diff", "2-Run Side-by-Side Diff")}</span>
+            <span class="panel-hint mono">${esc(a.id)} vs ${esc(b.id)}</span>
+          </div>
+          <div style="display:flex;gap:6px;">
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-diff-swap">⇄ ${L("互换 A/B", "Swap")}</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-diff-clear">× ${L("关闭", "Close")}</button>
+          </div>
+        </div>
+        <div class="diff-grid">
+          <div>
+            <div class="diff-sec-label">📊 ${L("指标对比", "Metrics Diff")}</div>
+            <table class="diff-table">
+              <thead>
+                <tr>
+                  <th>${L("指标", "Metric")}</th>
+                  <th>A · ${esc(plainName(a))} <span class="code-tag">${esc(a.id)}</span></th>
+                  <th>B · ${esc(plainName(b))} <span class="code-tag">${esc(b.id)}</span></th>
+                  <th>Δ (B − A)</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr class="${primDelta !== null && Math.abs(primDelta) >= 0.0001 ? "is-changed" : ""}">
+                  <td><b>${esc(pm.label)}</b></td>
+                  <td class="mono">${esc(fmtPrimaryLabel(a))}</td>
+                  <td class="mono">${esc(fmtPrimaryLabel(b))}</td>
+                  <td class="mono">${primDelta !== null ? `<span class="cmp-delta ${primCls}">${primDelta > 0 ? "+" : ""}${primDelta.toFixed(2)}${esc(primUnit)}</span>` : "—"}</td>
+                </tr>
+                ${metricKeys.map((k) => {
+                  const va = mA[k], vb = mB[k];
+                  const d = (isNum(va) && isNum(vb)) ? (vb - va) : null;
+                  const changed = JSON.stringify(va) !== JSON.stringify(vb);
+                  return `
+                    <tr class="${changed ? "is-changed" : ""}">
+                      <td class="mono">${esc(k)}</td>
+                      <td class="mono">${va !== undefined && va !== null ? esc(va) : "—"}</td>
+                      <td class="mono">${vb !== undefined && vb !== null ? esc(vb) : "—"}</td>
+                      <td class="mono">${d !== null ? `${d > 0 ? "+" : ""}${Number.isInteger(d) ? d : d.toFixed(3)}` : "—"}</td>
+                    </tr>`;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+
+          ${paramKeys.length || a.config_diff || b.config_diff ? `
+            <div>
+              <div class="diff-sec-label">⚙️ ${L("超参与配置差异", "Parameters & Config Diff")}</div>
+              <table class="diff-table">
+                <thead>
+                  <tr><th>${L("参数", "Param")}</th><th>A · ${esc(a.id)}</th><th>B · ${esc(b.id)}</th></tr>
+                </thead>
+                <tbody>
+                  ${paramKeys.map((k) => {
+                    const va = pA[k] !== undefined ? String(pA[k]) : "—";
+                    const vb = pB[k] !== undefined ? String(pB[k]) : "—";
+                    return `
+                      <tr class="${va !== vb ? "is-changed" : ""}">
+                        <td class="mono">${esc(k)}</td>
+                        <td class="mono">${esc(va)}</td>
+                        <td class="mono">${esc(vb)}</td>
+                      </tr>`;
+                  }).join("")}
+                  ${(a.config_diff || b.config_diff) ? `
+                    <tr class="${String(a.config_diff || "") !== String(b.config_diff || "") ? "is-changed" : ""}">
+                      <td>config_diff</td>
+                      <td>${formatConfigDiff(a.config_diff)}</td>
+                      <td>${formatConfigDiff(b.config_diff)}</td>
+                    </tr>` : ""}
+                </tbody>
+              </table>
+            </div>` : ""}
+
+          ${(fmA.length || fmB.length) ? `
+            <div>
+              <div class="diff-sec-label">🔍 ${L("失败模式对比", "Failure Modes")}</div>
+              <table class="diff-table">
+                <thead><tr><th>A · ${esc(a.id)}</th><th>B · ${esc(b.id)}</th></tr></thead>
+                <tbody>
+                  <tr>
+                    <td>${fmA.length ? fmA.map((s) => `<div>• ${esc(s)}</div>`).join("") : `<span style="color:var(--text-3);">—</span>`}</td>
+                    <td>${fmB.length ? fmB.map((s) => `<div>• ${esc(s)}</div>`).join("") : `<span style="color:var(--text-3);">—</span>`}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>` : ""}
+        </div>
+      </div>`;
+    if ($("btn-diff-swap")) {
+      $("btn-diff-swap").onclick = () => { ui.diffIds = [ui.diffIds[1], ui.diffIds[0]]; renderCompareDiffPanel(); };
+    }
+    if ($("btn-diff-clear")) {
+      $("btn-diff-clear").onclick = () => { ui.diffIds = []; renderCompareDiffPanel(); renderScorecard(); };
+    }
   }
 
   function renderScatter() {
@@ -5847,8 +5713,18 @@
 
     const ys = pts.map((p) => p.y);
     const isPercentY = pm.kind === "ratio" && pm.format === "percent";
-    const domMinY = isPercentY ? 0 : Math.min(0, ...ys);
-    const domMaxY = isPercentY ? 100 : Math.max(...ys, 1) * 1.1;
+    let domMinY, domMaxY;
+    if (isPercentY && !ui.scatterYAuto) {
+      domMinY = 0;
+      domMaxY = 100;
+    } else {
+      const rawMinY = Math.min(...ys);
+      const rawMaxY = Math.max(...ys);
+      const spanY = Math.max(rawMaxY - rawMinY, Math.abs(rawMaxY) * 0.12, isPercentY ? 5 : 0.05);
+      domMinY = isPercentY ? Math.max(0, rawMinY - spanY * 0.18) : (rawMinY >= 0 ? Math.max(0, rawMinY - spanY * 0.18) : rawMinY - spanY * 0.18);
+      domMaxY = isPercentY ? Math.min(100, rawMaxY + spanY * 0.18) : (rawMaxY + spanY * 0.18);
+      if (domMaxY <= domMinY) domMaxY = domMinY + 1;
+    }
 
     const sx = (v) => pad.l + ((v - domMinX) / ((domMaxX - domMinX) || 1)) * pw;
     const sy = (v) => pad.t + ph - ((v - domMinY) / ((domMaxY - domMinY) || 1)) * ph;
@@ -6178,11 +6054,11 @@
 
     const tbody = $("scorecard-body");
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="4" style="text-align:center;color:var(--text-3);padding:26px;">当前筛选下暂无实验记录</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:26px;">${L("当前筛选下暂无实验记录", "No runs match this filter")}</td></tr>`;
       return;
     }
 
-    tbody.innerHTML = list.map((n) => {
+    const renderSingleRow = (n, isSeedChild = false) => {
       const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.paused;
       const m = n.metrics || {};
       const denom = effectiveDenom(n);
@@ -6205,12 +6081,13 @@
       if (score !== null && refNode && refScore !== null && !grave && (!small || hasExplicitCtrl) && !partial) {
         const d = score - refScore;
         const good = pm.higher_is_better === false ? (d < 0) : (d > 0);
-        const cls = Math.abs(d) < 0.05 ? "zero" : (good ? "pos" : "neg");
+        const cls = Math.abs(d) < 0.0001 ? "zero" : (good ? "pos" : "neg");
         const unit = pm.format === "percent" ? "pp" : (pm.unit || "");
+        const dec = pm.format === "percent" ? 1 : (Math.abs(d) < 10 ? 3 : 1);
         const ctrlShort = (refNode && (refNode.short_label || refNode.name)) ? plainName(refNode) : n.control_id;
         const refTag = (n.control_id && (!base || n.control_id !== base.id))
-          ? `<span class="sc-delta-ref" title="对照基准：${esc(n.control_id)}">vs ${esc(ctrlShort.length > 16 ? n.control_id : ctrlShort)}</span>` : "";
-        deltaStr = `<span class="sc-delta-wrap"><span class="metric-delta mono ${cls}">${d > 0 ? "+" : ""}${d.toFixed(1)}${unit}</span>${refTag}</span>`;
+          ? `<span class="sc-delta-ref" title="${L("对照基准：", "vs ")}${esc(n.control_id)}">vs ${esc(ctrlShort.length > 16 ? n.control_id : ctrlShort)}</span>` : "";
+        deltaStr = `<span class="sc-delta-wrap"><span class="metric-delta mono ${cls}">${d > 0 ? "+" : ""}${d.toFixed(dec)}${unit}</span>${refTag}</span>`;
       } else if (partial && denom && isNum(m[totalKey]) && denom < m[totalKey]) {
         deltaStr = `<span class="metric-delta mono" style="color:var(--sky);">${L("进度", "Run")} ${denom}/${m[totalKey]}</span>`;
       }
@@ -6233,7 +6110,7 @@
             </div>
             <div class="sc-track">
               <div class="sc-fill" style="width:${pct.toFixed(1)}%;background:${barColor};"></div>
-              ${basePct !== null ? `<div class="sc-base-tick" style="left:${basePct.toFixed(1)}%;" title="${esc(refNode ? `vs ${refNode.id}` : meta.baseline_label)} ${tickScore.toFixed(1)}"></div>` : ""}
+              ${basePct !== null ? `<div class="sc-base-tick" style="left:${basePct.toFixed(1)}%;" title="${esc(refNode ? `vs ${refNode.id}` : meta.baseline_label)} ${tickScore.toFixed(2)}"></div>` : ""}
             </div>
           </div>`
         : `<span style="color:var(--text-3);font-size:11.5px;">${esc(nodeStatusLabel(n.status || "paused"))}${isNum(m[compKey]) && isNum(m[totalKey]) ? ` (${m[compKey]}/${m[totalKey]})` : ""}</span>`;
@@ -6247,6 +6124,9 @@
       const snrHtml = renderSignalPill(n);
       if (snrHtml) badges.push(snrHtml);
       badges.push(`<span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>`);
+      if (n.seed !== undefined && n.seed !== null && n.seed !== "") {
+        badges.push(`<span class="pill pill-muted mono">seed=${esc(n.seed)}</span>`);
+      }
       const nodeCaveats = activeCaveats(n);
       const confLabel = n.confidence_label || "";
       if (!grave && confLabel && confLabel !== badge.text) {
@@ -6258,8 +6138,12 @@
 
       const isHlNode = Boolean(n.highlighted);
       const nHlColor = hlColorOf(n.highlight_color);
+      const isDiffChecked = (ui.diffIds || []).includes(n.id);
       return `
-        <tr class="sc-row ${grave ? "is-grave" : ""} ${isHlNode ? `is-highlighted hl-${nHlColor}` : ""} ${ui.selectedNodeId === n.id ? "is-selected" : ""}" data-node-id="${esc(n.id)}">
+        <tr class="sc-row ${isSeedChild ? "sc-seed-child" : ""} ${grave ? "is-grave" : ""} ${isHlNode ? `is-highlighted hl-${nHlColor}` : ""} ${ui.selectedNodeId === n.id ? "is-selected" : ""}" data-node-id="${esc(n.id)}">
+          <td class="sc-diff-col">
+            <input type="checkbox" class="sc-diff-cb" data-diff-node="${esc(n.id)}" ${isDiffChecked ? "checked" : ""} aria-label="Diff ${esc(n.id)}" />
+          </td>
           <td>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="dot ${sm.dot}"></span>
@@ -6278,8 +6162,88 @@
           <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join("")}</div></td>
         </tr>
       `;
-    }).join("");
+    };
 
+    if (ui.scGroupSeeds) {
+      const groupBuckets = new Map();
+      const ungrouped = [];
+      for (const n of list) {
+        if (n.group && !isGraveNode(n)) {
+          if (!groupBuckets.has(n.group)) groupBuckets.set(n.group, []);
+          groupBuckets.get(n.group).push(n);
+        } else {
+          ungrouped.push(n);
+        }
+      }
+      const rowsHtml = [];
+      for (const [grpName, grpNodes] of groupBuckets.entries()) {
+        if (grpNodes.length < 2) {
+          rowsHtml.push(renderSingleRow(grpNodes[0], false));
+          continue;
+        }
+        const vals = grpNodes.map((x) => primaryScore(x)).filter(isNum);
+        const mean = vals.length ? (vals.reduce((s, v) => s + v, 0) / vals.length) : null;
+        const std = vals.length >= 2
+          ? Math.sqrt(vals.reduce((s, v) => s + Math.pow(v - mean, 2), 0) / (vals.length - 1))
+          : 0;
+        const dec = pm.format === "percent" ? 1 : 3;
+        const unit = pm.format === "percent" ? "%" : (pm.unit || "");
+        const meanStr = mean !== null ? `${mean.toFixed(dec)} ± ${std.toFixed(dec)}${unit} (n=${vals.length})` : "—";
+        const expanded = ui.expandedSeedGroups.has(grpName);
+        const pct = mean !== null ? Math.min(100, Math.max(0, (mean / maxScore) * 100)) : 0;
+        rowsHtml.push(`
+          <tr class="sc-group-row" data-seed-group="${esc(grpName)}">
+            <td class="sc-diff-col">${expanded ? "▾" : "▸"}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="pill pill-planned mono">group</span>
+                <span>${esc(grpName)}</span>
+                <span class="pill pill-muted mono">${grpNodes.length} seeds</span>
+              </div>
+            </td>
+            <td>
+              <div class="sc-bar-wrap">
+                <div class="sc-bar-top mono"><b>${esc(meanStr)}</b></div>
+                <div class="sc-track"><div class="sc-fill" style="width:${pct.toFixed(1)}%;background:var(--indigo);"></div></div>
+              </div>
+            </td>
+            <td class="mono" style="color:var(--text-3);">${L("点击展开各 seed", "Click to expand")}</td>
+            <td><span class="pill pill-done">${L("多种子均值±标准差", "Multi-seed mean±std")}</span></td>
+          </tr>
+        `);
+        if (expanded) {
+          for (const sn of grpNodes) rowsHtml.push(renderSingleRow(sn, true));
+        }
+      }
+      for (const n of ungrouped) rowsHtml.push(renderSingleRow(n, false));
+      tbody.innerHTML = rowsHtml.join("");
+    } else {
+      tbody.innerHTML = list.map((n) => renderSingleRow(n, false)).join("");
+    }
+
+    tbody.querySelectorAll(".sc-diff-cb").forEach((cb) => {
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", () => {
+        const nid = cb.dataset.diffNode;
+        if (cb.checked) {
+          const next = (ui.diffIds || []).filter((x) => x !== nid);
+          next.push(nid);
+          ui.diffIds = next.slice(-2);
+        } else {
+          ui.diffIds = (ui.diffIds || []).filter((x) => x !== nid);
+        }
+        renderCompareDiffPanel();
+        renderScorecard();
+      });
+    });
+    tbody.querySelectorAll(".sc-group-row").forEach((tr) => {
+      tr.addEventListener("click", () => {
+        const g = tr.dataset.seedGroup;
+        if (ui.expandedSeedGroups.has(g)) ui.expandedSeedGroups.delete(g);
+        else ui.expandedSeedGroups.add(g);
+        renderScorecard();
+      });
+    });
     tbody.querySelectorAll(".sc-row").forEach((tr) => {
       tr.addEventListener("click", () => openNodeDrawer(tr.dataset.nodeId));
     });
@@ -6346,6 +6310,10 @@
 
     const discoveredZoneHtml = discovered.length ? `
       <div class="ghost-zone">
+        ${!ui.staticMode && discovered.length > 1 ? `
+          <div style="display:flex;justify-content:flex-end;margin-bottom:4px;">
+            <button type="button" class="btn btn-sm btn-amber" id="btn-ops-adopt-all">${L(`+ 一键全部纳入 (${discovered.length})`, `+ Adopt All (${discovered.length})`)}</button>
+          </div>` : ""}
         ${discovered.map((d) => {
           const targetBr = d.suggested_branch_id && branchMap.get(d.suggested_branch_id);
           const prog = fmtPrimaryLabel(d);
@@ -6540,6 +6508,16 @@
     container.querySelectorAll("[data-open-node]").forEach((el) => {
       el.addEventListener("click", () => openNodeDrawer(el.dataset.openNode));
     });
+    const opsAdoptAll = $("btn-ops-adopt-all");
+    if (opsAdoptAll) {
+      opsAdoptAll.addEventListener("click", async () => {
+        await postJson(
+          "/api/node/adopt-all",
+          { expected_rev: getRev() },
+          { okMsg: L("已一键纳管全部未登记实验", "Batch-adopted all discovered runs") }
+        );
+      });
+    }
     container.querySelectorAll("[data-ops-adopt]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const did = btn.dataset.opsAdopt;
@@ -6671,8 +6649,9 @@
       .map((aid) => `<span class="axis-mini-chip">🧭 ${esc(axisLabelById(aid))}</span>`)
       .join("");
     const branchMom = computeMomentumChain(b.id);
-    const branchPreflight = computeNesterovPreflight(b);
-    const showOptSection = Boolean(b.step_plan || b.preflight || branchPreflight.length || branchMom.hops.length >= 2 || st === "running" || st === "planned");
+    const branchPreflight = getBranchPreflightWarnings(b);
+    const isTerminalBranch = st === "completed" || st === "abandoned" || st === "failed";
+    const showOptSection = Boolean(b.step_plan || (!isTerminalBranch && (b.preflight || branchPreflight.length)) || branchMom.hops.length >= 2 || st === "running" || st === "planned");
     const stepVerdict = computeStepPlanVerdict(b);
     const spObj = (b.step_plan && typeof b.step_plan === "object") ? b.step_plan : null;
 
@@ -6680,14 +6659,14 @@
     const bHlColor = hlColorOf(b.highlight_color);
     $("drawer-title-row").innerHTML = `
       ${isHlBranch ? `<span class="pill hl-pill hl-${bHlColor}">★ ${L("重点", "Focus")}</span>` : ""}
-      <span class="pill ${bm.pill}">${bm.label}</span>
-      ${b.priority === "P0" ? `<span class="pill pill-p0">P0 主线</span>` : ""}
+      <span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>
+      ${b.priority === "P0" ? `<span class="pill pill-p0">${L("P0 主线", "P0 Main")}</span>` : ""}
       ${b.period ? `<span class="period-chip">📅 ${esc(b.period)}</span>` : ""}
       ${branchAxesChips}
       <span style="font-size:15px;font-weight:700;">${esc(b.title || b.id)}</span>
       <span class="code-tag">${esc(b.id)}</span>
     `;
-    $("drawer-subtitle").textContent = b.subtitle || `视图: ${b.view_kind || "summary"}`;
+    $("drawer-subtitle").textContent = b.subtitle || `${L("视图", "View")}: ${b.view_kind || "summary"}`;
 
     const linkedIds = Array.isArray(b.node_ids) ? b.node_ids : [];
     const linkedRowsHtml = linkedIds.map((nid) => {
@@ -6917,23 +6896,86 @@
           ${renderProtocolGrid(b.protocol)}
         </div>` : ""}
 
-      <div class="d-section" data-toc-label="${L("关联节点", "Nodes")}">
-        <div class="d-sec-title">关联实验对比（同口径配对对照）</div>
+      <div class="d-section" data-toc-label="${L("关联节点", "Runs")}">
+        <div class="d-sec-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+          <span>${L("关联实验对比（同口径配对对照）", "Linked Experiment Runs")}</span>
+        </div>
         ${linkedRowsHtml ? `
           <div class="card-metric-table-wrap">
             <table class="card-metric-table">
               <thead>
                 <tr>
-                  <th>实验节点</th>
+                  <th>${L("实验节点", "Run")}</th>
                   <th>${esc(pm.label)}</th>
-                  <th>相对${esc(meta.baseline_label)}</th>
-                  <th>结果</th>
+                  <th>${L(`相对${meta.baseline_label}`, `vs ${meta.baseline_label}`)}</th>
+                  <th>${L("结果", "Outcome")}</th>
                 </tr>
               </thead>
               <tbody>${linkedRowsHtml}</tbody>
             </table>
           </div>
-        ` : `<div style="font-size:12px;color:var(--text-3);">该分支暂未关联实验节点</div>`}
+        ` : `<div style="font-size:12px;color:var(--text-3);">${L("该分支暂未关联实验节点", "No runs logged to this branch yet")}</div>`}
+        ${!ui.staticMode ? `
+          <details class="form-adv-fold" id="branch-log-run-fold" style="margin-top:6px;">
+            <summary><span>➕ ${L("快速记录一次实验运行 (+ Log Run)", "+ Log Run to This Branch")}</span><span class="mono" style="font-size:10px;">▾</span></summary>
+            <form id="branch-log-run-form" class="form-adv-body">
+              <div class="field">
+                <label>${L("运行 ID", "Run ID")}</label>
+                <input name="id" placeholder="e.g. run_lr1e4_s42" />
+              </div>
+              <div class="field">
+                <label>${L("状态", "Status")}</label>
+                <select name="status">
+                  <option value="completed">${L("已完成", "Completed")}</option>
+                  <option value="running">${L("运行中", "Running")}</option>
+                  <option value="queued">${L("排队中", "Queued")}</option>
+                  <option value="failed">${L("失败", "Failed")}</option>
+                </select>
+              </div>
+              ${pm.kind === "scalar" ? `
+                <div class="field">
+                  <label>${esc(pm.label)} (${esc(pm.key || "value")})</label>
+                  <input name="primary_scalar" type="number" step="any" placeholder="0.42" />
+                </div>
+              ` : `
+                <div class="field">
+                  <label>${esc(pm.numerator_key || "passed")}</label>
+                  <input name="primary_num" type="number" step="any" placeholder="32" />
+                </div>
+                <div class="field">
+                  <label>${esc(pm.denominator_key || "total")}</label>
+                  <input name="primary_den" type="number" step="any" placeholder="50" />
+                </div>
+              `}
+              <div class="field">
+                <label>${L("额外指标 (k=v, 逗号分隔)", "Extra Metrics (k=v)")}</label>
+                <input name="extra_metrics" placeholder="loss=0.39, latency=12.4" />
+              </div>
+              <div class="field">
+                <label>${L("超参 (k=v, 逗号分隔)", "Params (k=v)")}</label>
+                <input name="params_kv" placeholder="lr=1e-4, batch=32" />
+              </div>
+              <div class="field">
+                <label>${L("随机种子 / 分组", "Seed / Group")}</label>
+                <div style="display:flex;gap:5px;">
+                  <input name="seed" placeholder="seed: 42" style="width:45%;" />
+                  <input name="group" placeholder="group: lr_1e4" style="width:55%;" />
+                </div>
+              </div>
+              <div class="field full">
+                <label>${L("外部看板链接（可选 W&B / MLflow / TensorBoard）", "External URL (optional W&B / MLflow)")}</label>
+                <input name="external_url" type="url" placeholder="https://wandb.ai/..." />
+              </div>
+              <div class="field full">
+                <label>${L("备注", "Notes")}</label>
+                <input name="notes" placeholder="${L("关键观察或异常说明", "Key observation or caveat")}" />
+              </div>
+              <div class="field full">
+                <button type="submit" class="btn btn-sm btn-primary">💾 ${L("记录并关联到本分支", "Log Run")}</button>
+              </div>
+            </form>
+          </details>
+        ` : ""}
       </div>
 
       <div class="d-section" data-toc-label="${L("研究信念", "Beliefs")}">
@@ -6967,7 +7009,7 @@
               <option value="机制">${L("机制", "Mechanism")}</option>
               <option value="风险">${L("风险", "Risk")}</option>
             </select>
-            <input name="finding" placeholder="${L("加粗主旨：精炼硬数据（如：证伪 DM-4：Low69 仅 20/69，0 救回）", "Headline: concise hard evidence...")}" />
+            <input name="finding" placeholder="${L("加粗主旨：精炼硬数据（如：学习率降至 1e-4：验证损失下降 0.08）", "Headline: concise hard evidence...")}" />
             <button type="submit" class="btn btn-sm btn-primary">+ ${L("添加", "Add")}</button>
           </form>
         ` : ""}
@@ -7033,6 +7075,58 @@
       $("btn-bi-fork").onclick = () => openBranchFormDrawer({ mode: "create", defaultParentId: b.id });
       $("btn-bi-session").onclick = () => openSessionsDrawer({ defaultBranchId: b.id });
       $("btn-bi-delete").onclick = () => openBranchDeleteDrawer(b.id);
+
+      const logRunForm = $("branch-log-run-form");
+      if (logRunForm) {
+        logRunForm.onsubmit = async (e) => {
+          e.preventDefault();
+          const fd = new FormData(logRunForm);
+          const parseKv = (str) => {
+            const out = {};
+            for (const part of String(str || "").split(/[,;\n]+/)) {
+              const seg = part.trim();
+              if (!seg || !seg.includes("=")) continue;
+              const idx = seg.indexOf("=");
+              const k = seg.slice(0, idx).trim();
+              const rawV = seg.slice(idx + 1).trim();
+              if (!k) continue;
+              const num = Number(rawV);
+              out[k] = rawV !== "" && Number.isFinite(num) ? num : (rawV === "true" ? true : (rawV === "false" ? false : rawV));
+            }
+            return out;
+          };
+          const metrics = parseKv(fd.get("extra_metrics"));
+          if (pm.kind === "scalar") {
+            const sv = String(fd.get("primary_scalar") || "").trim();
+            if (sv !== "" && Number.isFinite(Number(sv))) metrics[pm.key || "value"] = Number(sv);
+          } else {
+            const nv = String(fd.get("primary_num") || "").trim();
+            const dv = String(fd.get("primary_den") || "").trim();
+            if (nv !== "" && Number.isFinite(Number(nv))) metrics[pm.numerator_key || "passed"] = Number(nv);
+            if (dv !== "" && Number.isFinite(Number(dv))) {
+              metrics[pm.denominator_key || "total"] = Number(dv);
+              metrics[pm.completed_key || "completed"] = Number(dv);
+            }
+          }
+          const params = parseKv(fd.get("params_kv"));
+          const body = {
+            id: String(fd.get("id") || "").trim() || undefined,
+            branch_id: b.id,
+            status: String(fd.get("status") || "completed"),
+            metrics,
+            params,
+            seed: String(fd.get("seed") || "").trim() || undefined,
+            group: String(fd.get("group") || "").trim() || undefined,
+            external_url: String(fd.get("external_url") || "").trim() || undefined,
+            notes: String(fd.get("notes") || "").trim() || undefined,
+            expected_rev: expectedRev,
+          };
+          const res = await postJson("/api/run/log", body, {
+            okMsg: L("已记录实验运行并关联到分支", "Run logged to branch"),
+          });
+          if (res && res.ok) openBranchDrawer(b.id);
+        };
+      }
 
       const qfForm = $("branch-quick-finding-form");
       if (qfForm) {
@@ -7120,6 +7214,14 @@
     ui.selectedBranchId = null;
     ui.drawerMode = "sessions";
 
+    // Open drawer shell IMMEDIATELY so user sees instant feedback before network fetch completes!
+    $("drawer-title-row").innerHTML = `
+      <span class="pill pill-planned">👥 ${L("多会话协作与交接", "Sessions & Handoffs")}</span>
+    `;
+    $("drawer-subtitle").textContent = L("正在拉取最新会话与审计事件...", "Loading active sessions & audit events...");
+    $("drawer-content").innerHTML = `<div class="d-section" style="padding:20px;text-align:center;color:var(--text-3);">${L("加载中...", "Loading...")}</div>`;
+    openDrawerShell();
+
     if (!ui.staticMode) {
       try {
         const resp = await fetch("/api/sessions?limit=50", { cache: "no-store" });
@@ -7136,6 +7238,7 @@
         // Fallback to cached payload sessions
       }
     }
+    if (ui.drawerMode !== "sessions") return;
 
     const sessions = getSessions();
     const events = getEvents().slice().reverse();
@@ -7143,10 +7246,10 @@
     const activeSessions = sessions.filter((s) => s.status === "active");
 
     $("drawer-title-row").innerHTML = `
-      <span class="pill pill-planned">👥 多会话协作与交接</span>
-      <span style="font-size:15px;font-weight:700;">${activeSessions.length} 个活跃会话</span>
+      <span class="pill pill-planned">👥 ${L("多会话协作与交接", "Sessions & Handoffs")}</span>
+      <span style="font-size:15px;font-weight:700;">${L(`${activeSessions.length} 个活跃会话`, `${activeSessions.length} Active`)}</span>
     `;
-    $("drawer-subtitle").textContent = "跨 Codex / Antigravity / 人工会话认领分支、结构化交接与事件审计";
+    $("drawer-subtitle").textContent = L("跨 Agent / 人工会话认领分支、结构化交接与事件审计（写入 runtime.json，不污染 Git diff）", "Claim branches, record handoffs & audit events across agent/human sessions (stored in runtime.json)");
 
     const sessionsHtml = sessions.length ? sessions.map((s) => {
       const isAct = s.status === "active";
@@ -7194,7 +7297,7 @@
           <form id="session-claim-form" class="form-grid">
             <div class="field">
               <label>会话 ID *</label>
-              <input name="session_id" required placeholder="例：AGY:ui-operator" />
+              <input name="session_id" required placeholder="e.g. researcher-1 or codex:01a2" />
             </div>
             <div class="field">
               <label>来源 (Harness)</label>
@@ -7560,13 +7663,13 @@
     let formExpectedRev = getRev();
 
     $("drawer-title-row").innerHTML = `
-      <span class="pill ${editing ? "pill-running" : "pill-planned"}">${editing ? "编辑分支" : "新建实验分支"}</span>
-      <span style="font-size:15px;font-weight:700;">${esc(editing ? editing.title : (parentLabel ? `从「${parentLabel}」分叉` : "添加发散分支"))}</span>
+      <span class="pill ${editing ? "pill-running" : "pill-planned"}">${editing ? L("编辑分支", "Edit Branch") : L("新建实验分支", "New Branch")}</span>
+      <span style="font-size:15px;font-weight:700;">${esc(editing ? editing.title : (parentLabel ? L(`从「${parentLabel}」分叉`, `Fork from "${parentLabel}"`) : L("添加发散分支", "Create Branch")))}</span>
       <span class="code-tag">rev ${esc(formExpectedRev)}</span>
     `;
     $("drawer-subtitle").textContent = editing
-      ? "修改实验目的、核心结论、分支状态、关键发现或过程记录（CAS 并发保护）"
-      : "记录新的实验目的、假设或探索方向（默认「未进行」）";
+      ? L("修改实验目的、核心结论、分支状态与高级配置（CAS 并发保护）", "Update hypothesis purpose, takeaway, status, or advanced options (CAS rev protected)")
+      : L("填 4 项核心字段即可创建；更多细节可展开下方高级选项", "Fill the 4 core fields to branch immediately; expand Advanced Options for more");
 
     const initTitle = editing ? editing.title : ((prefill && prefill.title) || "");
     const initSub = editing ? (editing.subtitle || "") : "";
@@ -7580,105 +7683,112 @@
       <div class="d-section">
         <form id="branch-crud-form" class="form-grid">
           <div class="field full">
-            <label>分支标题 *</label>
-            <input name="title" required value="${esc(initTitle)}" placeholder="例：开启新变量或策略对照" />
+            <label>${L("分支标题 *", "Branch Title *")}</label>
+            <input name="title" required value="${esc(initTitle)}" placeholder="${L("例：Cosine LR 调度器消融", "e.g. Cosine LR schedule ablation")}" />
           </div>
           <div class="field full">
-            <label>副标题（样本量 / 定位）</label>
-            <input name="subtitle" value="${esc(initSub)}" placeholder="例：小样本验证 · 构想中" />
-          </div>
-          <div class="field full">
-            <label>挂载到父分支（自动排除自身与后代防环）</label>
+            <label>${L("父分支（自动防环）", "Parent Branch (cycle-safe)")}</label>
             <select name="parent_id">
-              <option value="" ${!curParent ? "selected" : ""}>（作为顶层根分支）</option>
+              <option value="" ${!curParent ? "selected" : ""}>${L("（作为顶层根分支）", "(Top-level root branch)")}</option>
               ${parentOptions.map((p) => `
                 <option value="${esc(p.id)}" ${curParent === p.id ? "selected" : ""}>${esc(p.title)} (${esc(p.id)})</option>
               `).join("")}
             </select>
           </div>
           <div class="field">
-            <label>分支状态</label>
+            <label>${L("分支状态", "Status")}</label>
             <select name="status">
-              ${[["running", "🔥 进行中"], ["planned", "📋 未进行"], ["paused", "⏸️ 已暂停"], ["completed", "✅ 已完赛"], ["failed", "❌ 已失败"], ["abandoned", "🚫 已放弃"]].map(([k, lbl]) => `
+              ${[["running", L("🔥 进行中", "🔥 Running")], ["planned", L("📋 未进行", "📋 Planned")], ["paused", L("⏸️ 已暂停", "⏸️ Paused")], ["completed", L("✅ 已完赛", "✅ Done")], ["failed", L("❌ 已失败", "❌ Failed")], ["abandoned", L("🚫 已放弃", "🚫 Abandoned")]].map(([k, lbl]) => `
                 <option value="${k}" ${curStatus === k ? "selected" : ""}>${lbl}</option>
               `).join("")}
             </select>
           </div>
           <div class="field">
-            <label>优先级</label>
+            <label>${L("优先级", "Priority")}</label>
             <select name="priority">
-              ${[["P0", "P0 主线"], ["P1", "P1 次优"], ["normal", "普通"], ["low", "低 / 暂缓"]].map(([k, lbl]) => `
+              ${[["P0", L("P0 主线", "P0 Main")], ["P1", L("P1 次优", "P1 High")], ["normal", L("普通", "Normal")], ["low", L("低 / 暂缓", "Low / Parked")]].map(([k, lbl]) => `
                 <option value="${k}" ${curPriority === k ? "selected" : ""}>${lbl}</option>
               `).join("")}
             </select>
           </div>
           <div class="field full">
-            <label>卡片数据视图 (view_kind)</label>
-            <select name="view_kind">
-              ${[["comparison_table", "对照数据表 (Control→Treatment)"], ["summary", "摘要 + 关键发现"], ["baseline_bars", "横向进度柱状对比"], ["smoke_list", "紧凑结果清单"], ["matrix_2x2", "2×2 因子对照矩阵"], ["metric_table", "多指标对比表"]].map(([k, lbl]) => `
-                <option value="${k}" ${curViewKind === k ? "selected" : ""}>${lbl} (${k})</option>
-              `).join("")}
-            </select>
+            <label>🎯 ${L("实验目的与关键改动（为什么要做 + 改了什么？）", "Purpose & Key Changes (Why + What changed?)")}</label>
+            <input name="purpose" value="${esc(initPurpose)}" placeholder="${L("例：验证降低学习率至 1e-4 能否缓解后期过拟合", "e.g. Test if lr=1e-4 reduces late-epoch overfitting")}" />
+            <input name="changes" value="${esc(initChanges)}" style="margin-top:6px;" placeholder="${L("关键变量改动（例：lr 3e-4 → 1e-4，其余超参固定）", "Key variable diff (e.g. lr 3e-4 -> 1e-4, all else fixed)")}" />
           </div>
-          <div class="field full">
-            <label>🎯 实验目的（purpose · ≤60 字直白说明要验证什么假设 / 解决什么问题）</label>
-            <input name="purpose" value="${esc(initPurpose)}" placeholder="例：验证修复流式 502 后放宽思考预算至 8K 能否提升小模型通过率" />
-          </div>
-          <div class="field full">
-            <label>💡 一句话核心结论（takeaway · ≤80 字含关键数字 + 行动拍板）</label>
-            <input name="takeaway" value="${esc(initTakeaway)}" placeholder="例：证伪 DM-4（Low69 仅 20/69，0 救回），停线改走 [M5] 大模型主动委派" />
-          </div>
-          <div class="field full">
-            <label>触发背景 / 依据（可选，与目的不同时补充上游动机）</label>
-            <input name="rationale" value="${esc(initRationale)}" placeholder="例：上游实验暴露瓶颈或关键异常" />
-          </div>
-          <div class="field full">
-            <label>改动（相对父分支改了什么关键变量？）</label>
-            <input name="changes" value="${esc(initChanges)}" placeholder="例：单变量调整核心超参或策略" />
-          </div>
-          <div class="field full">
-            <label>关键发现（每行一条，支持「【标签】加粗主旨：精炼数据」，仅留改变决策的结论）</label>
-            <textarea name="findings" style="min-height:84px;" placeholder="【结论】主旨：精炼硬数据&#10;【根因】主旨：核心归因">${esc(curFindings)}</textarea>
-          </div>
-          <div class="field full">
-            <label>📋 过程记录与执行细节（execution_notes · 每行一条，存放 PID/哈希/进度/收尾核验，默认折叠）</label>
-            <textarea name="execution_notes" style="min-height:64px;" placeholder="例：PID / 冻结 commit / 中途切片 / 集群收尾归零检查">${esc(curExecNotes)}</textarea>
-          </div>
-          <div class="field full">
-            <label>判定门槛（什么结果算成功或放弃？）</label>
-            <input name="decision_gate" value="${esc(initGate)}" placeholder="例：若高于基准线阈值则扩量，否则放弃" />
-          </div>
-          <div class="field full">
-            <label>探索维度 / 正交轴（点击多选，用于自动检测过密共线与正交空白）</label>
-            <div class="parent-picker" id="branch-axes-picker">
-              ${allAxesDefs.map((ax) => `
-                <span class="pp-chip ${curAxes.has(ax.id) ? "selected" : ""}" data-aid="${esc(ax.id)}" title="${esc(ax.desc || "")}">🧭 ${esc(L(ax.label, ax.en))}</span>
-              `).join("")}
-            </div>
-          </div>
-          <div class="field full">
-            <label>衰减清理策略 (hygiene_status)</label>
-            <select name="hygiene_status">
-              <option value="" ${curHygiene !== "parked_intentional" ? "selected" : ""}>常规活跃（按权重衰减规则正常体检）</option>
-              <option value="parked_intentional" ${curHygiene === "parked_intentional" ? "selected" : ""}>⏸️ 有意暂缓（免僵尸分支误报）</option>
-            </select>
-          </div>
-          ${allNodes.length ? `
-            <div class="field full">
-              <label>关联实验节点（点击切换）</label>
-              <div class="parent-picker" id="branch-node-picker">
-                ${allNodes.map((n) => `
-                  <span class="pp-chip mono ${curNodeIds.has(n.id) ? "selected" : ""}" data-nid="${esc(n.id)}" title="${esc(plainName(n))}">${esc(n.id)}</span>
-                `).join("")}
+
+          <details class="field full form-adv-fold" ${editing ? "open" : ""}>
+            <summary>
+              <span>⚙️ ${L("高级选项（结论 / 发现 / 维度 / 视图 / 关联节点）", "Advanced Options (Takeaway / Findings / Axes / View / Runs)")}</span>
+              <span class="mono" style="font-size:10px;">▾</span>
+            </summary>
+            <div class="form-adv-body">
+              <div class="field full">
+                <label>${L("副标题（样本量 / 定位）", "Subtitle (sample size / scope)")}</label>
+                <input name="subtitle" value="${esc(initSub)}" placeholder="${L("例：3 seeds · 50 epochs", "e.g. 3 seeds · 50 epochs")}" />
               </div>
+              <div class="field full">
+                <label>💡 ${L("一句话核心结论 (takeaway)", "One-Line Decisive Takeaway")}</label>
+                <input name="takeaway" value="${esc(initTakeaway)}" placeholder="${L("例：验证损失降至 0.38 (-0.06)，设为新默认配置", "e.g. Val loss improved to 0.38 (-0.06); promote to default")}" />
+              </div>
+              <div class="field full">
+                <label>${L("触发背景 / 依据 (rationale)", "Trigger / Rationale (optional)")}</label>
+                <input name="rationale" value="${esc(initRationale)}" placeholder="${L("例：上游基线在 epoch 15 后出现验证集震荡", "e.g. Upstream baseline oscillated after epoch 15")}" />
+              </div>
+              <div class="field full">
+                <label>${L("关键发现（每行一条，支持「【标签】主旨：数据」）", "Key Findings (one per line, supports [Tag] Headline: detail)")}</label>
+                <textarea name="findings" style="min-height:76px;" placeholder="${L("【结论】主旨：关键实测数据&#10;【根因】主旨：核心归因", "[Result] Headline: key measured delta&#10;[Root Cause] Headline: underlying reason")}">${esc(curFindings)}</textarea>
+              </div>
+              <div class="field full">
+                <label>📋 ${L("过程记录与执行细节（默认折叠）", "Execution Notes & Audit Details (folded)")}</label>
+                <textarea name="execution_notes" style="min-height:56px;" placeholder="${L("例：commit SHA / 集群队列 / 核验记录", "e.g. commit SHA / queue logs / audit checks")}">${esc(curExecNotes)}</textarea>
+              </div>
+              <div class="field full">
+                <label>${L("判定门槛 (decision_gate)", "Decision Gate (Go / No-Go criteria)")}</label>
+                <input name="decision_gate" value="${esc(initGate)}" placeholder="${L("例：若优于基线 ≥2% 则全量验证，否则止损", "e.g. Scale up if beats baseline by >=2%, else stop")}" />
+              </div>
+              <div class="field">
+                <label>${L("卡片视图 (view_kind)", "Card View Style")}</label>
+                <select name="view_kind">
+                  ${[["summary", L("摘要 + 关键发现", "Summary + Findings")], ["comparison_table", L("对照数据表", "Comparison Table")], ["baseline_bars", L("横向柱状对比", "Baseline Bars")], ["smoke_list", L("紧凑清单", "Smoke List")], ["matrix_2x2", L("2×2 因子矩阵", "2×2 Matrix")], ["metric_table", L("多指标表", "Metric Table")]].map(([k, lbl]) => `
+                    <option value="${k}" ${curViewKind === k ? "selected" : ""}>${lbl}</option>
+                  `).join("")}
+                </select>
+              </div>
+              <div class="field">
+                <label>${L("清理策略 (hygiene_status)", "Hygiene Policy")}</label>
+                <select name="hygiene_status">
+                  <option value="" ${curHygiene !== "parked_intentional" ? "selected" : ""}>${L("常规活跃", "Active (Normal)")}</option>
+                  <option value="parked_intentional" ${curHygiene === "parked_intentional" ? "selected" : ""}>⏸️ ${L("有意暂缓（免僵尸提醒）", "Intentionally Parked")}</option>
+                </select>
+              </div>
+              <div class="field full">
+                <label>${L("探索维度 / 轴标签（点击多选）", "Exploration Axes (multi-select)")}</label>
+                <div class="parent-picker" id="branch-axes-picker">
+                  ${allAxesDefs.map((ax) => `
+                    <span class="pp-chip ${curAxes.has(ax.id) ? "selected" : ""}" data-aid="${esc(ax.id)}" title="${esc(ax.desc || "")}">🧭 ${esc(L(ax.label, ax.en))}</span>
+                  `).join("")}
+                </div>
+              </div>
+              ${allNodes.length ? `
+                <div class="field full">
+                  <label>${L("关联实验节点（点击切换）", "Linked Runs (click to toggle)")}</label>
+                  <div class="parent-picker" id="branch-node-picker">
+                    ${allNodes.map((n) => `
+                      <span class="pp-chip mono ${curNodeIds.has(n.id) ? "selected" : ""}" data-nid="${esc(n.id)}" title="${esc(plainName(n))}">${esc(n.id)}</span>
+                    `).join("")}
+                  </div>
+                </div>
+              ` : ""}
             </div>
-          ` : ""}
+          </details>
+
           <div class="field full" style="margin-top:4px;">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
-              <button type="submit" class="btn btn-primary">${editing ? "💾 保存分支修改" : "🌱 创建并生长树枝"}</button>
-              <button type="button" class="btn btn-ghost" id="btn-cancel-branch-form">取消</button>
+              <button type="submit" class="btn btn-primary">${editing ? L("💾 保存分支修改", "💾 Save Changes") : L("🌱 创建分支", "🌱 Create Branch")}</button>
+              <button type="button" class="btn btn-ghost" id="btn-cancel-branch-form">${L("取消", "Cancel")}</button>
             </div>
-            <div class="safety-note" style="margin-top:6px;">🛡️ 仅更新本地看板 state.json（带 expected_rev 并发校验），绝不影响远端运行进程</div>
+            <div class="safety-note" style="margin-top:6px;">🛡️ ${L("仅更新本地 state.json（CAS 并发校验），绝不影响远端运行进程", "Updates local state.json only (CAS rev checked); never touches remote jobs")}</div>
           </div>
         </form>
       </div>
@@ -8113,11 +8223,24 @@
           }).join("")}
         </div>` : ""}
 
-      ${n.hyperparams && typeof n.hyperparams === "object" && Object.keys(n.hyperparams).length ? `
-        <div class="d-section" data-toc-label="${L("超参算力", "Compute")}">
-          <div class="d-sec-title">⚙️ ${L("训练超参、预算与算力详情", "Hyperparameters & Compute")}</div>
-          ${renderProtocolGrid(n.hyperparams)}
-        </div>` : ""}
+      ${(() => {
+        const mergedParams = { ...(n.hyperparams || {}), ...(n.params || {}) };
+        const hasMetaChips = Boolean(n.external_url || n.git_commit || n.seed !== undefined || n.group || n.command);
+        if (!Object.keys(mergedParams).length && !hasMetaChips) return "";
+        return `
+        <div class="d-section" data-toc-label="${L("超参溯源", "Params & Git")}">
+          <div class="d-sec-title">⚙️ ${L("超参、代码版本与外部追踪", "Params, Reproducibility & Tracker Links")}</div>
+          ${hasMetaChips ? `
+            <div class="meta-chip-row">
+              ${n.external_url ? `<a class="ext-url-chip" href="${esc(n.external_url)}" target="_blank" rel="noopener noreferrer">↗ ${L("打开外部实验页", "Open External Run")}</a>` : ""}
+              ${n.git_commit ? `<span class="git-sha-chip mono ${n.git_dirty ? "is-dirty" : ""}" title="${n.git_dirty ? L("工作区有未提交改动", "Dirty working tree") : L("干净提交", "Clean commit")}">git ${esc(n.git_commit)}${n.git_dirty ? " · dirty" : ""}</span>` : ""}
+              ${(n.seed !== undefined && n.seed !== null && n.seed !== "") ? `<span class="pill pill-muted mono">seed=${esc(n.seed)}</span>` : ""}
+              ${n.group ? `<span class="pill pill-planned mono">group=${esc(n.group)}</span>` : ""}
+            </div>` : ""}
+          ${n.command ? `<div class="live-log mono" style="margin-top:6px;">$ ${esc(n.command)}</div>` : ""}
+          ${Object.keys(mergedParams).length ? renderProtocolGrid(mergedParams) : ""}
+        </div>`;
+      })()}
 
       ${Array.isArray(n.failure_modes) && n.failure_modes.length ? `
         <div class="d-section" data-toc-label="${L("误差诊断", "Failures")}">
@@ -8243,17 +8366,21 @@
         ${!ui.staticMode ? `
         <div class="grave-box">
           ${!grave ? `
-            <div class="field">
-              <label style="color:#fda4af;">移入作废墓地（隔离旧口径/证伪方向）</label>
-              <div style="display:flex;gap:6px;">
-                <input id="grave-reason-input" style="flex:1;" value="${esc(n.graveyard_reason || "")}" placeholder="一句话写明作废或证伪原因..." />
-                <button type="button" class="btn btn-rose" id="btn-move-grave">🪦 标为作废</button>
+            <div class="field" style="gap:6px;">
+              <label style="color:#fda4af;">🪦 ${L("移入作废墓地（隔离脏数据 / 证伪口径，自动扫描受影响信念）", "Move to Graveyard (isolate invalid run & check affected beliefs)")}</label>
+              <input id="grave-reason-input" value="${esc(n.graveyard_reason || "")}" placeholder="${L("作废原因 *（例：验证集泄露 / 容器超时拼凑）", "Invalidation reason * (e.g. data leak / stitched retries)")}" />
+              <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+                <input id="grave-myth-input" placeholder="${L("旧假象（可选，如：看似 84%）", "Old Myth (optional)")}" />
+                <input id="grave-truth-input" placeholder="${L("核实真相（可选，如：实际仅 72%）", "Verified Truth (optional)")}" />
+              </div>
+              <div style="display:flex;justify-content:flex-end;">
+                <button type="button" class="btn btn-rose btn-sm" id="btn-move-grave">🪦 ${L("移入墓地", "Move to Graveyard")}</button>
               </div>
             </div>
           ` : `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <span style="font-size:11.5px;color:#fda4af;">当前节点位于作废墓地</span>
-              <button type="button" class="btn btn-emerald btn-sm" id="btn-restore-grave">♻️ 移出墓地恢复</button>
+              <span class="grave-status-txt" style="font-size:11.5px;color:#fda4af;">${L("当前节点位于作废墓地", "This run is currently in Graveyard")}</span>
+              <button type="button" class="btn btn-emerald btn-sm" id="btn-restore-grave">♻️ ${L("移出墓地恢复", "Restore from Graveyard")}</button>
             </div>
           `}
         </div>` : ""}
@@ -8363,12 +8490,19 @@
 
       const moveGrave = $("btn-move-grave");
       if (moveGrave) {
-        moveGrave.onclick = () => {
-          const reason = ($("grave-reason-input").value || "").trim() || "手动标记为作废";
-          runQuickNodeAction(
-            (rev) => ({ action: "update", id: n.id, is_graveyard: true, graveyard_reason: reason, expected_rev: rev }),
-            `已将 ${n.id} 移入作废墓地`
+        moveGrave.onclick = async () => {
+          const reason = ($("grave-reason-input").value || "").trim() || L("手动标记为作废", "Manually invalidated");
+          const myth = ($("grave-myth-input") && $("grave-myth-input").value || "").trim();
+          const truth = ($("grave-truth-input") && $("grave-truth-input").value || "").trim();
+          const res = await postJson(
+            "/api/run/invalidate",
+            { id: n.id, reason, myth, truth, expected_rev: getRev() },
+            { okMsg: L(`已将 ${n.id} 移入作废墓地`, `Moved ${n.id} to Graveyard`) }
           );
+          if (res && res.ok && Array.isArray(res.affected_beliefs) && res.affected_beliefs.length > 0) {
+            const ids = res.affected_beliefs.map((b) => b.id).join(", ");
+            showToast(L(`⚠️ 注意：${res.affected_beliefs.length} 条活跃信念仍引用了 ${n.id} (${ids})`, `⚠️ ${res.affected_beliefs.length} active belief(s) still cite ${n.id}: ${ids}`));
+          }
         };
       }
       const restoreGrave = $("btn-restore-grave");
@@ -8502,6 +8636,207 @@
     };
 
     openDrawerShell();
+  }
+
+  /* ---------- Drawer Mode: Global Memory & Reflect (Beliefs / Recall / Reflect) ---------- */
+  async function openMemoryDrawer(initialTab = null) {
+    if (initialTab) ui.memoryTab = initialTab;
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "memory";
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill pill-planned">🧠 ${L("研究记忆与体检", "Memory & Reflect")}</span>
+      <span style="font-size:15px;font-weight:700;">Beliefs · Recall · Reflect</span>
+    `;
+    $("drawer-subtitle").textContent = L("跨会话科研信念库、多信号召回检索与零 LLM 体检审计", "Evidence-backed beliefs, BM25+DAG recall search, and zero-LLM reflection audit");
+
+    const renderShell = (bodyHtml) => {
+      $("drawer-content").innerHTML = `
+        <div class="mem-tabs" role="tablist">
+          <button type="button" class="mem-tab ${ui.memoryTab === "beliefs" ? "active" : ""}" data-mem-tab="beliefs">🧠 ${L("研究信念", "Beliefs")} (${getBeliefs().length})</button>
+          <button type="button" class="mem-tab ${ui.memoryTab === "recall" ? "active" : ""}" data-mem-tab="recall">🔍 ${L("记忆召回", "Recall")}</button>
+          <button type="button" class="mem-tab ${ui.memoryTab === "reflect" ? "active" : ""}" data-mem-tab="reflect">🩺 ${L("零 LLM 体检", "Reflect")}</button>
+        </div>
+        <div id="memory-tab-body" style="display:flex;flex-direction:column;gap:10px;">${bodyHtml}</div>
+      `;
+      $("drawer-content").querySelectorAll("[data-mem-tab]").forEach((btn) => {
+        btn.addEventListener("click", () => openMemoryDrawer(btn.dataset.memTab));
+      });
+    };
+
+    if (ui.memoryTab === "beliefs") {
+      const renderBeliefsBody = (beliefs) => {
+        const bListHtml = beliefs.length ? beliefs.map((bel) => {
+          const bdg = beliefStatusBadge(bel.status);
+          const supNodes = Array.isArray(bel.supporting_nodes) ? bel.supporting_nodes : [];
+          const conNodes = Array.isArray(bel.contradicting_nodes) ? bel.contradicting_nodes : [];
+          return `
+            <div class="belief-card status-${esc(bel.status || "hypothesis")}">
+              <div class="belief-head">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="pill ${bdg.cls}">${bdg.label}</span>
+                  <span class="code-tag mono">proof ×${esc(bel.proof_count || 0)}</span>
+                  <span class="code-tag mono">${esc(bel.id)}</span>
+                </div>
+                ${typeof bel.confidence === "number" ? `<span class="mono" style="font-size:10.5px;color:var(--text-3);">conf ${Math.round(bel.confidence * 100)}%</span>` : ""}
+              </div>
+              <div class="belief-claim">${esc(bel.claim)}</div>
+              ${(supNodes.length || conNodes.length) ? `
+                <div class="belief-evidence-row">
+                  ${supNodes.map((nid) => `<button type="button" class="belief-node-chip is-sup" data-mem-open-node="${esc(nid)}">+ ${esc(nid)}</button>`).join("")}
+                  ${conNodes.map((nid) => `<button type="button" class="belief-node-chip is-con" data-mem-open-node="${esc(nid)}">− ${esc(nid)}</button>`).join("")}
+                </div>` : ""}
+            </div>`;
+        }).join("") : `<div style="font-size:12px;color:var(--text-3);padding:12px;">${L("暂无研究信念", "No research beliefs recorded yet")}</div>`;
+
+        renderShell(`
+          <div class="d-section">
+            <div class="d-sec-title">${L(`研究信念库 (${beliefs.length})`, `Evidence-Backed Beliefs (${beliefs.length})`)}</div>
+            <div class="belief-list">${bListHtml}</div>
+          </div>
+          ${!ui.staticMode ? `
+            <div class="d-section">
+              <div class="d-sec-title">${L("记录新研究信念", "Record New Belief")}</div>
+              <form id="mem-new-belief-form" class="form-grid">
+                <div class="field full">
+                  <input name="claim" required placeholder="${L("写下可证伪的科研假设或观察...", "State a falsifiable research claim...")}" />
+                </div>
+                <div class="field">
+                  <select name="status">
+                    <option value="hypothesis">${L("待验证", "Hypothesis")}</option>
+                    <option value="supported">${L("已支持", "Supported")}</option>
+                    <option value="weakened">${L("证据动摇", "Weakened")}</option>
+                    <option value="refuted">${L("已证伪", "Refuted")}</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <button type="submit" class="btn btn-sm btn-primary">+ ${L("沉淀信念", "Save Belief")}</button>
+                </div>
+              </form>
+            </div>` : ""}
+        `);
+        $("drawer-content").querySelectorAll("[data-mem-open-node]").forEach((btn) => {
+          btn.addEventListener("click", () => openNodeDrawer(btn.dataset.memOpenNode));
+        });
+        const nbForm = $("mem-new-belief-form");
+        if (nbForm) {
+          nbForm.onsubmit = async (e) => {
+            e.preventDefault();
+            const fd = new FormData(nbForm);
+            const claim = String(fd.get("claim") || "").trim();
+            if (!claim) return;
+            const res = await postJson("/api/belief/upsert", { claim, status: fd.get("status") || "hypothesis", expected_rev: getRev() }, { okMsg: L("已记录研究信念", "Belief saved") });
+            if (res && res.ok) openMemoryDrawer("beliefs");
+          };
+        }
+      };
+
+      const initialBeliefs = getBeliefs();
+      renderBeliefsBody(initialBeliefs);
+      openDrawerShell();
+      if (!ui.staticMode) {
+        try {
+          const resp = await fetch("/api/beliefs", { cache: "no-store" });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (ui.drawerMode === "memory" && ui.memoryTab === "beliefs" && Array.isArray(data.beliefs)) {
+              if (JSON.stringify(data.beliefs) !== JSON.stringify(initialBeliefs)) {
+                renderBeliefsBody(data.beliefs);
+              }
+            }
+          }
+        } catch {}
+      }
+      return;
+    }
+
+    renderShell(`<div class="d-section" style="text-align:center;color:var(--text-3);padding:18px;">${L("加载中...", "Loading...")}</div>`);
+    openDrawerShell();
+
+    if (ui.memoryTab === "recall") {
+      const runRecall = async (qStr) => {
+        const pre = $("mem-recall-pre");
+        if (pre) pre.textContent = L("检索中...", "Searching...");
+        if (!ui.staticMode) {
+          try {
+            const resp = await fetch(`/api/recall?q=${encodeURIComponent(qStr)}&max_chars=3600`, { cache: "no-store" });
+            if (resp.ok) {
+              const data = await resp.json();
+              if (pre) pre.textContent = data.rendered || L("无匹配结果", "No matches");
+              return;
+            }
+          } catch {}
+        }
+        // Static snapshot local search fallback
+        const low = qStr.toLowerCase();
+        const hits = [];
+        for (const b of getBranches()) {
+          const hay = `${b.id} ${b.title} ${getBranchPurpose(b)} ${getBranchTakeaway(b)}`.toLowerCase();
+          if (!low || hay.includes(low)) hits.push(`[branch] ${b.id}: ${b.title}`);
+        }
+        for (const bel of getBeliefs()) {
+          if (!low || String(bel.claim || "").toLowerCase().includes(low)) hits.push(`[belief:${bel.status}] ${bel.id}: ${bel.claim}`);
+        }
+        if (pre) pre.textContent = hits.length ? hits.join("\n") : L("离线快照中未找到匹配项", "No local matches in static snapshot");
+      };
+      renderShell(`
+        <div class="d-section">
+          <form id="mem-recall-form" style="display:flex;gap:6px;">
+            <input id="mem-recall-input" value="${esc(ui.memoryQuery)}" placeholder="${L("输入关键词召回信念 / 分支 / 实验 / 墓地警告...", "Query beliefs, branches, runs & graveyard warnings...")}" style="flex:1;background:var(--input-bg);color:var(--text);border:1px solid var(--border-strong);border-radius:var(--radius-sm);padding:6px 9px;font-size:12px;" />
+            <button type="submit" class="btn btn-sm btn-primary">🔍 ${L("召回", "Recall")}</button>
+          </form>
+          <pre class="mem-pre mono" id="mem-recall-pre" style="margin-top:8px;"></pre>
+        </div>
+      `);
+      const rf = $("mem-recall-form");
+      if (rf) {
+        rf.onsubmit = (e) => {
+          e.preventDefault();
+          ui.memoryQuery = ($("mem-recall-input") && $("mem-recall-input").value || "").trim();
+          runRecall(ui.memoryQuery);
+        };
+      }
+      await runRecall(ui.memoryQuery);
+      return;
+    }
+
+    if (ui.memoryTab === "reflect") {
+      let rendered = "";
+      if (!ui.staticMode) {
+        try {
+          const resp = await fetch("/api/reflect?max_chars=4800", { cache: "no-store" });
+          if (resp.ok) {
+            const data = await resp.json();
+            rendered = data.rendered || "";
+          }
+        } catch {}
+      }
+      if (!rendered) {
+        const pf = getAllPreflightWarnings();
+        const hyg = getHygieneItems();
+        rendered = [
+          `[LabTree Reflect (Snapshot)] rev=${getRev()}`,
+          `Pre-flight alerts: ${pf.length}`,
+          ...pf.slice(0, 6).map((w) => `- ${w.branch_title}: ${w.note}`),
+          `Hygiene items: ${hyg.length}`,
+          ...hyg.slice(0, 6).map((d) => `- [${d.kind}] ${d.title}`),
+        ].join("\n");
+      }
+      if (ui.drawerMode !== "memory" || ui.memoryTab !== "reflect") return;
+      renderShell(`
+        <div class="d-section">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="d-sec-title" style="margin:0;">🩺 ${L("零 LLM 科研体检报告", "Zero-LLM Reflection Packet")}</div>
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-mem-copy-reflect">📋 ${L("复制", "Copy")}</button>
+          </div>
+          <pre class="mem-pre mono" id="mem-reflect-pre">${esc(rendered)}</pre>
+        </div>
+      `);
+      if ($("btn-mem-copy-reflect")) {
+        $("btn-mem-copy-reflect").onclick = () => copyText(rendered, L("已复制体检报告", "Copied reflection packet"));
+      }
+    }
   }
 
   /* ---------- Network & Render Orchestration ---------- */
@@ -8642,17 +8977,46 @@
   }
 
   /* ---------- Event Wiring ---------- */
+  function closeToolsMenu() {
+    const dd = $("tools-dropdown-menu");
+    const btn = $("btn-tools-menu");
+    if (dd) { dd.classList.remove("open"); dd.setAttribute("aria-hidden", "true"); }
+    if (btn) btn.setAttribute("aria-expanded", "false");
+  }
+  if ($("btn-tools-menu")) {
+    $("btn-tools-menu").addEventListener("click", (e) => {
+      e.stopPropagation();
+      const dd = $("tools-dropdown-menu");
+      const open = dd && !dd.classList.contains("open");
+      if (dd) { dd.classList.toggle("open", open); dd.setAttribute("aria-hidden", open ? "false" : "true"); }
+      $("btn-tools-menu").setAttribute("aria-expanded", open ? "true" : "false");
+    });
+  }
+  document.addEventListener("click", (e) => {
+    if (e.target && e.target.closest && e.target.closest("#tools-menu-wrap")) return;
+    closeToolsMenu();
+  });
+
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
   $("btn-sessions").addEventListener("click", () => openSessionsDrawer());
+  if ($("btn-sessions-menu")) $("btn-sessions-menu").addEventListener("click", () => { closeToolsMenu(); openSessionsDrawer(); });
+  if ($("btn-memory")) $("btn-memory").addEventListener("click", () => { closeToolsMenu(); openMemoryDrawer(); });
+  if ($("btn-top-new-branch")) {
+    $("btn-top-new-branch").addEventListener("click", () => {
+      if (ui.staticMode) return;
+      const branches = getBranches();
+      openBranchFormDrawer({ mode: "create", defaultParentId: branches.length ? branches[0].id : null });
+    });
+  }
   $("btn-refresh").addEventListener("click", triggerRefresh);
-  $("btn-copy-brief").addEventListener("click", () => openBriefModal(true));
+  $("btn-copy-brief").addEventListener("click", () => { closeToolsMenu(); openBriefModal(true); });
   if ($("btn-glossary")) {
-    $("btn-glossary").addEventListener("click", () => openGlossaryModal(true));
+    $("btn-glossary").addEventListener("click", () => { closeToolsMenu(); openGlossaryModal(true); });
   }
   if ($("btn-highlights")) {
-    $("btn-highlights").addEventListener("click", () => openHighlightsDrawer());
+    $("btn-highlights").addEventListener("click", () => { closeToolsMenu(); openHighlightsDrawer(); });
   }
   if ($("brief-modal-close")) $("brief-modal-close").addEventListener("click", () => openBriefModal(false));
   if ($("btn-brief-modal-done")) $("btn-brief-modal-done").addEventListener("click", () => openBriefModal(false));
@@ -8678,26 +9042,67 @@
       renderGlossaryModalBody();
     });
   }
+  // Persistent IME-safe branch search input wiring (mounted once in index.html!)
+  const persistentSearch = $("branch-search-input");
+  if (persistentSearch) {
+    persistentSearch.addEventListener("compositionstart", () => { ui.imeComposing = true; });
+    persistentSearch.addEventListener("compositionend", (e) => {
+      ui.imeComposing = false;
+      ui.searchQuery = e.target.value;
+      renderTreeTab();
+    });
+    persistentSearch.addEventListener("input", (e) => {
+      if (ui.imeComposing) return;
+      ui.searchQuery = e.target.value;
+      renderTreeTab();
+    });
+  }
+  if ($("btn-search-clear")) {
+    $("btn-search-clear").addEventListener("click", () => {
+      ui.searchQuery = "";
+      if (persistentSearch) { persistentSearch.value = ""; persistentSearch.focus(); }
+      renderTreeTab();
+    });
+  }
+
   $("btn-export").addEventListener("click", () => {
+    closeToolsMenu();
     if (!ui.staticMode) window.location.href = "/api/export";
   });
 
+  if ($("btn-scatter-yscale")) {
+    $("btn-scatter-yscale").addEventListener("click", () => {
+      ui.scatterYAuto = !ui.scatterYAuto;
+      renderCompareControls();
+      renderScatter();
+    });
+  }
   $("btn-scatter-grave").addEventListener("click", () => {
     ui.scatterShowGrave = !ui.scatterShowGrave;
     renderScatter();
   });
+  if ($("btn-sc-group-seeds")) {
+    $("btn-sc-group-seeds").addEventListener("click", () => {
+      ui.scGroupSeeds = !ui.scGroupSeeds;
+      renderCompareControls();
+      renderScorecard();
+    });
+  }
 
   if ($("btn-lang")) {
     $("btn-lang").addEventListener("click", () => {
+      closeToolsMenu();
       applyLang(ui.lang === "en" ? "zh" : "en");
       showToast(ui.lang === "en" ? "Switched UI to English" : "已切换为中文界面");
     });
   }
   $("btn-theme").addEventListener("click", () => {
+    closeToolsMenu();
     applyTheme(ui.theme === "dark" ? "light" : "dark");
     showToast(ui.theme === "light" ? L("已切换为浅色论文主题", "Switched to Light Paper theme") : L("已切换为深色研究主题", "Switched to Dark Research theme"));
   });
   $("btn-shortcuts").addEventListener("click", () => {
+    closeToolsMenu();
     const bd = $("kbd-modal-backdrop");
     openShortcutsModal(!(bd && bd.classList.contains("open")));
   });
@@ -8712,9 +9117,8 @@
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "Escape") {
-      if ($("hl-sel-bar") && $("hl-sel-bar").classList.contains("show")) {
-        hideSelBar();
-      } else if ($("hl-mark-pop") && $("hl-mark-pop").classList.contains("show")) {
+      closeToolsMenu();
+      if ($("hl-mark-pop") && $("hl-mark-pop").classList.contains("show")) {
         hideMarkPop();
       } else if ($("brief-modal-backdrop") && $("brief-modal-backdrop").classList.contains("open")) {
         openBriefModal(false);
@@ -8726,6 +9130,7 @@
         closeDrawer();
       } else if (ui.searchQuery) {
         ui.searchQuery = "";
+        if (persistentSearch) persistentSearch.value = "";
         renderTreeTab();
       }
       return;
@@ -8748,23 +9153,27 @@
       e.preventDefault();
       if (ui.drawerMode === "highlights") closeDrawer();
       else openHighlightsDrawer();
+    } else if (e.key === "m" || e.key === "M") {
+      e.preventDefault();
+      if (ui.drawerMode === "memory") closeDrawer();
+      else openMemoryDrawer();
     } else if (e.key === "0") {
       if (ui.activeTab === "tree") setTreeZoom(1);
-      else if (hasOverview()) switchTab("overview");
     } else if (e.key === "1") {
       switchTab("tree");
     } else if (e.key === "2") {
       switchTab("compare");
     } else if (e.key === "3") {
       switchTab("ops");
+    } else if (e.key === "4") {
+      if (hasOverview()) switchTab("overview");
     } else if (e.key === "t" || e.key === "T") {
       applyTheme(ui.theme === "dark" ? "light" : "dark");
     } else if ((e.key === "l" || e.key === "L") && !getMeta().hide_lang_toggle) {
       applyLang(ui.lang === "en" ? "zh" : "en");
     } else if (e.key === "d" || e.key === "D") {
       e.preventDefault();
-      const currentlyOpen = isDiagPanelOpen(computeMuonCoverage(), computeAllPreflightWarnings(), computeWeightDecayItems());
-      ui.diagOpen = !currentlyOpen;
+      ui.diagOpen = !isDiagPanelOpen();
       if (ui.activeTab !== "tree") switchTab("tree");
       else renderTreeTab();
     } else if (e.key === "c" || e.key === "C") {
@@ -8798,16 +9207,8 @@
     const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
     if (tipEl && tipEl === _activeTermEl) hideTermTooltip();
   });
-  document.addEventListener("mouseup", (e) => {
-    if (e.target && e.target.closest && (e.target.closest("#hl-sel-bar") || e.target.closest("#hl-mark-pop"))) return;
-    setTimeout(handleSelectionCheck, 15);
-  });
-  document.addEventListener("keyup", (e) => {
-    if (e.shiftKey) setTimeout(handleSelectionCheck, 20);
-  });
   document.addEventListener("mousedown", (e) => {
     if (e.target && e.target.closest) {
-      if (!e.target.closest("#hl-sel-bar")) hideSelBar();
       if (!e.target.closest("#hl-mark-pop") && !e.target.closest("mark.user-hl")) hideMarkPop();
     }
   });

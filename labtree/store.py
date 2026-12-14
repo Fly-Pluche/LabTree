@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .adapter import ProjectAdapter, load_adapter
-from .memory import recall_memory, reflect_memory
+from .memory import compute_diagnostics, recall_memory, reflect_memory
 from .redact import redact_inplace, redact_obj, redact_text, scan_secrets
 from .schema import (
     BELIEF_EVIDENCE_KINDS,
@@ -49,6 +49,7 @@ from .schema import (
     normalize_str_list,
     now_iso,
     parse_iso_ts,
+    prepare_state_for_disk,
     strip_surrogates,
     sync_branch_aliases,
     would_create_cycle,
@@ -84,6 +85,15 @@ ALLOWED_NODE_FIELDS = frozenset({
     "highlighted",
     "highlight_color",
     "highlight_note",
+    "git_commit",
+    "git_dirty",
+    "command",
+    "external_url",
+    "seed",
+    "group",
+    "params",
+    "timestamp",
+    "old_vs_truth",
 })
 
 ALLOWED_BRANCH_FIELDS = frozenset({
@@ -226,6 +236,7 @@ class CockpitStore:
         self.data_dir = self.base_dir
         self.adapter: ProjectAdapter = adapter if adapter is not None else load_adapter(self.base_dir)
         self.state_path = self.base_dir / "state.json"
+        self.runtime_path = self.base_dir / "runtime.json"
         self.live_path = self.base_dir / "live_cache.json"
         self.events_path = self.base_dir / "session_events.jsonl"
         local_html = self.base_dir / "index.html"
@@ -234,6 +245,63 @@ class CockpitStore:
         self.refresh_lock_path = self.base_dir / ".refresh.lock"
         self._state_thread_lock = threading.Lock()
         self._refresh_thread_lock = threading.Lock()
+
+    def _ensure_gitignore_unlocked(self) -> None:
+        gi = self.base_dir / ".gitignore"
+        wanted = ("runtime.json", "live_cache.json", ".state.lock", ".refresh.lock")
+        try:
+            existing = gi.read_text(encoding="utf-8", errors="ignore").splitlines() if gi.is_file() else []
+            existing_set = {ln.strip() for ln in existing if ln.strip()}
+            missing = [w for w in wanted if w not in existing_set]
+            if missing:
+                new_lines = list(existing)
+                if not new_lines:
+                    new_lines.append("# LabTree ephemeral runtime/cache files (auto-managed)")
+                new_lines.extend(missing)
+                gi.write_text("\n".join(new_lines).rstrip() + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _merge_runtime_into_state_unlocked(self, state: dict[str, Any]) -> dict[str, Any]:
+        rt = self._read_json_unlocked(self.runtime_path)
+        if not isinstance(rt, dict):
+            return state
+        rt_sessions = rt.get("sessions") if isinstance(rt.get("sessions"), list) else []
+        st_sessions = state.get("sessions") if isinstance(state.get("sessions"), list) else []
+        by_sid: dict[str, dict[str, Any]] = {}
+        order: list[str] = []
+        for s in st_sessions:
+            if isinstance(s, dict) and s.get("session_id"):
+                sid = str(s["session_id"])
+                if sid not in by_sid:
+                    order.append(sid)
+                by_sid[sid] = copy.deepcopy(s)
+        for s in rt_sessions:
+            if isinstance(s, dict) and s.get("session_id"):
+                sid = str(s["session_id"])
+                if sid not in by_sid:
+                    order.append(sid)
+                by_sid[sid] = copy.deepcopy(s)
+        state["sessions"] = [by_sid[sid] for sid in order]
+
+        rt_ignored = rt.get("ignored_ghosts") if isinstance(rt.get("ignored_ghosts"), list) else []
+        st_ignored = state.get("ignored_ghosts") if isinstance(state.get("ignored_ghosts"), list) else []
+        merged_ign: list[str] = []
+        for x in [*st_ignored, *rt_ignored]:
+            if isinstance(x, str) and x.strip() and x.strip() not in merged_ign:
+                merged_ign.append(x.strip())
+        state["ignored_ghosts"] = merged_ign
+        return state
+
+    def _save_runtime_unlocked(self, sessions: list[Any], ignored_ghosts: list[Any]) -> None:
+        rt_payload: dict[str, Any] = {
+            "sessions": copy.deepcopy(sessions),
+            "ignored_ghosts": [str(x).strip() for x in ignored_ghosts if isinstance(x, str) and str(x).strip()],
+            "updated_at": now_iso(),
+        }
+        redact_inplace(rt_payload)
+        atomic_write_json(self.runtime_path, rt_payload)
+        self._ensure_gitignore_unlocked()
 
     def resolve_html_path(self) -> Path:
         local_html = self.base_dir / "index.html"
@@ -274,7 +342,8 @@ class CockpitStore:
         raw = self._read_json_unlocked(self.state_path)
         if raw is None:
             raw = self.adapter.default_state()
-        return migrate_v3_to_v4(raw, default_project=default_project, default_title=default_title)
+        migrated = migrate_v3_to_v4(raw, default_project=default_project, default_title=default_title)
+        return self._merge_runtime_into_state_unlocked(migrated)
 
     def _read_events_unlocked(self, limit: int = 50) -> list[dict[str, Any]]:
         clamped = max(1, min(int(limit), 500))
@@ -367,7 +436,26 @@ class CockpitStore:
         state["rev"] = new_rev
         state["updated_at"] = stamp
         redact_inplace(state)
-        atomic_write_json(self.state_path, state)
+        # Losslessly migrate any legacy in-state sessions / ignored_ghosts to runtime.json before stripping
+        cur_sessions = state.get("sessions") if isinstance(state.get("sessions"), list) else []
+        cur_ignored = state.get("ignored_ghosts") if isinstance(state.get("ignored_ghosts"), list) else []
+        if cur_sessions or cur_ignored:
+            rt_existing = self._read_json_unlocked(self.runtime_path)
+            rt_sess = (
+                rt_existing.get("sessions")
+                if isinstance(rt_existing, dict) and isinstance(rt_existing.get("sessions"), list)
+                else []
+            )
+            rt_ign = (
+                rt_existing.get("ignored_ghosts")
+                if isinstance(rt_existing, dict) and isinstance(rt_existing.get("ignored_ghosts"), list)
+                else []
+            )
+            if (not self.runtime_path.is_file()) or (rt_sess != cur_sessions) or (rt_ign != cur_ignored):
+                self._save_runtime_unlocked(cur_sessions, cur_ignored)
+        disk_state = prepare_state_for_disk(state)
+        atomic_write_json(self.state_path, disk_state)
+        self._ensure_gitignore_unlocked()
         self._append_event_unlocked(
             rev=new_rev,
             stamp=stamp,
@@ -653,6 +741,7 @@ class CockpitStore:
 
         sessions = self._compute_sessions_status(state.get("sessions") or [])
         events = list(recent_events) if recent_events is not None else self._read_events_unlocked(limit=50)
+        diagnostics = compute_diagnostics(state, merged_nodes, sessions, meta)
 
         effective_error = refresh_error
         if not effective_error and live_copy and not live_copy.get("ok", True):
@@ -688,6 +777,7 @@ class CockpitStore:
                 "ignored_ghosts": list(state.get("ignored_ghosts") or []),
             },
             "nodes": merged_nodes,
+            "diagnostics": diagnostics,
             "live": {
                 "ok": bool(live_copy.get("ok")) if live_copy else False,
                 "fetched_at": (live_copy or {}).get("fetched_at"),
@@ -1128,11 +1218,12 @@ class CockpitStore:
         session_id: str | None = None,
         harness: str | None = None,
     ) -> dict[str, Any]:
-        if not isinstance(finding, str) or not finding.strip():
-            raise ValidationError("finding 不能为空")
+        norm = normalize_finding_item(finding)
+        if norm is None:
+            raise ValidationError("finding cannot be empty")
         return self.update_branch({
             "id": branch_id,
-            "append_finding": finding.strip(),
+            "append_finding": norm,
             "expected_rev": expected_rev,
             "session_id": session_id,
             "harness": harness,
@@ -1213,20 +1304,23 @@ class CockpitStore:
                 gid = norm_path_key(body.get("ghost_id") or body.get("id"))
                 gpath = norm_path_key(body.get("path"))
                 if not gid and not gpath:
-                    raise ValidationError("缺少 ghost_id 或 path")
+                    raise ValidationError("Missing ghost_id or path")
                 ignored = state.setdefault("ignored_ghosts", [])
                 for token in (gid, gpath):
                     if token and token not in ignored:
                         ignored.append(token)
-                new_rev = self._commit_unlocked(
-                    state,
+                self._save_runtime_unlocked(state.get("sessions") or [], ignored)
+                cur_rev = int(state.get("rev") or 1)
+                self._append_event_unlocked(
+                    rev=cur_rev,
+                    stamp=stamp,
                     session_id=session_id,
                     harness=harness,
                     action="node.ignore_ghost",
                     target_id=gid or gpath,
-                    summary=f"忽略远端幽灵项：{gid or gpath}",
+                    summary=f"Ignore remote ghost item: {gid or gpath}",
                 )
-                return {"rev": new_rev, "action": action, "ignored": gid or gpath}
+                return {"rev": cur_rev, "action": action, "ignored": gid or gpath}
 
             if action == "update_north_star":
                 ns = state.setdefault("north_star", {})
@@ -1632,11 +1726,37 @@ class CockpitStore:
                             target[key] = val.strip()
                         else:
                             raise ValidationError(f"{key} 必须是字符串或 null")
-                    elif key in ("stats", "hyperparams"):
+                    elif key in ("stats", "hyperparams", "params", "old_vs_truth"):
                         if val is None or isinstance(val, dict):
-                            target[key] = val
+                            if key == "params":
+                                target["params"] = val
+                                if val is not None:
+                                    target["hyperparams"] = copy.deepcopy(val)
+                            else:
+                                target[key] = val
                         else:
-                            raise ValidationError(f"{key} 必须是对象或 null")
+                            raise ValidationError(f"{key} must be an object or null")
+                    elif key == "git_dirty":
+                        target["git_dirty"] = bool(val)
+                    elif key == "external_url":
+                        if val is None or (isinstance(val, str) and not val.strip()):
+                            target.pop("external_url", None)
+                        elif isinstance(val, str) and (val.strip().startswith("http://") or val.strip().startswith("https://")):
+                            target["external_url"] = strip_surrogates(val).strip()[:500]
+                        else:
+                            raise ValidationError("external_url must be http(s) URL or null")
+                    elif key == "seed":
+                        if val is None or val == "":
+                            target.pop("seed", None)
+                        elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                            target["seed"] = int(val) if float(val).is_integer() else val
+                        elif isinstance(val, str):
+                            target["seed"] = strip_surrogates(val).strip()[:40]
+                    elif key in ("git_commit", "command", "group", "timestamp"):
+                        if val is None or (isinstance(val, str) and not val.strip()):
+                            target.pop(key, None)
+                        elif isinstance(val, str):
+                            target[key] = strip_surrogates(val).strip()[:500]
                     elif key == "signal":
                         if val is None:
                             target.pop("signal", None)
@@ -1688,6 +1808,403 @@ class CockpitStore:
     # Backward-compatible alias used by V3 server callers.
     def update_state(self, body: dict[str, Any]) -> dict[str, Any]:
         return self.update_node(body)
+
+    def log_run(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Idempotently create or update an experiment run node and optionally attach to a branch."""
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+
+            stamp = now_iso()
+            nodes = state.setdefault("nodes", [])
+            by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id")}
+
+            raw_id = body.get("id") or body.get("run_id") or body.get("node_id")
+            if isinstance(raw_id, str) and raw_id.strip():
+                nid = ID_CLEAN_RE.sub("_", raw_id.strip()).strip("._-")[:64]
+                if not nid:
+                    raise ValidationError("Invalid run id")
+            else:
+                nid = f"run_{uuid.uuid4().hex[:8]}"
+                while nid in by_id:
+                    nid = f"run_{uuid.uuid4().hex[:8]}"
+
+            branch_id = str(body.get("branch_id") or body.get("branch") or "").strip()
+            target_branch = None
+            if branch_id:
+                target_branch = next(
+                    (b for b in state.setdefault("branches", []) if isinstance(b, dict) and str(b.get("id")) == branch_id),
+                    None,
+                )
+                if target_branch is None:
+                    raise NotFoundError(f"Branch not found: {branch_id}")
+
+            existing = by_id.get(nid)
+            created = existing is None
+            stage_ids = [s.get("id") for s in state.get("stages") or [] if isinstance(s, dict)]
+            active_stages = [s.get("id") for s in state.get("stages") or [] if isinstance(s, dict) and not s.get("collapsed_by_default")]
+
+            if existing is None:
+                stage = str(body.get("stage") or "").strip()
+                if stage not in stage_ids:
+                    stage = active_stages[-1] if active_stages else (stage_ids[-1] if stage_ids else "main")
+                try:
+                    status = normalize_node_status(body.get("status"), default="completed")
+                except ValueError as exc:
+                    raise ValidationError(str(exc)) from exc
+                priority = str(body.get("priority") or "normal").strip()
+                if priority not in PRIORITY_VALUES:
+                    priority = "normal"
+
+                plain_name = strip_surrogates(body.get("plain_name") or body.get("title") or nid).strip() or nid
+                title = strip_surrogates(body.get("title") or plain_name).strip() or nid
+                short_label = strip_surrogates(body.get("short_label") or plain_name).strip()[:28] or nid
+
+                target: dict[str, Any] = {
+                    "id": nid,
+                    "plain_name": plain_name,
+                    "title": title,
+                    "short_label": short_label,
+                    "stage": stage,
+                    "status": status,
+                    "priority": priority,
+                    "is_baseline": False,
+                    "is_graveyard": status == "invalidated",
+                    "graveyard_reason": None,
+                    "parents": [],
+                    "pivot_badge": "",
+                    "hypothesis": "",
+                    "config_diff": "",
+                    "metrics": {},
+                    "confidence": "verified" if status == "completed" else "live",
+                    "confidence_label": "",
+                    "caveats": [],
+                    "retries": 0,
+                    "remote": {},
+                    "session_id": session_id or "",
+                    "notes": "",
+                    "needs_causality": False,
+                    "timestamp": strip_surrogates(body.get("timestamp") or stamp).strip()[:64],
+                }
+                nodes.append(target)
+                by_id[nid] = target
+            else:
+                target = existing
+                if "status" in body and body.get("status") is not None:
+                    try:
+                        target["status"] = normalize_node_status(body.get("status"), default=str(target.get("status") or "completed"))
+                    except ValueError as exc:
+                        raise ValidationError(str(exc)) from exc
+                    if target["status"] == "invalidated":
+                        target["is_graveyard"] = True
+                    target["local_status_updated_at"] = stamp
+                if "stage" in body and isinstance(body.get("stage"), str) and body["stage"].strip():
+                    st_val = body["stage"].strip()
+                    if not stage_ids or st_val in stage_ids:
+                        target["stage"] = st_val
+                if "priority" in body and isinstance(body.get("priority"), str) and body["priority"].strip() in PRIORITY_VALUES:
+                    target["priority"] = body["priority"].strip()
+                if "plain_name" in body and isinstance(body.get("plain_name"), str) and body["plain_name"].strip():
+                    target["plain_name"] = strip_surrogates(body["plain_name"]).strip()
+                if "title" in body and isinstance(body.get("title"), str) and body["title"].strip():
+                    target["title"] = strip_surrogates(body["title"]).strip()
+                if "short_label" in body and isinstance(body.get("short_label"), str) and body["short_label"].strip():
+                    target["short_label"] = strip_surrogates(body["short_label"]).strip()[:28]
+
+            if "metrics" in body and body.get("metrics") is not None:
+                if not isinstance(body["metrics"], dict):
+                    raise ValidationError("metrics must be a JSON object")
+                cur_m = target.setdefault("metrics", {})
+                if not isinstance(cur_m, dict):
+                    cur_m = {}
+                    target["metrics"] = cur_m
+                cur_m.update(body["metrics"])
+
+            raw_params = body.get("params") if "params" in body else body.get("hyperparams")
+            if raw_params is not None:
+                if not isinstance(raw_params, dict):
+                    raise ValidationError("params/hyperparams must be a JSON object")
+                cur_p = target.get("params") if isinstance(target.get("params"), dict) else {}
+                cur_p.update(raw_params)
+                target["params"] = cur_p
+                target["hyperparams"] = copy.deepcopy(cur_p)
+
+            if "parents" in body and body.get("parents") is not None:
+                if not isinstance(body["parents"], list):
+                    raise ValidationError("parents must be a list of strings")
+                cleaned_p: list[str] = []
+                for p in body["parents"]:
+                    ps = str(p).strip()
+                    if ps and ps != nid and ps in by_id and ps not in cleaned_p:
+                        cleaned_p.append(ps)
+                target["parents"] = cleaned_p
+
+            if "caveats" in body and body.get("caveats") is not None:
+                if not isinstance(body["caveats"], list):
+                    raise ValidationError("caveats must be a list of strings")
+                target["caveats"] = [strip_surrogates(x).strip() for x in body["caveats"] if strip_surrogates(x).strip()]
+
+            for str_field in ("pivot_badge", "hypothesis", "notes", "confidence", "confidence_label"):
+                if str_field in body and isinstance(body.get(str_field), str):
+                    target[str_field] = strip_surrogates(body[str_field]).strip()
+            if "config_diff" in body and body.get("config_diff") is not None:
+                target["config_diff"] = body["config_diff"]
+            for opt_str in ("git_commit", "command", "group", "timestamp", "cohort", "control_id"):
+                if opt_str in body and body.get(opt_str) is not None:
+                    sv = strip_surrogates(body[opt_str]).strip()[:500]
+                    if sv:
+                        target[opt_str] = sv
+            if "git_dirty" in body and body.get("git_dirty") is not None:
+                target["git_dirty"] = bool(body["git_dirty"])
+            if "seed" in body and body.get("seed") is not None and body.get("seed") != "":
+                sval = body["seed"]
+                if isinstance(sval, (int, float)) and not isinstance(sval, bool):
+                    target["seed"] = int(sval) if float(sval).is_integer() else sval
+                else:
+                    target["seed"] = strip_surrogates(sval).strip()[:40]
+            if "external_url" in body and body.get("external_url") is not None:
+                uval = strip_surrogates(body["external_url"]).strip()
+                if uval:
+                    if not (uval.startswith("http://") or uval.startswith("https://")):
+                        raise ValidationError("external_url must start with http:// or https://")
+                    target["external_url"] = uval[:500]
+                else:
+                    target.pop("external_url", None)
+            if "stats" in body and isinstance(body.get("stats"), dict):
+                target["stats"] = copy.deepcopy(body["stats"])
+            if "signal" in body and isinstance(body.get("signal"), dict):
+                target["signal"] = normalize_signal(body["signal"])
+            for list_field in ("breakdowns", "failure_modes", "artifacts"):
+                if list_field in body and isinstance(body.get(list_field), list):
+                    target[list_field] = copy.deepcopy(body[list_field])
+            if "is_baseline" in body and body.get("is_baseline") is not None:
+                if bool(body["is_baseline"]):
+                    for other in nodes:
+                        other["is_baseline"] = str(other.get("id")) == nid
+                    state.setdefault("north_star", {})["baseline_id"] = nid
+                else:
+                    target["is_baseline"] = False
+
+            if target_branch is not None:
+                nids = target_branch.setdefault("node_ids", [])
+                if nid not in nids:
+                    nids.append(nid)
+                target_branch["updated_at"] = stamp
+
+            if session_id and not target.get("session_id"):
+                target["session_id"] = session_id
+
+            verb = "Logged" if created else "Updated"
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="run.log" if created else "run.update",
+                target_id=nid,
+                summary=f"{verb} run {nid}" + (f" -> {branch_id}" if branch_id else ""),
+            )
+            return {"rev": new_rev, "created": created, "node": target, "branch_id": branch_id or None}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def invalidate_node(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Move a run into the Graveyard with explicit Myth vs Truth and report affected beliefs."""
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+
+            nid = str(body.get("id") or body.get("node_id") or "").strip()
+            if not nid:
+                raise ValidationError("Missing node id")
+            nodes = state.setdefault("nodes", [])
+            target = next((n for n in nodes if isinstance(n, dict) and str(n.get("id")) == nid), None)
+            if target is None:
+                raise NotFoundError(f"Node not found: {nid}")
+
+            reason = strip_surrogates(body.get("reason") or body.get("graveyard_reason") or "").strip()
+            myth = strip_surrogates(body.get("myth") or body.get("misleading") or "").strip()
+            truth = strip_surrogates(body.get("truth") or "").strip()
+            if not reason and not truth:
+                raise ValidationError("Please provide a graveyard reason or truth explanation")
+            if not reason:
+                reason = truth
+
+            stages = state.setdefault("stages", [])
+            graveyard_stage = next((s.get("id") for s in stages if isinstance(s, dict) and s.get("collapsed_by_default")), None)
+            if not graveyard_stage:
+                graveyard_stage = "graveyard"
+                stages.insert(0, {"id": "graveyard", "label": "🪦 Graveyard (Invalidated)", "collapsed_by_default": True})
+
+            stamp = now_iso()
+            if not target.get("is_graveyard"):
+                if target.get("stage") != graveyard_stage:
+                    target["prev_stage"] = target.get("stage")
+                if target.get("status") != "invalidated":
+                    target["prev_status"] = target.get("status")
+            target["is_graveyard"] = True
+            target["status"] = "invalidated"
+            target["stage"] = graveyard_stage
+            target["graveyard_reason"] = reason
+            target["confidence"] = "invalidated"
+            target["confidence_label"] = "Invalidated"
+            target["local_status_updated_at"] = stamp
+            if myth or truth:
+                target["old_vs_truth"] = {
+                    "misleading": myth or f"Previously treated {nid} as a valid comparison point",
+                    "truth": truth or reason,
+                }
+
+            affected_beliefs: list[dict[str, Any]] = []
+            for bel in state.get("beliefs") or []:
+                if not isinstance(bel, dict):
+                    continue
+                if bel.get("status") in ("refuted", "superseded"):
+                    continue
+                sup = [str(x) for x in (bel.get("supporting_nodes") or [])]
+                if nid in sup:
+                    affected_beliefs.append({
+                        "id": bel.get("id"),
+                        "claim": bel.get("claim"),
+                        "status": bel.get("status"),
+                        "confidence": bel.get("confidence"),
+                    })
+
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="node.invalidate",
+                target_id=nid,
+                summary=f"Invalidated run {nid} -> Graveyard: {reason[:120]}",
+            )
+            return {
+                "rev": new_rev,
+                "node": target,
+                "affected_beliefs": affected_beliefs,
+            }
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def adopt_all_discovered(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Batch-adopt all unadopted discovered_nodes from live_cache.json in one atomic commit."""
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+        default_branch_id = str(body.get("branch_id") or "").strip() or None
+        default_stage = str(body.get("stage") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+
+            live = self._read_json_unlocked(self.live_path) or {}
+            discovered_list = live.get("discovered_nodes") or []
+            if not isinstance(discovered_list, list):
+                discovered_list = []
+
+            nodes = state.setdefault("nodes", [])
+            existing_ids = {str(n.get("id")) for n in nodes if isinstance(n, dict) and n.get("id")}
+            existing_rkeys = {
+                str(((n.get("remote") or {}) if isinstance(n.get("remote"), dict) else {}).get("remote_key") or "").strip()
+                for n in nodes if isinstance(n, dict)
+            }
+            existing_rkeys.discard("")
+
+            branches_by_id = {
+                str(b.get("id")): b
+                for b in state.setdefault("branches", [])
+                if isinstance(b, dict) and b.get("id")
+            }
+            if default_branch_id and default_branch_id not in branches_by_id:
+                raise NotFoundError(f"Branch not found: {default_branch_id}")
+
+            stage_ids = [s.get("id") for s in state.get("stages") or [] if isinstance(s, dict)]
+            active_stages = [s.get("id") for s in state.get("stages") or [] if isinstance(s, dict) and not s.get("collapsed_by_default")]
+            fallback_stage = (
+                default_stage if (default_stage and default_stage in stage_ids)
+                else (active_stages[-1] if active_stages else (stage_ids[-1] if stage_ids else "main"))
+            )
+
+            stamp = now_iso()
+            adopted_ids: list[str] = []
+            for item in discovered_list:
+                if not isinstance(item, dict):
+                    continue
+                nid = str(item.get("id") or "").strip()
+                rkey = str(((item.get("remote") or {}) if isinstance(item.get("remote"), dict) else {}).get("remote_key") or "").strip()
+                if not nid or nid in existing_ids or (rkey and rkey in existing_rkeys):
+                    continue
+                try:
+                    status = normalize_node_status(item.get("status"), default="completed")
+                except ValueError:
+                    status = "completed"
+                stage = str(item.get("stage") or "").strip()
+                if stage not in stage_ids:
+                    stage = fallback_stage
+                plain_name = strip_surrogates(item.get("plain_name") or item.get("title") or nid).strip() or nid
+                title = strip_surrogates(item.get("title") or plain_name).strip() or nid
+                new_node: dict[str, Any] = {
+                    "id": nid,
+                    "plain_name": plain_name,
+                    "title": title,
+                    "short_label": strip_surrogates(item.get("short_label") or plain_name).strip()[:28] or nid,
+                    "stage": stage,
+                    "status": status,
+                    "priority": str(item.get("priority") or "normal") if str(item.get("priority") or "normal") in PRIORITY_VALUES else "normal",
+                    "is_baseline": False,
+                    "is_graveyard": status == "invalidated",
+                    "graveyard_reason": None,
+                    "parents": [],
+                    "pivot_badge": str(item.get("pivot_badge") or "").strip(),
+                    "hypothesis": str(item.get("hypothesis") or "").strip(),
+                    "config_diff": item.get("config_diff") or "",
+                    "metrics": copy.deepcopy(item.get("metrics")) if isinstance(item.get("metrics"), dict) else {},
+                    "confidence": str(item.get("confidence") or "live"),
+                    "confidence_label": str(item.get("confidence_label") or ""),
+                    "caveats": list(item.get("caveats")) if isinstance(item.get("caveats"), list) else [],
+                    "retries": int(item.get("retries") or 0),
+                    "remote": copy.deepcopy(item.get("remote")) if isinstance(item.get("remote"), dict) else {},
+                    "session_id": session_id or str(item.get("session_id") or "adopted"),
+                    "notes": str(item.get("notes") or "").strip(),
+                    "needs_causality": not bool(item.get("pivot_badge")),
+                }
+                if item.get("remote_updated_at"):
+                    new_node["remote_updated_at"] = item["remote_updated_at"]
+                nodes.append(new_node)
+                existing_ids.add(nid)
+                if rkey:
+                    existing_rkeys.add(rkey)
+                adopted_ids.append(nid)
+
+                bid = default_branch_id or str(item.get("suggested_branch_id") or "").strip()
+                if bid and bid in branches_by_id:
+                    nids = branches_by_id[bid].setdefault("node_ids", [])
+                    if nid not in nids:
+                        nids.append(nid)
+                    branches_by_id[bid]["updated_at"] = stamp
+
+            if not adopted_ids:
+                return {"rev": int(state.get("rev") or 1), "adopted_ids": [], "count": 0}
+
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="node.adopt_all",
+                target_id=adopted_ids[0],
+                summary=f"Batch-adopted {len(adopted_ids)} discovered runs: {', '.join(adopted_ids[:5])}",
+            )
+            return {"rev": new_rev, "adopted_ids": adopted_ids, "count": len(adopted_ids)}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
 
     def claim_session(self, body: dict[str, Any]) -> dict[str, Any]:
         def _mutate():
@@ -1754,21 +2271,37 @@ class CockpitStore:
                 existing.setdefault("handoff_note", "")
                 sess = existing
 
+            branch_mutated = False
             if body.get("set_branch_owner", True):
                 claimed_branches = set(sess.get("branch_ids") or [])
                 for b in state.get("branches") or []:
                     if isinstance(b, dict) and b.get("id") in claimed_branches:
-                        b["owner_session_id"] = sid
-                        b["updated_at"] = stamp
+                        if b.get("owner_session_id") != sid:
+                            b["owner_session_id"] = sid
+                            b["updated_at"] = stamp
+                            branch_mutated = True
 
-            new_rev = self._commit_unlocked(
-                state,
-                session_id=sid,
-                harness=harness,
-                action="session.claim",
-                target_id=sid,
-                summary=intent or f"认领会话 {label}",
-            )
+            self._save_runtime_unlocked(sessions, state.get("ignored_ghosts") or [])
+            if branch_mutated:
+                new_rev = self._commit_unlocked(
+                    state,
+                    session_id=sid,
+                    harness=harness,
+                    action="session.claim",
+                    target_id=sid,
+                    summary=intent or f"Claim session {label}",
+                )
+            else:
+                new_rev = int(state.get("rev") or 1)
+                self._append_event_unlocked(
+                    rev=new_rev,
+                    stamp=stamp,
+                    session_id=sid,
+                    harness=harness,
+                    action="session.claim",
+                    target_id=sid,
+                    summary=intent or f"Heartbeat session {label}",
+                )
             return {"rev": new_rev, "session": sess}
 
         result = self._with_state_lock(True, _mutate)
@@ -1841,14 +2374,27 @@ class CockpitStore:
             if to_sid:
                 sess["handed_off_to"] = to_sid
 
-            new_rev = self._commit_unlocked(
-                state,
-                session_id=sid,
-                harness=str(sess.get("harness") or ""),
-                action="session.handoff",
-                target_id=branch_id or to_sid or sid,
-                summary=handoff_note or f"交接会话 {sid}" + (f" -> {to_sid}" if to_sid else ""),
-            )
+            self._save_runtime_unlocked(sessions, state.get("ignored_ghosts") or [])
+            if branch_id:
+                new_rev = self._commit_unlocked(
+                    state,
+                    session_id=sid,
+                    harness=str(sess.get("harness") or ""),
+                    action="session.handoff",
+                    target_id=branch_id or to_sid or sid,
+                    summary=handoff_note or f"Handoff session {sid}" + (f" -> {to_sid}" if to_sid else ""),
+                )
+            else:
+                new_rev = int(state.get("rev") or 1)
+                self._append_event_unlocked(
+                    rev=new_rev,
+                    stamp=stamp,
+                    session_id=sid,
+                    harness=str(sess.get("harness") or ""),
+                    action="session.handoff",
+                    target_id=to_sid or sid,
+                    summary=handoff_note or f"Handoff session {sid}" + (f" -> {to_sid}" if to_sid else ""),
+                )
             return {"rev": new_rev, "session": sess}
 
         result = self._with_state_lock(True, _mutate)
@@ -1875,19 +2421,34 @@ class CockpitStore:
             if reason:
                 sess["handoff_note"] = reason
 
+            branch_mutated = False
             for b in state.get("branches") or []:
                 if isinstance(b, dict) and b.get("owner_session_id") == sid:
                     b["owner_session_id"] = None
                     b["updated_at"] = stamp
+                    branch_mutated = True
 
-            new_rev = self._commit_unlocked(
-                state,
-                session_id=sid,
-                harness=str(sess.get("harness") or ""),
-                action="session.release",
-                target_id=sid,
-                summary=reason or f"释放会话 {sid}",
-            )
+            self._save_runtime_unlocked(sessions, state.get("ignored_ghosts") or [])
+            if branch_mutated:
+                new_rev = self._commit_unlocked(
+                    state,
+                    session_id=sid,
+                    harness=str(sess.get("harness") or ""),
+                    action="session.release",
+                    target_id=sid,
+                    summary=reason or f"Release session {sid}",
+                )
+            else:
+                new_rev = int(state.get("rev") or 1)
+                self._append_event_unlocked(
+                    rev=new_rev,
+                    stamp=stamp,
+                    session_id=sid,
+                    harness=str(sess.get("harness") or ""),
+                    action="session.release",
+                    target_id=sid,
+                    summary=reason or f"Release session {sid}",
+                )
             return {"rev": new_rev, "session": sess}
 
         result = self._with_state_lock(True, _mutate)
@@ -2559,9 +3120,14 @@ class CockpitStore:
         return {"ok": True, **result, "data": self.get_merged_payload()}
 
     def brief(self, max_chars: int = 1600) -> str:
-        """Render a compact <=500-token structured summary for agent & human alignment."""
+        """Render a compact <=500-token structured summary for agent & human alignment.
+
+        Single source of truth for CLI, MCP, Web UI brief modal, and hooks.
+        Always includes Graveyard Firewall warnings so agents never cite invalidated runs.
+        """
         payload = self.get_merged_payload(event_limit=5)
         st = payload["state"]
+        nodes = payload.get("nodes") or []
         ns = st.get("north_star") or {}
         live = payload.get("live") or {}
         branches = st.get("branches") or []
@@ -2586,11 +3152,23 @@ class CockpitStore:
         if ns.get("baseline_id"):
             lines.append(f"Baseline: {ns['baseline_id']} | Active: {ns.get('active_node_id') or '-'}")
 
+        # Graveyard Firewall (MANDATORY in brief so agents never cite invalidated numbers)
+        grave_nodes = [
+            n for n in nodes
+            if isinstance(n, dict) and (n.get("is_graveyard") or n.get("status") == "invalidated")
+        ]
+        if grave_nodes:
+            lines.append("Graveyard (DO NOT cite as valid):")
+            for gn in grave_nodes[:4]:
+                ovt = gn.get("old_vs_truth") if isinstance(gn.get("old_vs_truth"), dict) else {}
+                reason = str(ovt.get("truth") or gn.get("graveyard_reason") or "Invalidated").strip()[:110]
+                lines.append(f"- [INVALIDATED] {gn.get('id')} ({gn.get('plain_name') or gn.get('title')}): {reason}")
+
         lines.append("Branches:")
         for b in branches[:10]:
             owner = f" @{b['owner_session_id']}" if b.get("owner_session_id") else ""
-            purpose_s = f" | 目的: {str(b['purpose']).strip()[:55]}" if b.get("purpose") else ""
-            takeaway_s = f" → 结论: {str(b['takeaway']).strip()[:65]}" if b.get("takeaway") else ""
+            purpose_s = f" | Goal: {str(b['purpose']).strip()[:55]}" if b.get("purpose") else ""
+            takeaway_s = f" -> {str(b['takeaway']).strip()[:65]}" if b.get("takeaway") else ""
             lines.append(
                 f"- {b.get('id')} [{b.get('status')}/{b.get('priority')}] {b.get('title')}{owner}{purpose_s}{takeaway_s}"
             )
@@ -2602,20 +3180,17 @@ class CockpitStore:
                     f"- {bel.get('id')} [{bel.get('status')}|proof={bel.get('proof_count', 0)}] {str(bel.get('claim') or '')[:110]}"
                 )
 
+        # Starred / focused branches & nodes (reads merged payload["nodes"], never None!)
         hl_branches = [b for b in branches if isinstance(b, dict) and b.get("highlighted")]
-        hl_nodes = [n for n in (st.get("nodes") or []) if isinstance(n, dict) and n.get("highlighted")]
-        text_hls = [h for h in (st.get("highlights") or []) if isinstance(h, dict) and h.get("quote")]
-        if hl_branches or hl_nodes or text_hls:
-            lines.append("Highlights:")
+        hl_nodes = [n for n in nodes if isinstance(n, dict) and n.get("highlighted")]
+        if hl_branches or hl_nodes:
+            lines.append("Starred Focus:")
             for hb in hl_branches[:3]:
                 note_s = f" — {str(hb.get('highlight_note') or '')[:80]}" if hb.get("highlight_note") else ""
                 lines.append(f"- ★ branch {hb.get('id')} [{hb.get('highlight_color') or 'amber'}] {hb.get('title')}{note_s}")
             for hn in hl_nodes[:3]:
                 note_s = f" — {str(hn.get('highlight_note') or '')[:80]}" if hn.get("highlight_note") else ""
                 lines.append(f"- ★ node {hn.get('id')} [{hn.get('highlight_color') or 'amber'}] {hn.get('plain_name') or hn.get('title')}{note_s}")
-            for th in text_hls[:3]:
-                note_s = f" | note: {str(th.get('note') or '')[:70]}" if th.get("note") else ""
-                lines.append(f"- [{th.get('color') or 'amber'}] \"{str(th.get('quote') or '')[:70]}\"{note_s}")
 
         if queues:
             lines.append("Queues:")
@@ -2686,6 +3261,7 @@ class CockpitStore:
 
         snapshot = self.get_merged_payload(static_mode=True)
         snapshot["exported_at"] = now_iso()
+        snapshot["brief_text"] = self.brief(max_chars=2400)
         snapshot, _ = redact_obj(snapshot)
         safe_json = (
             json.dumps(snapshot, ensure_ascii=False)
