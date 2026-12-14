@@ -331,6 +331,12 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path in ("/api/charter", "/api/charter/update", "/api/overview/charter"):
+                body = self._read_json_body()
+                res = self.server.store.update_charter(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
         except (ConflictError, RefreshBusyError) as exc:
             self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
@@ -340,6 +346,33 @@ class CockpitHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
         except Exception as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+    def _handle_charter_mutation(self) -> None:
+        path = urlparse(self.path).path
+        if not self._check_local_origin():
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝非本机来源请求"})
+            return
+        try:
+            if path in ("/api/charter", "/api/overview/charter"):
+                body = self._read_json_body()
+                res = self.server.store.update_charter(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+        except (ConflictError, RefreshBusyError) as exc:
+            self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
+        except (NotFoundError, KeyError) as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
+
+    def do_PUT(self) -> None:
+        self._handle_charter_mutation()
+
+    def do_PATCH(self) -> None:
+        self._handle_charter_mutation()
 
 
 def _validate_loopback_host(host: str) -> str:

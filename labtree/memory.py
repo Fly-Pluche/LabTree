@@ -404,6 +404,14 @@ def recall_memory(
     ]
     if ns.get("p0_question"):
         lines.append(f"P0: {ns['p0_question']}")
+    ch = (state.get("overview") or {}).get("charter") if isinstance(state.get("overview"), dict) else None
+    if isinstance(ch, dict):
+        mot_hl = str((ch.get("motivation") or {}).get("headline") or "").strip()
+        goal_ns = str((ch.get("goals") or {}).get("north_star") or "").strip()
+        if mot_hl:
+            lines.append(f"Motivation: {mot_hl[:160]}")
+        if goal_ns:
+            lines.append(f"North-Star Goal: {goal_ns[:160]}")
     if ns.get("latest_pivot"):
         lines.append(f"Latest Pivot: {ns['latest_pivot']}")
 

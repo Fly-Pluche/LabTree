@@ -104,12 +104,45 @@ class TestBrowserE2E(unittest.TestCase):
             page.click("#btn-lang")
             self.assertEqual(page.evaluate("document.documentElement.lang"), "en")
 
-            # Brief preview modal opens cleanly with non-empty brief and closes via button
+            # Brief preview modal opens cleanly with non-empty brief including Charter Motivation & North-Star Goal
             page.click("#btn-copy-brief")
             page.wait_for_selector("#brief-modal-backdrop.open")
-            self.assertGreater(len(page.locator("#brief-preview-text").inner_text().strip()), 20)
+            brief_txt = page.locator("#brief-preview-text").inner_text().strip()
+            self.assertGreater(len(brief_txt), 20)
+            self.assertIn("Motivation:", brief_txt)
+            self.assertIn("North-Star Goal:", brief_txt)
             page.click("#brief-modal-close")
             page.wait_for_timeout(120)
+
+            # Tab 0 Overview: Project Charter 2x2 grid, collapse/expand, online edit drawer (PUT /api/charter) + reload persistence
+            page.click("#tab-btn-overview")
+            page.wait_for_selector("#ov-charter-panel .ov-charter-grid")
+            self.assertEqual(page.locator("#ov-charter-panel .charter-quad").count(), 4)
+            ch_box = page.locator("#ov-charter-panel").bounding_box()
+            self.assertIsNotNone(ch_box)
+            self.assertLessEqual(ch_box["height"], 520, f"Charter 2x2 panel too tall: {ch_box['height']}")
+            page.click("#btn-toggle-charter")
+            self.assertEqual(page.locator("#ov-charter-panel .ov-charter-grid").count(), 0)
+            page.click("#btn-toggle-charter")
+            page.wait_for_selector("#ov-charter-panel .ov-charter-grid")
+            page.click("#btn-edit-charter")
+            page.wait_for_selector("#charter-edit-form input[name='mot_headline']")
+            page.fill("#charter-edit-form input[name='mot_headline']", "E2E Edited Charter Motivation Headline")
+            page.click("#charter-edit-form button[type='submit']")
+            page.wait_for_timeout(350)
+            self.assertIn("E2E Edited Charter Motivation Headline", page.locator("#ov-charter-panel").inner_text())
+            page.reload(wait_until="networkidle")
+            page.click("#tab-btn-overview")
+            page.wait_for_selector("#ov-charter-panel")
+            self.assertIn("E2E Edited Charter Motivation Headline", page.locator("#ov-charter-panel").inner_text())
+            # Narrow 756px check on Tab 0 Charter: zero horizontal overflow
+            page.set_viewport_size({"width": 756, "height": 900})
+            page.wait_for_timeout(120)
+            ov_scroll = page.evaluate("() => ({sw: document.documentElement.scrollWidth, iw: window.innerWidth})")
+            self.assertLessEqual(ov_scroll["sw"], ov_scroll["iw"] + 1, f"756px Charter overflow: {ov_scroll}")
+            page.set_viewport_size({"width": 1440, "height": 900})
+            page.click("#tab-btn-tree")
+            page.wait_for_selector(".branch-card")
 
             # Simulated Sync advances progress cleanly
             page.click("#btn-refresh")
@@ -180,6 +213,10 @@ class TestBrowserE2E(unittest.TestCase):
             page2.wait_for_selector("#tree-diag-panel")
             page2.click("#btn-close-diag")
             self.assertEqual(page2.locator("#tree-diag-panel").count(), 0)
+            # Offline export renders Tab 0 Charter without edit button
+            page2.click("#tab-btn-overview")
+            page2.wait_for_selector("#ov-charter-panel .ov-charter-grid")
+            self.assertEqual(page2.locator("#btn-edit-charter").count(), 0)
             self.assertEqual(snap_errors, [])
 
             self.assertEqual(console_errors, [], f"Console errors: {console_errors}")

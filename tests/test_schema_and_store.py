@@ -406,6 +406,43 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertEqual(nd["signal"]["tier"], "confirmed")
         self.assertEqual(nd["signal"]["n"], 69)
 
+    def test_project_charter_cas_normalization_and_brief(self) -> None:
+        cur_rev = self.store.read_state()["rev"]
+        res = self.store.update_charter({
+            "expected_rev": cur_rev,
+            "charter": {
+                "motivation": {
+                    "headline": "Cut frontier cloud cost by 50% without losing clean pass quality.",
+                    "points": ["Cloud spend is $7.20 per 50-task sweep", "Local model stalled at 28%"],
+                    "source": "Internal benchmark telemetry",
+                },
+                "survey": {
+                    "headline": "Prior baselines exposed web leak & 4K cap confounders.",
+                    "items": [{"topic": "Leak Audit", "finding": "31/50 leaked via web", "takeaway": "Lock --network=none"}],
+                },
+                "consensus": {
+                    "headline": "Locked research guardrails",
+                    "rules": [{"title": "Offline Sandbox", "detail": "Strict --network=none", "status": "locked"}],
+                },
+                "goals": {
+                    "north_star": "Reach >=65% clean pass at <=50% frontier spend.",
+                    "milestones": [{"horizon": "Short", "target": "Finish 2x2 cap calibration", "metric": ">45% uncapped", "status": "active"}],
+                    "non_goals": ["No unverified subagent scale-up"],
+                },
+            },
+        })
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["rev"], cur_rev + 1)
+
+        # Stale expected_rev must raise ConflictError
+        with self.assertRaises(ConflictError):
+            self.store.update_charter({"expected_rev": cur_rev, "charter": {"motivation": {"headline": "Stale"}}})
+
+        # Verify brief() surfaces Motivation and North-Star Goal
+        brief_txt = self.store.brief()
+        self.assertIn("Motivation: Cut frontier cloud cost by 50%", brief_txt)
+        self.assertIn("North-Star Goal: Reach >=65% clean pass", brief_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

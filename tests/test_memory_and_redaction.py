@@ -362,6 +362,31 @@ class TestMemoryAndRedaction(unittest.TestCase):
         self.assertNotIn("br_budget", zombie_targets)
         self.assertIn("br_router_v2", zombie_targets)
 
+    def test_charter_redaction_and_recall_header(self) -> None:
+        res = self.store.update_charter({
+            "charter": {
+                "motivation": {
+                    "headline": "Replace key sk-charter12345678901234567890 with offline local eval",
+                    "points": ["Zero external API leaks"],
+                },
+                "consensus": {
+                    "headline": "Secret hygiene",
+                    "rules": [{"title": "No tokens", "detail": "Never log Bearer zzzzzzzzzzzzzzzz123456", "status": "locked"}],
+                },
+                "goals": {
+                    "north_star": "Ship reproducible offline routing",
+                },
+            }
+        })
+        self.assertTrue(res["ok"])
+        saved_ch = self.store.read_state()["overview"]["charter"]
+        self.assertNotIn("sk-charter12345678901234567890", saved_ch["motivation"]["headline"])
+        self.assertNotIn("zzzzzzzzzzzzzzzz123456", saved_ch["consensus"]["rules"][0]["detail"])
+        rec = self.store.recall("offline routing")
+        self.assertTrue(rec["ok"])
+        self.assertIn("Motivation:", rec["rendered"])
+        self.assertIn("North-Star Goal: Ship reproducible offline routing", rec["rendered"])
+
 
 if __name__ == "__main__":
     unittest.main()

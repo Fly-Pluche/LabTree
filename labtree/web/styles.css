@@ -1711,6 +1711,22 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .cmp-table.is-wide td {
   padding: 7px 11px;
 }
+.cmp-table.is-dense-card {
+  table-layout: fixed;
+  width: 100%;
+  font-size: 10px;
+}
+.cmp-table.is-dense-card th,
+.cmp-table.is-dense-card td {
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+  padding: 4px 4px;
+  line-height: 1.3;
+}
+.cmp-table.is-dense-card .cmp-delta {
+  white-space: normal;
+}
 .cmp-table tbody tr:last-child td {
   border-bottom: none;
 }
@@ -3645,6 +3661,157 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
 .ov-pulse-k { font-size: 10.5px; font-weight: 700; color: var(--text-3); }
 .ov-pulse-v { font-size: 12px; color: var(--text-strong); font-weight: 600; line-height: 1.4; }
 .ov-pulse-sub { font-size: 10.8px; color: var(--text-2); line-height: 1.38; }
+
+/* ---------- PROJECT CHARTER (2x2 COMPACT ONBOARDING PRE-CONTEXT) ---------- */
+.ov-charter-panel {
+  border-color: var(--indigo-border);
+  overflow: hidden;
+}
+.ov-charter-head {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  background: var(--surface-sub);
+}
+.ov-charter-panel.is-collapsed .ov-charter-head {
+  border-bottom: none;
+}
+.ov-charter-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.ov-charter-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.ov-charter-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  padding: 10px 14px 12px;
+}
+.charter-quad {
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.charter-quad.q-motivation { border-left: 3px solid var(--sky); }
+.charter-quad.q-survey     { border-left: 3px solid var(--indigo); }
+.charter-quad.q-consensus  { border-left: 3px solid var(--amber); }
+.charter-quad.q-goals      { border-left: 3px solid var(--emerald); }
+.cq-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.cq-label {
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  color: var(--text-2);
+}
+.cq-headline {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-strong);
+  line-height: 1.4;
+}
+.cq-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.cq-item {
+  font-size: 11.2px;
+  color: var(--text-body);
+  line-height: 1.42;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.cq-bullet {
+  color: var(--text-3);
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.cq-item-body {
+  min-width: 0;
+  flex: 1;
+}
+.cq-item-topic {
+  font-weight: 650;
+  color: var(--text-strong);
+}
+.cq-takeaway {
+  color: var(--text-2);
+}
+.cq-tag {
+  display: inline-flex;
+  align-items: center;
+  font-size: 9.8px;
+  font-weight: 650;
+  padding: 0.5px 5.5px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.cq-tag.is-locked   { color: var(--pill-p0-text); background: var(--amber-bg); border-color: var(--amber-border); }
+.cq-tag.is-evolving { color: var(--pill-run-text); background: var(--sky-bg); border-color: var(--sky-border); }
+.cq-tag.is-achieved { color: var(--pill-done-text); background: var(--emerald-bg); border-color: var(--emerald-border); }
+.cq-tag.is-active   { color: var(--pill-run-text); background: var(--sky-bg); border-color: var(--sky-border); }
+.cq-tag.is-planned  { color: var(--pill-plan-text); background: var(--indigo-bg); border-color: var(--indigo-border); }
+.cq-nongoals {
+  margin-top: 2px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--rose-bg);
+  border: 1px solid var(--rose-border);
+  font-size: 10.8px;
+  color: var(--pill-fail-text);
+  line-height: 1.4;
+}
+.cq-source {
+  margin-top: auto;
+  padding-top: 2px;
+  font-size: 10.2px;
+  color: var(--text-3);
+}
+.cq-empty {
+  font-size: 11px;
+  color: var(--text-3);
+  font-style: italic;
+}
+
+@media (max-width: 1023px) {
+  .ov-charter-grid {
+    grid-template-columns: 1fr;
+    padding: 9px 11px 11px;
+  }
+}
 
 @media (max-width: 1100px) {
   .topbar { grid-template-columns: 1fr; height: auto; padding: 10px 16px; gap: 8px; }

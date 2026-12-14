@@ -33,6 +33,8 @@ SIGNAL_TIERS = frozenset({"confirmed", "directional", "noisy_probe", "falsified"
 HYGIENE_STATUSES = frozenset({"active", "parked_intentional"})
 PREFLIGHT_STATUSES = frozenset({"clear", "caution", "blocked"})
 RISK_LEVELS = frozenset({"low", "medium", "high"})
+CHARTER_RULE_STATUSES = frozenset({"locked", "evolving"})
+CHARTER_MILESTONE_STATUSES = frozenset({"achieved", "active", "planned"})
 
 DEFAULT_EXPLORATION_AXES: tuple[dict[str, str], ...] = (
     {"id": "base_model", "label": "基座模型", "en": "Base Model", "desc": "底层预训练/微调基座更换与规模跃迁"},
@@ -252,6 +254,124 @@ def normalize_exploration_axes(val: Any) -> list[dict[str, str]]:
             "desc": str(item.get("desc") or "").strip(),
         })
     return out
+
+
+def normalize_charter(val: Any) -> dict[str, Any] | None:
+    """Normalize optional Project Charter (motivation / survey / consensus / goals) block."""
+    if not isinstance(val, dict):
+        return None
+    out: dict[str, Any] = {}
+    upd = val.get("updated_at")
+    if isinstance(upd, str) and upd.strip():
+        out["updated_at"] = upd.strip()
+
+    # 1. Motivation
+    raw_mot = val.get("motivation")
+    if isinstance(raw_mot, dict):
+        mot: dict[str, Any] = {}
+        hl = str(raw_mot.get("headline") or "").strip()
+        if hl:
+            mot["headline"] = hl
+        pts = raw_mot.get("points")
+        if isinstance(pts, str):
+            pts_list = [ln.strip() for ln in pts.splitlines() if ln.strip()]
+        elif isinstance(pts, list):
+            pts_list = [str(x).strip() for x in pts if isinstance(x, str) and str(x).strip()]
+        else:
+            pts_list = []
+        if pts_list:
+            mot["points"] = pts_list
+        src = str(raw_mot.get("source") or "").strip()
+        if src:
+            mot["source"] = src
+        if mot:
+            out["motivation"] = mot
+
+    # 2. Survey
+    raw_sur = val.get("survey")
+    if isinstance(raw_sur, dict):
+        sur: dict[str, Any] = {}
+        hl = str(raw_sur.get("headline") or "").strip()
+        if hl:
+            sur["headline"] = hl
+        raw_items = raw_sur.get("items")
+        items_clean: list[dict[str, str]] = []
+        if isinstance(raw_items, list):
+            for it in raw_items:
+                if not isinstance(it, dict):
+                    continue
+                topic = str(it.get("topic") or "").strip()
+                finding = str(it.get("finding") or "").strip()
+                takeaway = str(it.get("takeaway") or "").strip()
+                if topic or finding or takeaway:
+                    items_clean.append({"topic": topic, "finding": finding, "takeaway": takeaway})
+        if items_clean:
+            sur["items"] = items_clean
+        if sur:
+            out["survey"] = sur
+
+    # 3. Consensus
+    raw_con = val.get("consensus")
+    if isinstance(raw_con, dict):
+        con: dict[str, Any] = {}
+        hl = str(raw_con.get("headline") or "").strip()
+        if hl:
+            con["headline"] = hl
+        raw_rules = raw_con.get("rules")
+        rules_clean: list[dict[str, str]] = []
+        if isinstance(raw_rules, list):
+            for r in raw_rules:
+                if not isinstance(r, dict):
+                    continue
+                title = str(r.get("title") or "").strip()
+                detail = str(r.get("detail") or "").strip()
+                st = str(r.get("status") or "locked").strip().lower()
+                if st not in CHARTER_RULE_STATUSES:
+                    st = "locked"
+                if title or detail:
+                    rules_clean.append({"title": title, "detail": detail, "status": st})
+        if rules_clean:
+            con["rules"] = rules_clean
+        if con:
+            out["consensus"] = con
+
+    # 4. Goals & Non-Goals
+    raw_goals = val.get("goals")
+    if isinstance(raw_goals, dict):
+        goals: dict[str, Any] = {}
+        ns = str(raw_goals.get("north_star") or "").strip()
+        if ns:
+            goals["north_star"] = ns
+        raw_ms = raw_goals.get("milestones")
+        ms_clean: list[dict[str, str]] = []
+        if isinstance(raw_ms, list):
+            for m in raw_ms:
+                if not isinstance(m, dict):
+                    continue
+                horizon = str(m.get("horizon") or "").strip()
+                target = str(m.get("target") or "").strip()
+                metric = str(m.get("metric") or "").strip()
+                st = str(m.get("status") or "planned").strip().lower()
+                if st not in CHARTER_MILESTONE_STATUSES:
+                    st = "planned"
+                if horizon or target or metric:
+                    ms_clean.append({"horizon": horizon, "target": target, "metric": metric, "status": st})
+        if ms_clean:
+            goals["milestones"] = ms_clean
+        raw_ng = raw_goals.get("non_goals")
+        if isinstance(raw_ng, str):
+            ng_list = [ln.strip() for ln in raw_ng.splitlines() if ln.strip()]
+        elif isinstance(raw_ng, list):
+            ng_list = [str(x).strip() for x in raw_ng if isinstance(x, str) and str(x).strip()]
+        else:
+            ng_list = []
+        if ng_list:
+            goals["non_goals"] = ng_list
+        if goals:
+            out["goals"] = goals
+
+    has_any = any(k in out for k in ("motivation", "survey", "consensus", "goals"))
+    return out if has_any else None
 
 
 def normalize_belief_record(belief: dict[str, Any], default_stamp: str) -> dict[str, Any]:
@@ -610,6 +730,12 @@ def migrate_v3_to_v4(
 
     if "overview" in state and state["overview"] is not None and not isinstance(state["overview"], dict):
         state["overview"] = None
+    elif isinstance(state.get("overview"), dict) and "charter" in state["overview"]:
+        norm_ch = normalize_charter(state["overview"].get("charter"))
+        if norm_ch is not None:
+            state["overview"]["charter"] = norm_ch
+        else:
+            state["overview"].pop("charter", None)
     if "glossary" in state:
         raw_gl = state.get("glossary")
         state["glossary"] = [g for g in raw_gl if isinstance(g, dict)] if isinstance(raw_gl, list) else []

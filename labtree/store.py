@@ -34,6 +34,7 @@ from .schema import (
     normalize_belief_record,
     normalize_belief_status,
     normalize_branch_status,
+    normalize_charter,
     normalize_hygiene_status,
     normalize_node_status,
     normalize_preflight,
@@ -2214,6 +2215,49 @@ class CockpitStore:
         payload = self.get_merged_payload(event_limit=80)
         return reflect_memory(payload, max_chars=max_chars)
 
+    def update_charter(self, body: dict[str, Any]) -> dict[str, Any]:
+        """CAS-protected update for overview.charter (Project Charter: Motivation/Survey/Consensus/Goals)."""
+        if not isinstance(body, dict):
+            raise ValidationError("请求体必须是 JSON 对象")
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+
+            raw_charter = body.get("charter") if "charter" in body else body
+            if raw_charter is None:
+                norm_ch = None
+            elif isinstance(raw_charter, dict):
+                norm_ch = normalize_charter(raw_charter)
+            else:
+                raise ValidationError("charter 必须是对象或 null")
+
+            ov = state.get("overview")
+            if not isinstance(ov, dict):
+                ov = {"headline": state.get("title") or state.get("project") or "Project Overview"}
+                state["overview"] = ov
+
+            if norm_ch is not None:
+                norm_ch["updated_at"] = norm_ch.get("updated_at") or now_iso()[:10]
+                ov["charter"] = norm_ch
+            else:
+                ov.pop("charter", None)
+
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="charter.update",
+                target_id="overview.charter",
+                summary="更新项目立项前置 (Motivation / Survey / Consensus / Goals)",
+            )
+            return {"rev": new_rev, "charter": ov.get("charter")}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
     def brief(self, max_chars: int = 1600) -> str:
         """Render a compact <=500-token structured summary for agent & human alignment."""
         payload = self.get_merged_payload(event_limit=5)
@@ -2231,6 +2275,14 @@ class CockpitStore:
             f"[{st.get('project')}] rev={payload['rev']} updated={st.get('updated_at') or '-'} live={live.get('fetched_at') or 'none'}",
             f"P0: {ns.get('p0_question') or '-'}",
         ]
+        ch = (st.get("overview") or {}).get("charter") if isinstance(st.get("overview"), dict) else None
+        if isinstance(ch, dict):
+            mot_hl = ((ch.get("motivation") or {}).get("headline") or "").strip()
+            goal_ns = ((ch.get("goals") or {}).get("north_star") or "").strip()
+            if mot_hl:
+                lines.append(f"Motivation: {mot_hl}")
+            if goal_ns:
+                lines.append(f"North-Star Goal: {goal_ns}")
         if ns.get("baseline_id"):
             lines.append(f"Baseline: {ns['baseline_id']} | Active: {ns.get('active_node_id') or '-'}")
 

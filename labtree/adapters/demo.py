@@ -31,6 +31,7 @@ class DemoAdapter(GenericAdapter):
             "remote_label": "Demo Cluster (Read-Only)",
             "refresh_button_label": "Simulate Sync",
             "tab_labels": {
+                "overview": "🧭 Overview",
                 "tree": "🌳 Branch Tree",
                 "compare": "📊 Metric Compare",
                 "ops": "🖥️ Queues & Graveyard",
@@ -682,6 +683,57 @@ class DemoAdapter(GenericAdapter):
                     "updated_at": stamp,
                 },
             ],
+            "overview": {
+                "eyebrow": "ONBOARDING BRIEF · CHARTER, CONTEXT & CURRENT STATE",
+                "headline": "CodeAgent-Bench: Local-First Reasoning Calibration & Hybrid Routing Study",
+                "summary": "Systematic evaluation of local 27B vs frontier cloud models on an isolated 50-task coding benchmark before deploying any production routing policy.",
+                "charter": {
+                    "updated_at": stamp[:10],
+                    "motivation": {
+                        "headline": "Bridge the 44pp quality gap between free local 27B (28%) and costly frontier cloud ($7.20 / 72%) without sacrificing clean pass reliability.",
+                        "points": [
+                            "Pure frontier cloud passes 72% (36/50) but costs $7.20 per 50-task run; pure local 27B costs $0 but stalled at 28% (14/50).",
+                            "Telemetry revealed 44/50 local runs hit the 4K thinking cap, risking router over-engineering on top of an artificially crippled baseline.",
+                        ],
+                        "source": "Synthetic demo benchmark telemetry (offline 50-task suite)",
+                    },
+                    "survey": {
+                        "headline": "Prior baselines & failure forensics established leak-free evaluation rules before routing iterations.",
+                        "items": [
+                            {
+                                "topic": "Offline Sandbox & Leak Audit",
+                                "finding": "Early web-enabled runs leaked answers on 31/50 tasks; two-pass stitched retries masked true 28% single-pass rate.",
+                                "takeaway": "Moved both runs to Graveyard and locked strict --network=none single-pass evaluation.",
+                            },
+                            {
+                                "topic": "Rule vs 4B Learned Router",
+                                "finding": "Rule Router (62%, $4.10) beat 4B Learned Router (56%, $4.45) while 16/50 escalations came from 4K cap alarms.",
+                                "takeaway": "Calibrate uncapped local ceiling via 2×2 matrix before investing in Router v2.",
+                            },
+                        ],
+                    },
+                    "consensus": {
+                        "headline": "Locked research guardrails for all sessions & experiments",
+                        "rules": [
+                            {"title": "Leak-Free Offline Sandbox", "detail": "All runs execute with --network=none and single-pass scoring; invalidated runs stay isolated in Graveyard.", "status": "locked"},
+                            {"title": "Evidence Before Scale-Up", "detail": "No 50-task expansion for subagent delegation unless 10-task smoke verifies real child-session tool calls.", "status": "locked"},
+                            {"title": "Single-Variable Attribution", "detail": "Separate thinking-cap relief from timeout extension via 2×2 controls instead of changing both at once.", "status": "evolving"},
+                        ],
+                    },
+                    "goals": {
+                        "north_star": "Deliver >=65% clean pass at <=50% frontier cloud spend with reproducible offline evaluation.",
+                        "milestones": [
+                            {"horizon": "Short-term", "target": "Finish 2×2 budget×deadline calibration", "metric": "Measure uncapped local ceiling vs 45% gate", "status": "active"},
+                            {"horizon": "Mid-term", "target": "Calibrate Confidence Router v2", "metric": ">=62% pass at <$2.50 cloud spend", "status": "planned"},
+                            {"horizon": "Endgame", "target": "Production hybrid coding router", "metric": "Verified OOD stability & cost budget", "status": "planned"},
+                        ],
+                        "non_goals": [
+                            "Do not scale unprompted subagent delegation while natural trigger rate is 0/10.",
+                            "Do not deploy LLM history compression after -11pp falsification.",
+                        ],
+                    },
+                },
+            },
             "ignored_ghosts": [],
         }
 

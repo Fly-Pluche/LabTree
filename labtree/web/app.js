@@ -63,6 +63,8 @@
     cardDensity: null, // null (auto) | "bird" | "compact" | "detailed"
     compareOrder: "tables", // "tables" | "charts"
     ovAllExpanded: false,
+    charterCollapsed: false,
+    charterShowAll: false,
     diagOpen: null, // null (auto: default open when project has optimizer data) | true | false
     diagTab: "axes", // "axes" | "step" | "momentum" | "decay"
     axisFilter: null,
@@ -2043,6 +2045,14 @@
       `[${st.project || getMeta().project}] rev=${getRev()} | live=${live.fetched_at || "offline"}`,
       `P0: ${story.hero_question || ns.p0_question || "-"}`,
     ];
+    const charter = (st.overview && typeof st.overview === "object" && st.overview.charter && typeof st.overview.charter === "object")
+      ? st.overview.charter : null;
+    if (charter) {
+      const motHl = charter.motivation && String(charter.motivation.headline || "").trim();
+      const goalNs = charter.goals && String(charter.goals.north_star || "").trim();
+      if (motHl) lines.push(`Motivation: ${motHl}`);
+      if (goalNs) lines.push(`North-Star Goal: ${goalNs}`);
+    }
     const base = getBaselineNode();
     if (base) lines.push(`Baseline: ${plainName(base)} (${base.id}) ${fmtPrimaryLabel(base)}`);
     if (ns.latest_pivot) lines.push(`Pivot: ${ns.latest_pivot}`);
@@ -2334,6 +2344,131 @@
       </div>`;
   }
 
+  function renderOverviewCharter(ov) {
+    const ch = ov && ov.charter && typeof ov.charter === "object" ? ov.charter : null;
+    if (!ch) return "";
+    const mot = (ch.motivation && typeof ch.motivation === "object") ? ch.motivation : {};
+    const sur = (ch.survey && typeof ch.survey === "object") ? ch.survey : {};
+    const con = (ch.consensus && typeof ch.consensus === "object") ? ch.consensus : {};
+    const goals = (ch.goals && typeof ch.goals === "object") ? ch.goals : {};
+
+    const motPts = Array.isArray(mot.points) ? mot.points : [];
+    const surItems = Array.isArray(sur.items) ? sur.items : [];
+    const conRules = Array.isArray(con.rules) ? con.rules : [];
+    const msList = Array.isArray(goals.milestones) ? goals.milestones : [];
+    const nonGoals = Array.isArray(goals.non_goals) ? goals.non_goals : [];
+
+    const showAll = Boolean(ui.charterShowAll);
+    const hasMore = (motPts.length > 2) || (surItems.length > 2) || (conRules.length > 3) || (msList.length > 3) || (nonGoals.length > 2);
+
+    const visMotPts = showAll ? motPts : motPts.slice(0, 2);
+    const visSur = showAll ? surItems : surItems.slice(0, 2);
+    const visRules = showAll ? conRules : conRules.slice(0, 3);
+    const visMs = showAll ? msList : msList.slice(0, 3);
+    const visNg = showAll ? nonGoals : nonGoals.slice(0, 2);
+
+    const lockedCnt = conRules.filter((r) => (r && r.status) !== "evolving").length;
+    const msIcon = { achieved: "✅", active: "🔥", planned: "📋" };
+
+    const gridHtml = ui.charterCollapsed ? "" : `
+      <div class="ov-charter-grid">
+        <div class="charter-quad q-motivation">
+          <div class="cq-head">
+            <span class="cq-label">🎯 ${L("立项动机 Motivation", "Motivation")}</span>
+            ${motPts.length ? `<span class="pill pill-muted mono">${motPts.length} ${L("条痛点", "pts")}</span>` : ""}
+          </div>
+          ${mot.headline ? `<div class="cq-headline">${esc(mot.headline)}</div>` : `<div class="cq-empty">${L("待负责人补充", "TBD")}</div>`}
+          ${visMotPts.length ? `
+            <ul class="cq-list">
+              ${visMotPts.map((pt) => `<li class="cq-item"><span class="cq-bullet">•</span><span class="cq-item-body">${esc(pt)}</span></li>`).join("")}
+            </ul>` : ""}
+          ${mot.source ? `<div class="cq-source">${L("来源：", "Source: ")}${esc(mot.source)}</div>` : ""}
+        </div>
+
+        <div class="charter-quad q-survey">
+          <div class="cq-head">
+            <span class="cq-label">🔍 ${L("前期调研 Survey", "Prior Survey")}</span>
+            ${surItems.length ? `<span class="pill pill-muted mono">${surItems.length} ${L("项实证", "items")}</span>` : ""}
+          </div>
+          ${sur.headline ? `<div class="cq-headline">${esc(sur.headline)}</div>` : ""}
+          ${visSur.length ? `
+            <ul class="cq-list">
+              ${visSur.map((it) => `
+                <li class="cq-item">
+                  <span class="cq-bullet">▸</span>
+                  <span class="cq-item-body">
+                    ${it.topic ? `<span class="cq-item-topic">${esc(it.topic)}</span>：` : ""}${esc(it.finding || "")}
+                    ${it.takeaway ? `<span class="cq-takeaway"> → ${esc(it.takeaway)}</span>` : ""}
+                  </span>
+                </li>`).join("")}
+            </ul>` : `<div class="cq-empty">${L("待负责人补充前期调研", "Survey TBD")}</div>`}
+        </div>
+
+        <div class="charter-quad q-consensus">
+          <div class="cq-head">
+            <span class="cq-label">🤝 ${L("团队共识与铁律 Consensus", "Consensus & Guardrails")}</span>
+            ${conRules.length ? `<span class="pill pill-p0 mono">${lockedCnt}/${conRules.length} ${L("锁定", "locked")}</span>` : ""}
+          </div>
+          ${con.headline ? `<div class="cq-headline">${esc(con.headline)}</div>` : ""}
+          ${visRules.length ? `
+            <ul class="cq-list">
+              ${visRules.map((r) => {
+                const isEv = r && r.status === "evolving";
+                return `
+                  <li class="cq-item">
+                    <span class="cq-tag ${isEv ? "is-evolving" : "is-locked"}">${isEv ? L("演进", "Evolving") : L("🔒 锁定", "🔒 Locked")}</span>
+                    <span class="cq-item-body">${r.title ? `<span class="cq-item-topic">${esc(r.title)}</span>：` : ""}${esc(r.detail || "")}</span>
+                  </li>`;
+              }).join("")}
+            </ul>` : `<div class="cq-empty">${L("待补充团队共识", "Consensus TBD")}</div>`}
+        </div>
+
+        <div class="charter-quad q-goals">
+          <div class="cq-head">
+            <span class="cq-label">🏁 ${L("阶段目标与非目标 Goals", "Goals & Non-Goals")}</span>
+            ${msList.length ? `<span class="pill pill-done mono">${msList.length} ${L("里程碑", "milestones")}</span>` : ""}
+          </div>
+          ${goals.north_star ? `<div class="cq-headline">${esc(goals.north_star)}</div>` : ""}
+          ${visMs.length ? `
+            <ul class="cq-list">
+              ${visMs.map((m) => {
+                const st = (m && m.status) || "planned";
+                return `
+                  <li class="cq-item">
+                    <span class="cq-tag is-${esc(st)}">${msIcon[st] || "📋"} ${esc(m.horizon || st)}</span>
+                    <span class="cq-item-body"><span class="cq-item-topic">${esc(m.target || "")}</span>${m.metric ? ` · <span class="cq-takeaway">${esc(m.metric)}</span>` : ""}</span>
+                  </li>`;
+              }).join("")}
+            </ul>` : ""}
+          ${visNg.length ? `
+            <div class="cq-nongoals">
+              <b>🚫 ${L("非目标：", "Non-Goals: ")}</b>${esc(visNg.join("；"))}
+            </div>` : ""}
+        </div>
+      </div>`;
+
+    return `
+      <div class="panel ov-charter-panel ${ui.charterCollapsed ? "is-collapsed" : ""}" id="ov-charter-panel">
+        <div class="ov-charter-head">
+          <div class="ov-charter-title">
+            <span>📌 ${L("立项前置 · 动机 / 调研 / 共识 / 目标", "Project Charter · Motivation / Survey / Consensus / Goals")}</span>
+            ${ch.updated_at ? `<span class="period-chip">${L("更新于", "Updated")} ${esc(ch.updated_at)}</span>` : ""}
+          </div>
+          <div class="ov-charter-actions">
+            ${(!ui.charterCollapsed && hasMore) ? `
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-charter-more">
+                ${showAll ? L("▴ 收紧摘要", "▴ Compact") : L("▾ 展开全部要点", "▾ Show All Items")}
+              </button>` : ""}
+            ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-edit-charter">✏️ ${L("编辑立项前置", "Edit Charter")}</button>` : ""}
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-charter">
+              ${ui.charterCollapsed ? L("▾ 展开", "▾ Show") : L("▴ 收起", "▴ Hide")}
+            </button>
+          </div>
+        </div>
+        ${gridHtml}
+      </div>`;
+  }
+
   function renderOverviewSectionCard(sec) {
     if (!sec || typeof sec !== "object") return "";
     const kvHtml = (sec.kv && typeof sec.kv === "object" && Object.keys(sec.kv).length)
@@ -2394,6 +2529,7 @@
             <button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ 集群拓扑 &amp; 墓地</button>
             ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">📖 术语词典 (${glossary.length} 词)</button>` : ""}
             <button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 预览交接简报</button>
+            ${(!ov.charter && !ui.staticMode) ? `<button type="button" class="btn btn-ghost" id="btn-edit-charter">📌 ${L("补充立项前置", "Add Project Charter")}</button>` : ""}
           </div>
         </div>
         ${champ ? `
@@ -2407,6 +2543,8 @@
             ${champ.caveat ? `<div class="ov-callout" style="padding:6px 9px;font-size:11px;">${esc(champ.caveat)}</div>` : ""}
           </div>` : ""}
       </div>`;
+
+    const charterHtml = renderOverviewCharter(ov);
 
     const diagramsHtml = diagrams.length
       ? `<div class="ov-diagram-grid">${diagrams.map((d, i) => renderSingleOverviewDiagram(d, i)).join("")}</div>` : "";
@@ -2560,7 +2698,26 @@
         </button>
       </div>` : "";
 
-    container.innerHTML = `<div class="ov-wrap">${heroHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}${optPulseFoldHtml}</div>`;
+    container.innerHTML = `<div class="ov-wrap">${heroHtml}${charterHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}${optPulseFoldHtml}</div>`;
+
+    const chToggle = $("btn-toggle-charter");
+    if (chToggle) {
+      chToggle.addEventListener("click", () => {
+        ui.charterCollapsed = !ui.charterCollapsed;
+        renderOverviewTab();
+      });
+    }
+    const chMore = $("btn-charter-more");
+    if (chMore) {
+      chMore.addEventListener("click", () => {
+        ui.charterShowAll = !ui.charterShowAll;
+        renderOverviewTab();
+      });
+    }
+    const chEdit = $("btn-edit-charter");
+    if (chEdit) {
+      chEdit.addEventListener("click", () => openCharterFormDrawer());
+    }
 
     container.querySelectorAll("[data-ov-jump]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.ovJump));
@@ -3674,11 +3831,12 @@
         </button>`
       : "";
 
+    const denseCard = compact && cols.length >= 5;
     return `
       <div class="cmp-block">
         ${headBar}
         <div class="cmp-table-wrap">
-          <table class="cmp-table${wide ? " is-wide" : ""}">
+          <table class="cmp-table${wide ? " is-wide" : ""}${denseCard ? " is-dense-card" : ""}">
             <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
             <tbody>${rowsHtml}</tbody>
           </table>
@@ -5512,6 +5670,184 @@
     openDrawerShell();
   }
 
+  /* ---------- Drawer Mode: Project Charter Editor (CAS Conflict-Safe) ---------- */
+  function openCharterFormDrawer() {
+    if (ui.staticMode) return;
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "charter_form";
+
+    const ov = getOverview() || {};
+    const ch = (ov.charter && typeof ov.charter === "object") ? ov.charter : {};
+    const mot = (ch.motivation && typeof ch.motivation === "object") ? ch.motivation : {};
+    const sur = (ch.survey && typeof ch.survey === "object") ? ch.survey : {};
+    const con = (ch.consensus && typeof ch.consensus === "object") ? ch.consensus : {};
+    const goals = (ch.goals && typeof ch.goals === "object") ? ch.goals : {};
+
+    const motPtsTxt = (Array.isArray(mot.points) ? mot.points : []).join("\n");
+    const surItemsTxt = (Array.isArray(sur.items) ? sur.items : [])
+      .map((it) => [it.topic || "", it.finding || "", it.takeaway || ""].join(" | "))
+      .join("\n");
+    const conRulesTxt = (Array.isArray(con.rules) ? con.rules : [])
+      .map((r) => [r.status || "locked", r.title || "", r.detail || ""].join(" | "))
+      .join("\n");
+    const msTxt = (Array.isArray(goals.milestones) ? goals.milestones : [])
+      .map((m) => [m.horizon || "", m.status || "planned", m.target || "", m.metric || ""].join(" | "))
+      .join("\n");
+    const ngTxt = (Array.isArray(goals.non_goals) ? goals.non_goals : []).join("\n");
+
+    let formExpectedRev = getRev();
+
+    $("drawer-title-row").innerHTML = `
+      <span class="pill pill-planned">📌 ${L("编辑立项前置", "Edit Project Charter")}</span>
+      <span style="font-size:15px;font-weight:700;">${L("动机 / 调研 / 共识 / 目标", "Motivation / Survey / Consensus / Goals")}</span>
+      <span class="code-tag">rev ${esc(formExpectedRev)}</span>
+    `;
+    $("drawer-subtitle").textContent = L(
+      "沉淀所有实验开始前的立项上下文（带 expected_rev 并发校验与自动密钥脱敏，写入 state.json）",
+      "Edit pre-experiment charter context (CAS rev protected & auto-redacted)"
+    );
+
+    $("drawer-content").innerHTML = `
+      <div class="d-section">
+        <form id="charter-edit-form" class="form-grid">
+          <div class="field full">
+            <label>🎯 立项动机一句话（Motivation Headline）</label>
+            <input name="mot_headline" value="${esc(mot.headline || "")}" placeholder="为什么立项？要解决什么核心业务或工程痛点？" />
+          </div>
+          <div class="field full">
+            <label>立项痛点要点（每行一条）</label>
+            <textarea name="mot_points" style="min-height:66px;" placeholder="痛点 1&#10;痛点 2">${esc(motPtsTxt)}</textarea>
+          </div>
+          <div class="field full">
+            <label>动机实证来源（无则标「待负责人补充」）</label>
+            <input name="mot_source" value="${esc(mot.source || "")}" placeholder="例：业务调研 / 基线实测 / 待负责人补充" />
+          </div>
+
+          <div class="field full">
+            <label>🔍 前期调研结论摘要（Survey Headline）</label>
+            <input name="sur_headline" value="${esc(sur.headline || "")}" placeholder="前期业界或内部调研的核心判断" />
+          </div>
+          <div class="field full">
+            <label>调研条目（每行一条，格式：调研对象 | 关键发现 | 对本项目的启发）</label>
+            <textarea name="sur_items" style="min-height:82px;" placeholder="调研对象 | 关键事实 | 启发">${esc(surItemsTxt)}</textarea>
+          </div>
+
+          <div class="field full">
+            <label>🤝 团队共识与铁律摘要（Consensus Headline）</label>
+            <input name="con_headline" value="${esc(con.headline || "")}" placeholder="已拍板的团队约定与不可突破红线" />
+          </div>
+          <div class="field full">
+            <label>共识条款（每行一条，格式：locked 或 evolving | 共识短标题 | 一句话说明）</label>
+            <textarea name="con_rules" style="min-height:86px;" placeholder="locked | 严禁联网评测 | 全程 --network=none 防泄漏">${esc(conRulesTxt)}</textarea>
+          </div>
+
+          <div class="field full">
+            <label>🏁 终局北极星目标（North-Star Goal）</label>
+            <input name="goal_north_star" value="${esc(goals.north_star || "")}" placeholder="一句话定义终局交付形态" />
+          </div>
+          <div class="field full">
+            <label>阶段里程碑（每行一条，格式：短期/中期/终局 | achieved/active/planned | 目标 | 量化验收标准）</label>
+            <textarea name="goal_milestones" style="min-height:76px;" placeholder="短期 | active | 完成首轮烟测 | 达标门控">${esc(msTxt)}</textarea>
+          </div>
+          <div class="field full">
+            <label>🚫 明确非目标（Non-Goals，每行一条）</label>
+            <textarea name="goal_non_goals" style="min-height:60px;" placeholder="明确暂不做的边界项">${esc(ngTxt)}</textarea>
+          </div>
+
+          <div class="field full" style="margin-top:4px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+              <button type="submit" class="btn btn-primary">💾 ${L("保存立项前置", "Save Project Charter")}</button>
+              <button type="button" class="btn btn-ghost" id="btn-cancel-charter-form">${L("取消", "Cancel")}</button>
+            </div>
+            <div class="safety-note" style="margin-top:6px;">🛡️ 仅更新本地 state.json (overview.charter) 并记录审计日志，绝不触碰远端机器</div>
+          </div>
+        </form>
+      </div>
+    `;
+
+    $("btn-cancel-charter-form").onclick = closeDrawer;
+
+    async function submitCharterForm(revToUse) {
+      const form = $("charter-edit-form");
+      if (!form) return;
+      const fd = new FormData(form);
+      const splitLines = (k) => String(fd.get(k) || "").split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+
+      const surItems = splitLines("sur_items").map((ln) => {
+        const parts = ln.split("|").map((s) => s.trim());
+        return { topic: parts[0] || "", finding: parts[1] || "", takeaway: parts.slice(2).join(" | ") };
+      });
+      const conRules = splitLines("con_rules").map((ln) => {
+        const parts = ln.split("|").map((s) => s.trim());
+        const firstLow = (parts[0] || "").toLowerCase();
+        if (firstLow === "locked" || firstLow === "evolving") {
+          return { status: firstLow, title: parts[1] || "", detail: parts.slice(2).join(" | ") };
+        }
+        return { status: "locked", title: parts[0] || "", detail: parts.slice(1).join(" | ") };
+      });
+      const milestones = splitLines("goal_milestones").map((ln) => {
+        const parts = ln.split("|").map((s) => s.trim());
+        const stLow = (parts[1] || "").toLowerCase();
+        if (stLow === "achieved" || stLow === "active" || stLow === "planned") {
+          return { horizon: parts[0] || "", status: stLow, target: parts[2] || "", metric: parts.slice(3).join(" | ") };
+        }
+        return { horizon: parts[0] || "", status: "planned", target: parts[1] || "", metric: parts.slice(2).join(" | ") };
+      });
+
+      const charter = {
+        motivation: {
+          headline: String(fd.get("mot_headline") || "").trim(),
+          points: splitLines("mot_points"),
+          source: String(fd.get("mot_source") || "").trim(),
+        },
+        survey: {
+          headline: String(fd.get("sur_headline") || "").trim(),
+          items: surItems,
+        },
+        consensus: {
+          headline: String(fd.get("con_headline") || "").trim(),
+          rules: conRules,
+        },
+        goals: {
+          north_star: String(fd.get("goal_north_star") || "").trim(),
+          milestones,
+          non_goals: splitLines("goal_non_goals"),
+        },
+      };
+
+      const res = await postJson(
+        "/api/charter",
+        { expected_rev: revToUse, charter },
+        {
+          method: "PUT",
+          okMsg: L("已保存项目立项前置", "Project Charter saved"),
+          onConflict: (cRes) => {
+            showDrawerConflictBanner(
+              cRes,
+              (newRev) => {
+                formExpectedRev = newRev;
+                submitCharterForm(newRev);
+              },
+              () => openCharterFormDrawer()
+            );
+          },
+        }
+      );
+      if (res && res.ok) {
+        closeDrawer();
+        renderAll();
+      }
+    }
+
+    $("charter-edit-form").onsubmit = async (e) => {
+      e.preventDefault();
+      await submitCharterForm(formExpectedRev);
+    };
+
+    openDrawerShell();
+  }
+
   /* ---------- Drawer Mode: Branch Create / Edit Form (CAS Conflict-Safe) ---------- */
   function openBranchFormDrawer({ mode, branchId = null, defaultParentId = null, prefill = null }) {
     if (ui.staticMode) return;
@@ -6542,10 +6878,10 @@
 
   async function postJson(endpoint, body, opts = {}) {
     if (ui.staticMode) return null;
-    const { okMsg = "已保存", onConflict = null } = opts;
+    const { okMsg = "已保存", onConflict = null, method = "POST" } = opts;
     try {
       const resp = await fetch(endpoint, {
-        method: "POST",
+        method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });

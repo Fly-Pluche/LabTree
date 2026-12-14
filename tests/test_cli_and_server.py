@@ -255,6 +255,33 @@ class TestCliAndServer(unittest.TestCase):
                 del_res = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(del_res["ok"])
                 self.assertEqual(del_res["deleted_id"], "bel_rest_smoke")
+
+            # PUT /api/charter works locally and rejects cross-origin CSRF
+            req_ch = Request(
+                f"{base}/api/charter",
+                data=json.dumps({
+                    "charter": {
+                        "motivation": {"headline": "REST PUT charter verified"},
+                        "goals": {"north_star": "Reach reliable hybrid routing"},
+                    }
+                }).encode("utf-8"),
+                method="PUT",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_ch) as resp:
+                ch_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(ch_res["ok"])
+                self.assertEqual(ch_res["charter"]["motivation"]["headline"], "REST PUT charter verified")
+
+            req_ch_csrf = Request(
+                f"{base}/api/charter",
+                data=json.dumps({"charter": {"motivation": {"headline": "Evil"}}}).encode("utf-8"),
+                method="PUT",
+                headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+            )
+            with self.assertRaises(HTTPError) as ctx_ch:
+                urlopen(req_ch_csrf)
+            self.assertEqual(ctx_ch.exception.code, 403)
         finally:
             srv.shutdown()
             srv.server_close()
