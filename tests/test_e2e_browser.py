@@ -62,10 +62,12 @@ class TestBrowserE2E(unittest.TestCase):
             page.goto(self.url, wait_until="networkidle")
             page.wait_for_selector(".branch-card")
 
-            # Above-the-fold tree visibility & zero topbar overlap
+            # Above-the-fold tree visibility (with default-expanded compact Orthogonal Axes panel) & zero topbar overlap
+            self.assertEqual(page.locator("#tree-diag-panel").count(), 1)
+            self.assertTrue(page.locator('#tree-diag-panel [data-diag-tab="axes"].active').is_visible())
             box = page.locator(".branch-card").first.bounding_box()
             self.assertIsNotNone(box)
-            self.assertLess(box["y"], 430, f"First branch card pushed too low: y={box['y']}")
+            self.assertLess(box["y"], 600, f"First branch card pushed too low with diag + sync strip expanded: y={box['y']}")
             nav_box = page.locator(".nav-tabs").bounding_box()
             tb_box = page.locator(".toolbar").bounding_box()
             self.assertLessEqual(nav_box["x"] + nav_box["width"], tb_box["x"] + 0.5, f"Topbar overlap: {nav_box} vs {tb_box}")
@@ -133,12 +135,10 @@ class TestBrowserE2E(unittest.TestCase):
             page.click('#sc-filter button[data-filter="all"]')
             self.assertGreaterEqual(page.locator("#scorecard-body tr").count(), 10)
 
-            # Tab 1 Optimizer Diagnostics drawer: collapsed by default, bounded height, 4 tabs & axis filter
+            # Tab 1 Optimizer Diagnostics panel: default-expanded on Orthogonal Axes, collapsible via button & 'd' hotkey
             page.click("#tab-btn-tree")
-            page.wait_for_selector("#btn-toggle-diag")
-            self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
-            page.click("#btn-toggle-diag")
             page.wait_for_selector("#tree-diag-panel")
+            self.assertTrue(page.locator('#tree-diag-panel [data-diag-tab="axes"].active').is_visible())
             diag_box = page.locator("#tree-diag-panel").bounding_box()
             self.assertIsNotNone(diag_box)
             self.assertLessEqual(diag_box["height"], 460, f"Diagnostics panel too tall: {diag_box['height']}")
@@ -152,7 +152,14 @@ class TestBrowserE2E(unittest.TestCase):
                 page.wait_for_selector("#btn-clear-axis-filter")
                 page.click("#btn-clear-axis-filter")
                 self.assertEqual(page.locator("#btn-clear-axis-filter").count(), 0)
+            # Collapse via Hide button, verify 0px / unmounted and card rises above y<430, then reopen via 'd'
             page.click("#btn-close-diag")
+            self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
+            collapsed_card_y = page.locator(".branch-card").first.bounding_box()["y"]
+            self.assertLess(collapsed_card_y, 430, f"Card y after collapsing diag: {collapsed_card_y}")
+            page.keyboard.press("d")
+            page.wait_for_selector("#tree-diag-panel")
+            page.keyboard.press("d")
             self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
 
             # Tab 3 Ops & Graveyard + External Hints
@@ -160,7 +167,7 @@ class TestBrowserE2E(unittest.TestCase):
             page.wait_for_selector("#ops-hints-panel")
             self.assertIn("OLD_WEB_LEAK", page.content())
 
-            # Verify offline exported HTML opens cleanly via file:// including optimizer diagnostics
+            # Verify offline exported HTML opens cleanly via file:// with optimizer diagnostics default-expanded
             html_str, _ = self.srv.store.export_static_html()
             snap_file = self.tmp / "snapshot.html"
             snap_file.write_text(html_str, encoding="utf-8")
@@ -170,8 +177,9 @@ class TestBrowserE2E(unittest.TestCase):
             page2.goto(snap_file.as_uri(), wait_until="networkidle")
             page2.wait_for_selector(".branch-card")
             self.assertTrue(page2.locator("#static-pill").is_visible())
-            page2.click("#btn-toggle-diag")
             page2.wait_for_selector("#tree-diag-panel")
+            page2.click("#btn-close-diag")
+            self.assertEqual(page2.locator("#tree-diag-panel").count(), 0)
             self.assertEqual(snap_errors, [])
 
             self.assertEqual(console_errors, [], f"Console errors: {console_errors}")

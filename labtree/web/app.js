@@ -63,7 +63,7 @@
     cardDensity: null, // null (auto) | "bird" | "compact" | "detailed"
     compareOrder: "tables", // "tables" | "charts"
     ovAllExpanded: false,
-    diagOpen: false,
+    diagOpen: null, // null (auto: default open when project has optimizer data) | true | false
     diagTab: "axes", // "axes" | "step" | "momentum" | "decay"
     axisFilter: null,
     decayShowAll: false,
@@ -1547,8 +1547,23 @@
     return items;
   }
 
+  function hasOptimizerData(muon, preflightAll, decayAll) {
+    if (muon && muon.hasAxes) return true;
+    if (Array.isArray(preflightAll) && preflightAll.length > 0) return true;
+    if (Array.isArray(decayAll) && decayAll.length > 0) return true;
+    const st = (ui.payload && ui.payload.state) || {};
+    if (Array.isArray(st.exploration_axes) && st.exploration_axes.length > 0) return true;
+    return getBranches().some((b) => Boolean(b && (b.step_plan || b.preflight)));
+  }
+
+  function isDiagPanelOpen(muon, preflightAll, decayAll) {
+    if (ui.diagOpen === true) return true;
+    if (ui.diagOpen === false) return false;
+    return hasOptimizerData(muon, preflightAll, decayAll);
+  }
+
   function renderTreeDiagPanel(muon, preflightAll, decayAll, nodeMap) {
-    if (!ui.diagOpen) return "";
+    if (!isDiagPanelOpen(muon, preflightAll, decayAll)) return "";
     const branches = getBranches();
     const tabDefs = [
       { key: "axes",     label: L("🧭 正交维度", "🧭 Orthogonal Axes"), cnt: `${muon.covered}/${muon.totalAxes}` },
@@ -2629,6 +2644,7 @@
       }
     }
     const diagAlertCnt = preflightAll.length + decayAll.length;
+    const diagOpenNow = isDiagPanelOpen(muon, preflightAll, decayAll);
 
     const heroQuestion = ns.p0_question || story.hero_question || meta.title || "实验分支总览";
     const heroSub = ns.hero_sub || story.hero_sub || (story.hero_question && ns.p0_question && ns.p0_question !== story.hero_question ? story.hero_question : "");
@@ -2682,7 +2698,7 @@
               <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
               <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
             </div>` : ""}
-          <button type="button" class="btn btn-sm diag-toggle-btn ${ui.diagOpen ? "active" : ""}" id="btn-toggle-diag" title="${L("展开/收起探索诊断面板：正交维度 / 成本收益与止损 / 动量避坑 / 衰减清理 (d)", "Toggle Exploration Diagnostics panel (d)")}">
+          <button type="button" class="btn btn-sm diag-toggle-btn ${diagOpenNow ? "active" : ""}" id="btn-toggle-diag" title="${L("展开/收起探索诊断面板：正交维度 / 成本收益与止损 / 动量避坑 / 衰减清理 (d)", "Toggle Exploration Diagnostics panel (d)")}">
             🧭 ${L("探索诊断", "Diagnostics")}${diagAlertCnt > 0 ? `<span class="diag-badge mono">${diagAlertCnt}</span>` : ""}
           </button>
           ${hintsPillInToolbar}
@@ -2868,7 +2884,7 @@
     const diagToggleBtn = $("btn-toggle-diag");
     if (diagToggleBtn) {
       diagToggleBtn.addEventListener("click", () => {
-        ui.diagOpen = !ui.diagOpen;
+        ui.diagOpen = !diagOpenNow;
         renderTreeTab();
       });
     }
@@ -6690,7 +6706,8 @@
       applyLang(ui.lang === "en" ? "zh" : "en");
     } else if (e.key === "d" || e.key === "D") {
       e.preventDefault();
-      ui.diagOpen = !ui.diagOpen;
+      const currentlyOpen = isDiagPanelOpen(computeMuonCoverage(), computeAllPreflightWarnings(), computeWeightDecayItems());
+      ui.diagOpen = !currentlyOpen;
       if (ui.activeTab !== "tree") switchTab("tree");
       else renderTreeTab();
     } else if (e.key === "c" || e.key === "C") {
