@@ -20,6 +20,7 @@ from .schema import (
     BELIEF_EVIDENCE_KINDS,
     BELIEF_STATUSES,
     BRANCH_PRIORITY_VALUES,
+    HIGHLIGHT_COLORS,
     ID_CLEAN_RE,
     MEMORY_EVENT_KINDS,
     NODE_STATUSES,
@@ -35,6 +36,8 @@ from .schema import (
     normalize_belief_status,
     normalize_branch_status,
     normalize_charter,
+    normalize_highlight_color,
+    normalize_highlight_record,
     normalize_hygiene_status,
     normalize_node_status,
     normalize_preflight,
@@ -74,6 +77,9 @@ ALLOWED_NODE_FIELDS = frozenset({
     "failure_modes",
     "artifacts",
     "signal",
+    "highlighted",
+    "highlight_color",
+    "highlight_note",
 })
 
 ALLOWED_BRANCH_FIELDS = frozenset({
@@ -93,6 +99,8 @@ ALLOWED_BRANCH_FIELDS = frozenset({
     "node_ids",
     "highlight_node_id",
     "highlight_note",
+    "highlighted",
+    "highlight_color",
     "matrix",
     "comparison_table",
     "extra_tables",
@@ -669,6 +677,7 @@ class CockpitStore:
                 "cluster_snapshot": copy.deepcopy(state.get("cluster_snapshot")),
                 "methodology_warnings": copy.deepcopy(state.get("methodology_warnings") or []),
                 "exploration_axes": copy.deepcopy(state.get("exploration_axes")),
+                "highlights": copy.deepcopy(state.get("highlights") or []),
                 "ignored_ghosts": list(state.get("ignored_ghosts") or []),
             },
             "nodes": merged_nodes,
@@ -984,6 +993,15 @@ class CockpitStore:
                         target[key] = val.strip()
                     else:
                         raise ValidationError(f"{key} 必须是字符串或 null")
+                elif key == "highlighted":
+                    target["highlighted"] = bool(val)
+                    if target["highlighted"] and not target.get("highlight_color"):
+                        target["highlight_color"] = "amber"
+                elif key == "highlight_color":
+                    c = str(val or "").strip().lower()
+                    if c not in HIGHLIGHT_COLORS:
+                        raise ValidationError(f"非法高亮颜色：{val}（仅支持 amber/emerald/sky/rose）")
+                    target["highlight_color"] = c
                 elif key in ("axes", "intervention_axis"):
                     if key == "intervention_axis" and "axes" in body:
                         continue
@@ -1579,6 +1597,17 @@ class CockpitStore:
                             target[key] = val
                         else:
                             raise ValidationError(f"{key} 必须是数组或 null")
+                    elif key == "highlighted":
+                        target["highlighted"] = bool(val)
+                        if target["highlighted"] and not target.get("highlight_color"):
+                            target["highlight_color"] = "amber"
+                    elif key == "highlight_color":
+                        c = str(val or "").strip().lower()
+                        if c not in HIGHLIGHT_COLORS:
+                            raise ValidationError(f"非法高亮颜色：{val}（仅支持 amber/emerald/sky/rose）")
+                        target["highlight_color"] = c
+                    elif key == "highlight_note":
+                        target["highlight_note"] = str(val or "").strip()[:240]
                     elif isinstance(val, str):
                         target[key] = val.strip()
                     elif val is None and key == "graveyard_reason":
@@ -2258,6 +2287,223 @@ class CockpitStore:
         result = self._with_state_lock(True, _mutate)
         return {"ok": True, **result, "data": self.get_merged_payload()}
 
+    def toggle_branch_highlight(self, branch_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """CAS-protected highlight toggle/update for a branch (Focus Highlight A)."""
+        payload_in = body if isinstance(body, dict) else {}
+        bid = str(branch_id or payload_in.get("id") or "").strip()
+        if not bid:
+            raise ValidationError("缺少分支 id")
+        session_id = str(payload_in.get("session_id") or "").strip() or None
+        harness = str(payload_in.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, payload_in.get("expected_rev"))
+            branches = state.setdefault("branches", [])
+            target = next((b for b in branches if isinstance(b, dict) and str(b.get("id")) == bid), None)
+            if target is None:
+                raise NotFoundError(f"未找到分支：{bid}")
+
+            if "highlighted" in payload_in:
+                new_hl = bool(payload_in.get("highlighted"))
+            else:
+                new_hl = not bool(target.get("highlighted"))
+            target["highlighted"] = new_hl
+
+            if "highlight_color" in payload_in and payload_in.get("highlight_color") is not None:
+                c = str(payload_in.get("highlight_color") or "").strip().lower()
+                if c not in HIGHLIGHT_COLORS:
+                    raise ValidationError(f"非法高亮颜色：{payload_in.get('highlight_color')}")
+                target["highlight_color"] = c
+            elif new_hl and not target.get("highlight_color"):
+                target["highlight_color"] = "amber"
+
+            if "highlight_note" in payload_in:
+                target["highlight_note"] = str(payload_in.get("highlight_note") or "").strip()[:240]
+
+            target["updated_at"] = now_iso()
+            action_lbl = "标亮分支" if new_hl else "取消标亮分支"
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="branch.highlight",
+                target_id=bid,
+                summary=f"{action_lbl} {bid} ({target.get('highlight_color') or 'amber'})",
+            )
+            return {"rev": new_rev, "branch": target}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def toggle_node_highlight(self, node_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """CAS-protected highlight toggle/update for a node (Focus Highlight A)."""
+        payload_in = body if isinstance(body, dict) else {}
+        nid = str(node_id or payload_in.get("id") or "").strip()
+        if not nid:
+            raise ValidationError("缺少节点 id")
+        session_id = str(payload_in.get("session_id") or "").strip() or None
+        harness = str(payload_in.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, payload_in.get("expected_rev"))
+            nodes = state.setdefault("nodes", [])
+            target = next((n for n in nodes if isinstance(n, dict) and str(n.get("id")) == nid), None)
+            if target is None:
+                raise NotFoundError(f"未找到节点：{nid}")
+
+            if "highlighted" in payload_in:
+                new_hl = bool(payload_in.get("highlighted"))
+            else:
+                new_hl = not bool(target.get("highlighted"))
+            target["highlighted"] = new_hl
+
+            if "highlight_color" in payload_in and payload_in.get("highlight_color") is not None:
+                c = str(payload_in.get("highlight_color") or "").strip().lower()
+                if c not in HIGHLIGHT_COLORS:
+                    raise ValidationError(f"非法高亮颜色：{payload_in.get('highlight_color')}")
+                target["highlight_color"] = c
+            elif new_hl and not target.get("highlight_color"):
+                target["highlight_color"] = "amber"
+
+            if "highlight_note" in payload_in:
+                target["highlight_note"] = str(payload_in.get("highlight_note") or "").strip()[:240]
+
+            action_lbl = "标亮节点" if new_hl else "取消标亮节点"
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="node.highlight",
+                target_id=nid,
+                summary=f"{action_lbl} {nid} ({target.get('highlight_color') or 'amber'})",
+            )
+            return {"rev": new_rev, "node": target}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def list_highlights(self) -> dict[str, Any]:
+        st = self.read_state()
+        hl_branches = [b for b in (st.get("branches") or []) if isinstance(b, dict) and b.get("highlighted")]
+        hl_nodes = [n for n in (st.get("nodes") or []) if isinstance(n, dict) and n.get("highlighted")]
+        return {
+            "ok": True,
+            "rev": st.get("rev", 1),
+            "highlights": st.get("highlights") or [],
+            "highlighted_branch_ids": [b.get("id") for b in hl_branches],
+            "highlighted_node_ids": [n.get("id") for n in hl_nodes],
+        }
+
+    def create_highlight(self, body: dict[str, Any]) -> dict[str, Any]:
+        """CAS-protected creation of a reader-style text highlight / annotation (Highlight B)."""
+        if not isinstance(body, dict):
+            raise ValidationError("请求体必须是 JSON 对象")
+        quote = str(body.get("quote") or "").strip()
+        if len(quote) < 2:
+            raise ValidationError("划词文本 quote 至少需要 2 个字符")
+        if "color" in body and body.get("color") is not None:
+            c = str(body.get("color") or "").strip().lower()
+            if c not in HIGHLIGHT_COLORS:
+                raise ValidationError(f"非法高亮颜色：{body.get('color')}（仅支持 amber/emerald/sky/rose）")
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            stamp = now_iso()
+            rec = normalize_highlight_record(body, stamp)
+            if rec is None:
+                raise ValidationError("无效的划词高亮记录")
+            hls = state.setdefault("highlights", [])
+            existing_ids = {str(h.get("id")) for h in hls if isinstance(h, dict)}
+            while rec["id"] in existing_ids:
+                rec = normalize_highlight_record({**rec, "id": ""}, stamp)
+                assert rec is not None
+            hls.append(rec)
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="highlight.create",
+                target_id=rec["id"],
+                summary=f"划词高亮 [{rec['color']}]: {rec['quote'][:60]}",
+            )
+            saved = next((h for h in state.get("highlights", []) if h.get("id") == rec["id"]), rec)
+            return {"rev": new_rev, "highlight": saved}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def update_highlight(self, hl_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        """CAS-protected update (color / note) of an existing text highlight."""
+        if not isinstance(body, dict):
+            raise ValidationError("请求体必须是 JSON 对象")
+        hid = str(hl_id or body.get("id") or "").strip()
+        if not hid:
+            raise ValidationError("缺少高亮 id")
+        session_id = str(body.get("session_id") or "").strip() or None
+        harness = str(body.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            hls = state.setdefault("highlights", [])
+            target = next((h for h in hls if isinstance(h, dict) and str(h.get("id")) == hid), None)
+            if target is None:
+                raise NotFoundError(f"未找到划词高亮：{hid}")
+            if "color" in body and body.get("color") is not None:
+                c = str(body.get("color") or "").strip().lower()
+                if c not in HIGHLIGHT_COLORS:
+                    raise ValidationError(f"非法高亮颜色：{body.get('color')}")
+                target["color"] = c
+            if "note" in body:
+                target["note"] = str(body.get("note") or "").strip()[:500]
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="highlight.update",
+                target_id=hid,
+                summary=f"更新划词高亮 {hid} ({target.get('color')})",
+            )
+            return {"rev": new_rev, "highlight": target}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
+    def delete_highlight(self, hl_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        """CAS-protected deletion of a text highlight."""
+        payload_in = body if isinstance(body, dict) else {}
+        hid = str(hl_id or payload_in.get("id") or "").strip()
+        if not hid:
+            raise ValidationError("缺少高亮 id")
+        session_id = str(payload_in.get("session_id") or "").strip() or None
+        harness = str(payload_in.get("harness") or "").strip() or None
+
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, payload_in.get("expected_rev"))
+            hls = state.setdefault("highlights", [])
+            idx = next((i for i, h in enumerate(hls) if isinstance(h, dict) and str(h.get("id")) == hid), None)
+            if idx is None:
+                raise NotFoundError(f"未找到划词高亮：{hid}")
+            removed = hls.pop(idx)
+            new_rev = self._commit_unlocked(
+                state,
+                session_id=session_id,
+                harness=harness,
+                action="highlight.delete",
+                target_id=hid,
+                summary=f"删除划词高亮 {hid}",
+            )
+            return {"rev": new_rev, "deleted": removed}
+
+        result = self._with_state_lock(True, _mutate)
+        return {"ok": True, **result, "data": self.get_merged_payload()}
+
     def brief(self, max_chars: int = 1600) -> str:
         """Render a compact <=500-token structured summary for agent & human alignment."""
         payload = self.get_merged_payload(event_limit=5)
@@ -2299,6 +2545,21 @@ class CockpitStore:
                 lines.append(
                     f"- {bel.get('id')} [{bel.get('status')}|proof={bel.get('proof_count', 0)}] {str(bel.get('claim') or '')[:110]}"
                 )
+
+        hl_branches = [b for b in branches if isinstance(b, dict) and b.get("highlighted")]
+        hl_nodes = [n for n in (st.get("nodes") or []) if isinstance(n, dict) and n.get("highlighted")]
+        text_hls = [h for h in (st.get("highlights") or []) if isinstance(h, dict) and h.get("quote")]
+        if hl_branches or hl_nodes or text_hls:
+            lines.append("Highlights:")
+            for hb in hl_branches[:3]:
+                note_s = f" — {str(hb.get('highlight_note') or '')[:80]}" if hb.get("highlight_note") else ""
+                lines.append(f"- ★ branch {hb.get('id')} [{hb.get('highlight_color') or 'amber'}] {hb.get('title')}{note_s}")
+            for hn in hl_nodes[:3]:
+                note_s = f" — {str(hn.get('highlight_note') or '')[:80]}" if hn.get("highlight_note") else ""
+                lines.append(f"- ★ node {hn.get('id')} [{hn.get('highlight_color') or 'amber'}] {hn.get('plain_name') or hn.get('title')}{note_s}")
+            for th in text_hls[:3]:
+                note_s = f" | note: {str(th.get('note') or '')[:70]}" if th.get("note") else ""
+                lines.append(f"- [{th.get('color') or 'amber'}] \"{str(th.get('quote') or '')[:70]}\"{note_s}")
 
         if queues:
             lines.append("Queues:")

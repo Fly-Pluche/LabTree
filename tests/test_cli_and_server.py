@@ -282,6 +282,96 @@ class TestCliAndServer(unittest.TestCase):
             with self.assertRaises(HTTPError) as ctx_ch:
                 urlopen(req_ch_csrf)
             self.assertEqual(ctx_ch.exception.code, 403)
+
+            # Dual Highlights REST endpoints: POST branch/node highlight, POST/PATCH/DELETE text highlights + CSRF + CAS
+            with urlopen(f"{base}/api/highlights") as resp:
+                hl_list = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(hl_list["ok"])
+                self.assertGreaterEqual(len(hl_list["highlights"]), 2)
+                cur_rev = hl_list["rev"]
+
+            req_bhl = Request(
+                f"{base}/api/branches/br_baseline/highlight",
+                data=json.dumps({"highlighted": True, "highlight_color": "sky", "highlight_note": "REST focus", "expected_rev": cur_rev}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_bhl) as resp:
+                bhl_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(bhl_res["ok"])
+                self.assertTrue(bhl_res["branch"]["highlighted"])
+                cur_rev = bhl_res["rev"]
+
+            req_nhl = Request(
+                f"{base}/api/nodes/BASE_LARGE/highlight",
+                data=json.dumps({"highlighted": True, "highlight_color": "rose", "expected_rev": cur_rev}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_nhl) as resp:
+                nhl_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(nhl_res["ok"])
+                self.assertTrue(nhl_res["node"]["highlighted"])
+                cur_rev = nhl_res["rev"]
+
+            req_create_hl = Request(
+                f"{base}/api/highlights",
+                data=json.dumps({
+                    "tab": "tree",
+                    "scope_kind": "tab",
+                    "quote": "Rule Router (62%, $4.10)",
+                    "color": "emerald",
+                    "note": "Check cost breakdown",
+                    "expected_rev": cur_rev,
+                }).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_create_hl) as resp:
+                chl_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(chl_res["ok"])
+                new_hid = chl_res["highlight"]["id"]
+                cur_rev = chl_res["rev"]
+
+            req_patch_hl = Request(
+                f"{base}/api/highlights/{new_hid}",
+                data=json.dumps({"color": "sky", "note": "Updated note", "expected_rev": cur_rev}).encode("utf-8"),
+                method="PATCH",
+                headers={"Content-Type": "application/json", "Origin": base},
+            )
+            with urlopen(req_patch_hl) as resp:
+                phl_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(phl_res["ok"])
+                self.assertEqual(phl_res["highlight"]["color"], "sky")
+                cur_rev = phl_res["rev"]
+
+            # Stale rev DELETE -> 409; evil origin DELETE -> 403; valid DELETE -> 200
+            req_del_evil = Request(
+                f"{base}/api/highlights/{new_hid}",
+                method="DELETE",
+                headers={"Origin": "https://evil.example"},
+            )
+            with self.assertRaises(HTTPError) as ctx_del_evil:
+                urlopen(req_del_evil)
+            self.assertEqual(ctx_del_evil.exception.code, 403)
+
+            req_del_stale = Request(
+                f"{base}/api/highlights/{new_hid}?expected_rev={cur_rev - 1}",
+                method="DELETE",
+                headers={"Origin": base},
+            )
+            with self.assertRaises(HTTPError) as ctx_del_stale:
+                urlopen(req_del_stale)
+            self.assertEqual(ctx_del_stale.exception.code, 409)
+
+            req_del_ok = Request(
+                f"{base}/api/highlights/{new_hid}?expected_rev={cur_rev}",
+                method="DELETE",
+                headers={"Origin": base},
+            )
+            with urlopen(req_del_ok) as resp:
+                dhl_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(dhl_res["ok"])
         finally:
             srv.shutdown()
             srv.server_close()

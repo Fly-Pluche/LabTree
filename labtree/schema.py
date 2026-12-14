@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import copy
 import re
+import uuid
 from datetime import datetime, timezone
 from typing import Any
 
@@ -35,6 +36,9 @@ PREFLIGHT_STATUSES = frozenset({"clear", "caution", "blocked"})
 RISK_LEVELS = frozenset({"low", "medium", "high"})
 CHARTER_RULE_STATUSES = frozenset({"locked", "evolving"})
 CHARTER_MILESTONE_STATUSES = frozenset({"achieved", "active", "planned"})
+HIGHLIGHT_COLORS = frozenset({"amber", "emerald", "sky", "rose"})
+HIGHLIGHT_SCOPE_KINDS = frozenset({"tab", "branch_drawer", "node_drawer", "glossary"})
+HIGHLIGHT_TABS = frozenset({"overview", "tree", "compare", "ops", "cluster"})
 
 DEFAULT_EXPLORATION_AXES: tuple[dict[str, str], ...] = (
     {"id": "base_model", "label": "基座模型", "en": "Base Model", "desc": "底层预训练/微调基座更换与规模跃迁"},
@@ -677,6 +681,51 @@ def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
     return branch
 
 
+def normalize_highlight_color(val: Any, default: str = "amber") -> str:
+    s = str(val or "").strip().lower()
+    return s if s in HIGHLIGHT_COLORS else default
+
+
+def normalize_highlight_record(item: Any, default_stamp: str) -> dict[str, Any] | None:
+    """Normalize a reader-style text highlight / annotation entry."""
+    if not isinstance(item, dict):
+        return None
+    quote = str(item.get("quote") or "").strip()
+    if len(quote) < 2:
+        return None
+    quote = quote[:600]
+    raw_id = str(item.get("id") or "").strip()
+    hid = ID_CLEAN_RE.sub("_", raw_id).strip("._-")[:48] if raw_id else f"hl_{uuid.uuid4().hex[:8]}"
+    if not hid:
+        hid = f"hl_{uuid.uuid4().hex[:8]}"
+    tab = str(item.get("tab") or "tree").strip().lower()
+    if tab not in HIGHLIGHT_TABS:
+        tab = "tree"
+    scope_kind = str(item.get("scope_kind") or "tab").strip().lower()
+    if scope_kind not in HIGHLIGHT_SCOPE_KINDS:
+        scope_kind = "tab"
+    scope_id = str(item.get("scope_id") or "").strip()[:120]
+    prefix = str(item.get("prefix") or "")[-64:]
+    suffix = str(item.get("suffix") or "")[:64]
+    color = normalize_highlight_color(item.get("color"), default="amber")
+    note = str(item.get("note") or "").strip()[:500]
+    author = str(item.get("author") or "user").strip()[:48] or "user"
+    created_at = str(item.get("created_at") or default_stamp).strip() or default_stamp
+    return {
+        "id": hid,
+        "tab": tab,
+        "scope_kind": scope_kind,
+        "scope_id": scope_id,
+        "quote": quote,
+        "prefix": prefix,
+        "suffix": suffix,
+        "color": color,
+        "note": note,
+        "author": author,
+        "created_at": created_at,
+    }
+
+
 def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict[str, Any]:
     out = copy.deepcopy(branch)
     out.setdefault("id", "")
@@ -706,6 +755,10 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
     hl = out.get("highlight_node_id")
     out["highlight_node_id"] = str(hl).strip() if isinstance(hl, str) and hl.strip() else None
     out["highlight_note"] = str(out.get("highlight_note") or "").strip()
+    if "highlighted" in out or "highlight_color" in out:
+        out["highlighted"] = bool(out.get("highlighted"))
+        if out.get("highlight_color") is not None or out["highlighted"]:
+            out["highlight_color"] = normalize_highlight_color(out.get("highlight_color"), default="amber")
 
     if "matrix" not in out or (out["matrix"] is not None and not isinstance(out["matrix"], dict)):
         out["matrix"] = None
@@ -793,6 +846,12 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
         out["artifacts"] = [x for x in raw_art if isinstance(x, (str, dict))] if isinstance(raw_art, list) else []
     if "signal" in out:
         out["signal"] = normalize_signal(out.get("signal"))
+    if "highlighted" in out or "highlight_color" in out or "highlight_note" in out:
+        out["highlighted"] = bool(out.get("highlighted"))
+        if out.get("highlight_color") is not None or out["highlighted"]:
+            out["highlight_color"] = normalize_highlight_color(out.get("highlight_color"), default="amber")
+        if "highlight_note" in out:
+            out["highlight_note"] = str(out.get("highlight_note") or "").strip()[:240]
     return out
 
 
@@ -913,5 +972,18 @@ def migrate_v3_to_v4(
         state["comparison_guide"] = None
     if "exploration_axes" in state:
         state["exploration_axes"] = normalize_exploration_axes(state.get("exploration_axes"))
+
+    raw_hls = state.get("highlights")
+    if isinstance(raw_hls, list):
+        clean_hls: list[dict[str, Any]] = []
+        seen_hl: set[str] = set()
+        for h in raw_hls:
+            nh = normalize_highlight_record(h, stamp)
+            if nh is not None and nh["id"] not in seen_hl:
+                seen_hl.add(nh["id"])
+                clean_hls.append(nh)
+        state["highlights"] = clean_hls
+    else:
+        state["highlights"] = []
 
     return state

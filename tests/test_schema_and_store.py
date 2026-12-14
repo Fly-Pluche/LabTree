@@ -504,6 +504,69 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertEqual(gl[2]["diagram"]["kind"], "compare_flow")
         self.assertNotIn("diagram", gl[3])
 
+    def test_dual_highlights_cas_redaction_and_brief(self) -> None:
+        cur_rev = self.store.read_state()["rev"]
+        # 1. Branch & node focus highlight + secret redaction + CAS check
+        b_res = self.store.toggle_branch_highlight("br_root", {
+            "highlighted": True,
+            "highlight_color": "emerald",
+            "highlight_note": "Focus for review token sk-proj-AbCdEfGhIjKlMnOpQrStUvWxYz",
+            "expected_rev": cur_rev,
+        })
+        self.assertTrue(b_res["ok"])
+        self.assertTrue(b_res["branch"]["highlighted"])
+        self.assertEqual(b_res["branch"]["highlight_color"], "emerald")
+        self.assertNotIn("AbCdEfGhIjKlMnOpQrStUvWxYz", b_res["branch"]["highlight_note"])
+
+        with self.assertRaises(ConflictError):
+            self.store.toggle_branch_highlight("br_root", {"highlighted": False, "expected_rev": cur_rev})
+
+        n_res = self.store.toggle_node_highlight("N_BASE", {
+            "highlighted": True,
+            "highlight_color": "sky",
+            "highlight_note": "Primary baseline anchor",
+            "expected_rev": b_res["rev"],
+        })
+        self.assertTrue(n_res["ok"])
+        self.assertTrue(n_res["node"]["highlighted"])
+
+        # 2. Reader text highlight CRUD + CAS + secret redaction
+        c_res = self.store.create_highlight({
+            "tab": "tree",
+            "scope_kind": "tab",
+            "scope_id": "",
+            "quote": "Initial baseline run",
+            "prefix": "",
+            "suffix": "",
+            "color": "amber",
+            "note": "Verify key ghp_1234567890abcdef1234567890abcdef1234",
+            "expected_rev": n_res["rev"],
+        })
+        self.assertTrue(c_res["ok"])
+        hid = c_res["highlight"]["id"]
+        self.assertNotIn("1234567890abcdef", c_res["highlight"]["note"])
+
+        u_res = self.store.update_highlight(hid, {
+            "color": "rose",
+            "note": "Updated annotation note",
+            "expected_rev": c_res["rev"],
+        })
+        self.assertTrue(u_res["ok"])
+        self.assertEqual(u_res["highlight"]["color"], "rose")
+        self.assertEqual(u_res["highlight"]["note"], "Updated annotation note")
+
+        # Brief & Recall surface Highlights cleanly
+        brief_txt = self.store.brief()
+        self.assertIn("Highlights:", brief_txt)
+        self.assertIn("Initial baseline run", brief_txt)
+        rec = self.store.recall(query="Initial baseline", max_chars=2400)
+        self.assertIn("Highlights:", rec["rendered"])
+
+        # Delete highlight
+        d_res = self.store.delete_highlight(hid, {"expected_rev": u_res["rev"]})
+        self.assertTrue(d_res["ok"])
+        self.assertEqual(len(self.store.read_state()["highlights"]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

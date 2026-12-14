@@ -72,7 +72,9 @@
     glossaryQuery: "",
     glossaryScope: "all",
     glossaryCategory: "all",
-    branchFilter: "all", // "all" | "p0" | "running" | "pending" | "completed" | "negative"
+    hlFilterColor: "all",
+    hlFilterTab: "all",
+    branchFilter: "all", // "all" | "highlighted" | "p0" | "running" | "pending" | "completed" | "negative"
     searchQuery: "",
     zoom: 1,
     collapsedBranches: new Set(),
@@ -611,6 +613,7 @@
         bodyEl.scrollTop = 0;
       });
     });
+    applyTextHighlights(bodyEl, { tab: ui.activeTab, scope_kind: "glossary", scope_id: "" });
   }
 
   function openGlossaryModal(open, initialQuery = null) {
@@ -950,6 +953,907 @@
     _activeTermEl = null;
   }
 
+  /* ---------- Dual Highlight System (A: Focus + B: Reader Text Marks) ---------- */
+  const HL_COLORS = ["amber", "emerald", "sky", "rose"];
+  const HL_COLOR_META = {
+    amber:   { zh: "重点", en: "Focus",      stroke: "var(--amber)",   hex: "#f59e0b" },
+    emerald: { zh: "结论", en: "Conclusion", stroke: "var(--emerald)", hex: "#10b981" },
+    sky:     { zh: "待查", en: "Check",      stroke: "var(--sky)",     hex: "#38bdf8" },
+    rose:    { zh: "风险", en: "Risk",       stroke: "var(--rose)",    hex: "#fb7185" },
+  };
+
+  function hlColorOf(val) {
+    const c = String(val || "").trim().toLowerCase();
+    return HL_COLORS.includes(c) ? c : "amber";
+  }
+
+  function hlColorLabel(color) {
+    const m = HL_COLOR_META[hlColorOf(color)] || HL_COLOR_META.amber;
+    return L(m.zh, m.en);
+  }
+
+  function getTextHighlights() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.highlights))
+      ? ui.payload.state.highlights : [];
+  }
+
+  function getHighlightedBranches() {
+    return getBranches().filter((b) => b && b.highlighted);
+  }
+
+  function getHighlightedNodes() {
+    return getNodes().filter((n) => n && n.highlighted);
+  }
+
+  function normHlTab(tab) {
+    const t = String(tab || "tree").trim().toLowerCase();
+    return t === "cluster" ? "ops" : t;
+  }
+
+  function hlLocationLabel(hl) {
+    const tabMap = {
+      overview: L("🧭 接手必读", "🧭 Overview"),
+      tree:     L("🌳 分支树", "🌳 Branch Tree"),
+      compare:  L("📊 指标对比", "📊 Compare"),
+      ops:      L("🖥️ 队列/墓地", "🖥️ Ops"),
+      cluster:  L("🖥️ 队列/墓地", "🖥️ Ops"),
+    };
+    if (hl.scope_kind === "glossary") return L("📖 术语词典", "📖 Glossary");
+    if (hl.scope_kind === "branch_drawer") {
+      const br = getBranchMap().get(hl.scope_id);
+      return `📂 ${br ? br.title.slice(0, 18) : (hl.scope_id || L("分支详情", "Branch"))}`;
+    }
+    if (hl.scope_kind === "node_drawer") {
+      const nd = getNodeMap().get(hl.scope_id);
+      return `🔬 ${nd ? plainName(nd).slice(0, 18) : (hl.scope_id || L("节点详情", "Node"))}`;
+    }
+    return tabMap[hl.tab] || tabMap.tree;
+  }
+
+  function ensureHlPopovers() {
+    let selBar = $("hl-sel-bar");
+    if (!selBar) {
+      selBar = document.createElement("div");
+      selBar.id = "hl-sel-bar";
+      selBar.className = "hl-sel-bar";
+      selBar.setAttribute("aria-hidden", "true");
+      document.body.appendChild(selBar);
+    }
+    let markPop = $("hl-mark-pop");
+    if (!markPop) {
+      markPop = document.createElement("div");
+      markPop.id = "hl-mark-pop";
+      markPop.className = "hl-mark-pop";
+      markPop.setAttribute("aria-hidden", "true");
+      document.body.appendChild(markPop);
+    }
+    return { selBar, markPop };
+  }
+
+  let _pendingSel = null;
+  let _activeMarkHlId = null;
+  let _markPopOpenedAt = 0;
+
+  function hideSelBar() {
+    const el = $("hl-sel-bar");
+    if (el) {
+      el.classList.remove("show");
+      el.setAttribute("aria-hidden", "true");
+    }
+    _pendingSel = null;
+  }
+
+  function hideMarkPop() {
+    const el = $("hl-mark-pop");
+    if (el) {
+      el.classList.remove("show");
+      el.setAttribute("aria-hidden", "true");
+    }
+    _activeMarkHlId = null;
+  }
+
+  const HL_SKIP_TAGS = new Set(["SVG", "SCRIPT", "STYLE", "BUTTON", "INPUT", "TEXTAREA", "SELECT", "KBD"]);
+  const HL_SKIP_SEL = "svg, button, input, textarea, select, .hl-sel-bar, .hl-mark-pop, .term-tooltip, .scatter-tooltip, .drawer-toc, .bc-actions, .drawer-actions, .hl-inline-bar, .hl-drawer-panel, .branch-toolbar, .topbar, .glossary-bar";
+
+  function collectReadableTextNodes(rootEl) {
+    if (!rootEl) return [];
+    const out = [];
+    const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_TEXT);
+    let cur = walker.nextNode();
+    while (cur) {
+      const parent = cur.parentElement;
+      if (cur.nodeValue && cur.nodeValue.length > 0 && parent && !HL_SKIP_TAGS.has(parent.tagName) && !parent.closest(HL_SKIP_SEL)) {
+        out.push(cur);
+      }
+      cur = walker.nextNode();
+    }
+    return out;
+  }
+
+  function unwrapUserHighlights(rootEl) {
+    if (!rootEl) return;
+    const marks = [...rootEl.querySelectorAll("mark.user-hl")];
+    if (!marks.length) return;
+    for (const m of marks) {
+      const parent = m.parentNode;
+      if (!parent) continue;
+      while (m.firstChild) parent.insertBefore(m.firstChild, m);
+      parent.removeChild(m);
+      parent.normalize();
+    }
+  }
+
+  function applyTextHighlights(rootEl, ctx) {
+    if (!rootEl || !ctx) return;
+    unwrapUserHighlights(rootEl);
+    const all = getTextHighlights();
+    if (!all.length) return;
+    const targetKind = ctx.scope_kind || "tab";
+    const targetId = String(ctx.scope_id || "");
+    const targetTab = normHlTab(ctx.tab || ui.activeTab);
+
+    const matching = all.filter((h) => {
+      if (!h || !h.quote || h.quote.length < 2) return false;
+      const hk = h.scope_kind || "tab";
+      if (hk !== targetKind) return false;
+      if (targetKind === "tab") return normHlTab(h.tab) === targetTab;
+      if (targetKind === "glossary") return true;
+      return String(h.scope_id || "") === targetId;
+    });
+    if (!matching.length) return;
+
+    const textNodes = collectReadableTextNodes(rootEl);
+    if (!textNodes.length) return;
+
+    const segs = [];
+    let fullText = "";
+    for (const tn of textNodes) {
+      const start = fullText.length;
+      const str = tn.nodeValue;
+      fullText += str;
+      segs.push({ node: tn, start, end: fullText.length });
+    }
+
+    const usedRanges = [];
+    const placements = [];
+
+    for (const hl of matching) {
+      const q = String(hl.quote);
+      const qLen = q.length;
+      const pref = String(hl.prefix || "");
+      const suff = String(hl.suffix || "");
+      let idx = fullText.indexOf(q);
+      let bestPos = -1;
+      let bestScore = -1;
+      while (idx !== -1) {
+        const endPos = idx + qLen;
+        const overlaps = usedRanges.some((r) => !(endPos <= r.start || idx >= r.end));
+        if (!overlaps) {
+          let score = 1;
+          if (pref) {
+            const actualPref = fullText.slice(Math.max(0, idx - pref.length), idx);
+            let mLen = 0;
+            for (let k = 1; k <= Math.min(pref.length, actualPref.length); k++) {
+              if (pref[pref.length - k] === actualPref[actualPref.length - k]) mLen += 1;
+              else break;
+            }
+            score += mLen * 3;
+          }
+          if (suff) {
+            const actualSuff = fullText.slice(endPos, Math.min(fullText.length, endPos + suff.length));
+            let mLen = 0;
+            for (let k = 0; k < Math.min(suff.length, actualSuff.length); k++) {
+              if (suff[k] === actualSuff[k]) mLen += 1;
+              else break;
+            }
+            score += mLen * 3;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestPos = idx;
+          }
+        }
+        idx = fullText.indexOf(q, idx + 1);
+      }
+      if (bestPos !== -1) {
+        const rangeObj = { start: bestPos, end: bestPos + qLen, hl };
+        usedRanges.push(rangeObj);
+        placements.push(rangeObj);
+      }
+    }
+
+    if (!placements.length) return;
+    placements.sort((a, b) => b.start - a.start);
+    for (const pl of placements) {
+      const color = hlColorOf(pl.hl.color);
+      const hasNote = Boolean(pl.hl.note && String(pl.hl.note).trim());
+      const intersecting = [];
+      for (let i = segs.length - 1; i >= 0; i--) {
+        const seg = segs[i];
+        if (seg.end <= pl.start || seg.start >= pl.end) continue;
+        intersecting.push(seg);
+      }
+      intersecting.forEach((seg, idxFromRight) => {
+        const localStart = Math.max(0, pl.start - seg.start);
+        const localEnd = Math.min(seg.end - seg.start, pl.end - seg.start);
+        const tn = seg.node;
+        if (!tn.parentNode || localEnd <= localStart) return;
+        if (localEnd < tn.nodeValue.length) tn.splitText(localEnd);
+        const targetNode = localStart > 0 ? tn.splitText(localStart) : tn;
+        const mark = document.createElement("mark");
+        mark.className = `user-hl hl-${color}${idxFromRight === 0 && hasNote ? " has-note" : ""}`;
+        mark.dataset.hlId = pl.hl.id;
+        if (hasNote) mark.title = `💬 ${pl.hl.note}`;
+        targetNode.parentNode.insertBefore(mark, targetNode);
+        mark.appendChild(targetNode);
+        seg.end = seg.start + localStart;
+      });
+    }
+  }
+
+  function resolveSelectionScope(node) {
+    const el = node && node.nodeType === 1 ? node : (node && node.parentElement);
+    if (!el) return null;
+    if (el.closest(HL_SKIP_SEL)) return null;
+    const glossBody = el.closest("#glossary-list-body");
+    if (glossBody) {
+      return { rootEl: glossBody, tab: ui.activeTab, scope_kind: "glossary", scope_id: "" };
+    }
+    const drawerContent = el.closest("#drawer-content");
+    if (drawerContent) {
+      if (ui.drawerMode === "branch" && ui.selectedBranchId) {
+        return { rootEl: drawerContent, tab: ui.activeTab, scope_kind: "branch_drawer", scope_id: ui.selectedBranchId };
+      }
+      if (ui.drawerMode === "node" && ui.selectedNodeId) {
+        return { rootEl: drawerContent, tab: ui.activeTab, scope_kind: "node_drawer", scope_id: ui.selectedNodeId };
+      }
+      return null;
+    }
+    const tabSec = el.closest("#view-overview, #view-tree, #view-compare, #view-ops");
+    if (tabSec && tabSec.id) {
+      const tabName = tabSec.id.replace(/^view-/, "");
+      return { rootEl: tabSec, tab: tabName, scope_kind: "tab", scope_id: "" };
+    }
+    return null;
+  }
+
+  function extractPrefixSuffix(rootEl, range, quote) {
+    const textNodes = collectReadableTextNodes(rootEl);
+    let full = "";
+    let startGlobal = -1;
+    let endGlobal = -1;
+    for (const tn of textNodes) {
+      const s = full.length;
+      if (tn === range.startContainer) startGlobal = s + range.startOffset;
+      if (tn === range.endContainer) endGlobal = s + range.endOffset;
+      full += tn.nodeValue;
+    }
+    if (startGlobal < 0 || endGlobal <= startGlobal) {
+      const pos = full.indexOf(quote);
+      if (pos >= 0) {
+        startGlobal = pos;
+        endGlobal = pos + quote.length;
+      }
+    }
+    if (startGlobal < 0) return { prefix: "", suffix: "" };
+    const rawSlice = full.slice(startGlobal, endGlobal);
+    const leadTrim = rawSlice.length - rawSlice.trimStart().length;
+    const trailTrim = rawSlice.length - rawSlice.trimEnd().length;
+    const adjStart = startGlobal + leadTrim;
+    const adjEnd = Math.max(adjStart, endGlobal - trailTrim);
+    return {
+      prefix: full.slice(Math.max(0, adjStart - 32), adjStart),
+      suffix: full.slice(adjEnd, Math.min(full.length, adjEnd + 32)),
+    };
+  }
+
+  function positionFloatingBox(boxEl, rect, preferAbove = true) {
+    boxEl.classList.add("show");
+    boxEl.setAttribute("aria-hidden", "false");
+    const bw = boxEl.offsetWidth || 240;
+    const bh = boxEl.offsetHeight || 44;
+    let left = rect.left + rect.width / 2 - bw / 2;
+    left = Math.max(8, Math.min(window.innerWidth - bw - 8, left));
+    let top = preferAbove ? (rect.top - bh - 10) : (rect.bottom + 8);
+    if (top < 8) top = Math.min(window.innerHeight - bh - 8, rect.bottom + 8);
+    if (top + bh > window.innerHeight - 8) top = Math.max(8, rect.top - bh - 10);
+    boxEl.style.left = `${Math.round(left)}px`;
+    boxEl.style.top = `${Math.round(top)}px`;
+  }
+
+  async function saveNewTextHighlight(color, note = "") {
+    if (!_pendingSel || ui.staticMode) return;
+    const snap = _pendingSel;
+    hideSelBar();
+    try { window.getSelection().removeAllRanges(); } catch {}
+    await postJson(
+      "/api/highlights",
+      {
+        tab: snap.tab,
+        scope_kind: snap.scope_kind,
+        scope_id: snap.scope_id,
+        quote: snap.quote,
+        prefix: snap.prefix,
+        suffix: snap.suffix,
+        color: hlColorOf(color),
+        note: String(note || "").trim(),
+        expected_rev: getRev(),
+      },
+      { okMsg: note ? L("已保存划词高亮与批注", "Highlight & note saved") : L("已保存划词高亮", "Highlight saved") }
+    );
+  }
+
+  function renderSelBar(rect, expandNote = false, selectedColor = "amber") {
+    const { selBar } = ensureHlPopovers();
+    hideMarkPop();
+    const dotsHtml = HL_COLORS.map((c) => `
+      <button type="button" class="hl-dot c-${c} ${expandNote && selectedColor === c ? "active" : ""}" data-sel-color="${c}" title="${esc(hlColorLabel(c))}"></button>
+    `).join("");
+
+    if (!expandNote) {
+      selBar.innerHTML = `
+        <div class="hl-pop-row">
+          <div class="hl-dot-row">${dotsHtml}</div>
+          <span class="hl-pop-sep"></span>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-sel-add-note" style="height:22px;padding:0 7px;font-size:11px;">💬 ${L("加批注", "Note")}</button>
+        </div>`;
+      selBar.querySelectorAll("[data-sel-color]").forEach((btn) => {
+        btn.addEventListener("mousedown", (e) => e.preventDefault());
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          saveNewTextHighlight(btn.dataset.selColor, "");
+        });
+      });
+      const noteBtn = $("btn-sel-add-note");
+      if (noteBtn) {
+        noteBtn.addEventListener("mousedown", (e) => e.preventDefault());
+        noteBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          renderSelBar(rect, true, selectedColor);
+        });
+      }
+    } else {
+      let chosen = hlColorOf(selectedColor);
+      selBar.innerHTML = `
+        <div class="hl-pop-row" style="justify-content:space-between;">
+          <div class="hl-dot-row">${dotsHtml}</div>
+          <span style="font-size:10.5px;color:var(--text-3);">${L("回车保存 · Esc 取消", "Enter save · Esc cancel")}</span>
+        </div>
+        <div class="hl-pop-row">
+          <input type="text" class="hl-pop-note-input" id="hl-sel-note-input" placeholder="${L("写下批注或待核查问题...", "Add annotation note...")}" maxlength="500" />
+        </div>
+        <div class="hl-pop-row" style="justify-content:flex-end;">
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-sel-note-cancel" style="height:24px;">${L("取消", "Cancel")}</button>
+          <button type="button" class="btn btn-sm btn-primary" id="btn-sel-note-save" style="height:24px;">${L("保存高亮", "Save")}</button>
+        </div>`;
+      selBar.querySelectorAll("[data-sel-color]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          chosen = btn.dataset.selColor;
+          selBar.querySelectorAll("[data-sel-color]").forEach((b) => b.classList.toggle("active", b === btn));
+        });
+      });
+      const inp = $("hl-sel-note-input");
+      const saveBtn = $("btn-sel-note-save");
+      const cancelBtn = $("btn-sel-note-cancel");
+      const doSave = () => saveNewTextHighlight(chosen, inp ? inp.value : "");
+      if (saveBtn) saveBtn.addEventListener("click", (e) => { e.stopPropagation(); doSave(); });
+      if (cancelBtn) cancelBtn.addEventListener("click", (e) => { e.stopPropagation(); hideSelBar(); });
+      if (inp) {
+        inp.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") { e.preventDefault(); doSave(); }
+          else if (e.key === "Escape") { e.preventDefault(); hideSelBar(); }
+        });
+        setTimeout(() => inp.focus(), 10);
+      }
+    }
+    positionFloatingBox(selBar, rect, true);
+  }
+
+  function handleSelectionCheck() {
+    if (ui.staticMode) return;
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+      if (!_pendingSel || !($("hl-sel-note-input"))) hideSelBar();
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const quote = sel.toString().trim();
+    if (quote.length < 2 || quote.length > 600) {
+      hideSelBar();
+      return;
+    }
+    const startScope = resolveSelectionScope(range.startContainer);
+    const endScope = resolveSelectionScope(range.endContainer);
+    if (!startScope || !endScope || startScope.rootEl !== endScope.rootEl) {
+      hideSelBar();
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (!rect || (rect.width < 2 && rect.height < 2)) {
+      hideSelBar();
+      return;
+    }
+    const { prefix, suffix } = extractPrefixSuffix(startScope.rootEl, range, quote);
+    _pendingSel = {
+      tab: startScope.tab,
+      scope_kind: startScope.scope_kind,
+      scope_id: startScope.scope_id,
+      quote,
+      prefix,
+      suffix,
+      rect,
+    };
+    renderSelBar(rect, false, "amber");
+  }
+
+  function showMarkPopover(markEl) {
+    const hid = markEl && markEl.dataset.hlId;
+    if (!hid) return;
+    const hl = getTextHighlights().find((h) => h && h.id === hid);
+    if (!hl) return;
+    const { markPop } = ensureHlPopovers();
+    hideSelBar();
+    hideTermTooltip();
+    _activeMarkHlId = hid;
+    _markPopOpenedAt = Date.now();
+    const curColor = hlColorOf(hl.color);
+    const rect = markEl.getBoundingClientRect();
+
+    if (ui.staticMode) {
+      markPop.innerHTML = `
+        <div class="hl-pop-quote" style="border-left-color:${HL_COLOR_META[curColor].stroke};">${esc(hl.quote)}</div>
+        <div style="font-size:11.5px;color:var(--text-body);">${hl.note ? `💬 ${esc(hl.note)}` : `<span style="color:var(--text-3);">${L("无批注（静态快照只读）", "No note (read-only snapshot)")}</span>`}</div>`;
+      positionFloatingBox(markPop, rect, true);
+      return;
+    }
+
+    const dotsHtml = HL_COLORS.map((c) => `
+      <button type="button" class="hl-dot c-${c} ${curColor === c ? "active" : ""}" data-pop-color="${c}" title="${esc(hlColorLabel(c))}"></button>
+    `).join("");
+
+    markPop.innerHTML = `
+      <div class="hl-pop-row" style="justify-content:space-between;">
+        <div class="hl-dot-row">${dotsHtml}</div>
+        <button type="button" class="btn btn-sm btn-rose" id="btn-pop-del-hl" style="height:22px;padding:0 7px;font-size:10.5px;">🗑️ ${L("删除", "Delete")}</button>
+      </div>
+      <div class="hl-pop-row">
+        <input type="text" class="hl-pop-note-input" id="hl-pop-note-input" value="${esc(hl.note || "")}" placeholder="${L("添加或修改批注（回车保存）...", "Edit note (Enter to save)...")}" maxlength="500" />
+      </div>
+      <div class="hl-pop-row" style="justify-content:space-between;">
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-pop-open-drawer" style="height:22px;padding:0 7px;font-size:10.5px;">🖍️ ${L("查看全部高亮", "All highlights")}</button>
+        <button type="button" class="btn btn-sm btn-primary" id="btn-pop-save-note" style="height:22px;padding:0 8px;font-size:10.5px;">${L("保存批注", "Save")}</button>
+      </div>`;
+
+    markPop.querySelectorAll("[data-pop-color]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const nextC = btn.dataset.popColor;
+        hideMarkPop();
+        await postJson(
+          `/api/highlights/${encodeURIComponent(hid)}`,
+          { color: nextC, expected_rev: getRev() },
+          { method: "PATCH", okMsg: L("已切换高亮颜色", "Highlight color updated") }
+        );
+      });
+    });
+    const saveNote = async () => {
+      const inp = $("hl-pop-note-input");
+      const nextNote = inp ? inp.value.trim() : "";
+      hideMarkPop();
+      await postJson(
+        `/api/highlights/${encodeURIComponent(hid)}`,
+        { note: nextNote, expected_rev: getRev() },
+        { method: "PATCH", okMsg: L("已更新批注", "Annotation updated") }
+      );
+    };
+    const saveBtn = $("btn-pop-save-note");
+    if (saveBtn) saveBtn.addEventListener("click", (e) => { e.stopPropagation(); saveNote(); });
+    const noteInp = $("hl-pop-note-input");
+    if (noteInp) {
+      noteInp.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); saveNote(); }
+        else if (e.key === "Escape") { e.preventDefault(); hideMarkPop(); }
+      });
+    }
+    const delBtn = $("btn-pop-del-hl");
+    if (delBtn) {
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        hideMarkPop();
+        await postJson(
+          `/api/highlights/${encodeURIComponent(hid)}`,
+          { expected_rev: getRev() },
+          { method: "DELETE", okMsg: L("已删除划词高亮", "Highlight deleted") }
+        );
+      });
+    }
+    const allBtn = $("btn-pop-open-drawer");
+    if (allBtn) {
+      allBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        hideMarkPop();
+        openHighlightsDrawer();
+      });
+    }
+    positionFloatingBox(markPop, rect, true);
+  }
+
+  async function toggleBranchHighlight(branchId, opts = {}) {
+    if (ui.staticMode || !branchId) return null;
+    const body = { expected_rev: getRev(), ...opts };
+    return await postJson(
+      `/api/branches/${encodeURIComponent(branchId)}/highlight`,
+      body,
+      { okMsg: opts.highlighted === false ? L("已取消分支高亮", "Branch unhighlighted") : L("已更新分支重点高亮", "Branch highlight saved") }
+    );
+  }
+
+  async function toggleNodeHighlight(nodeId, opts = {}) {
+    if (ui.staticMode || !nodeId) return null;
+    const body = { expected_rev: getRev(), ...opts };
+    return await postJson(
+      `/api/nodes/${encodeURIComponent(nodeId)}/highlight`,
+      body,
+      { okMsg: opts.highlighted === false ? L("已取消节点高亮", "Node unhighlighted") : L("已更新节点重点高亮", "Node highlight saved") }
+    );
+  }
+
+  function renderEntityHighlightBar(kind, item) {
+    if (!item || !item.highlighted) return "";
+    const color = hlColorOf(item.highlight_color);
+    const note = String(item.highlight_note || "").trim();
+    if (ui.staticMode) {
+      return `
+        <div class="hl-inline-bar hl-${color}">
+          <span class="pill hl-pill hl-${color}">★ ${L("已标亮", "Highlighted")} · ${esc(hlColorLabel(color))}</span>
+          ${note ? `<span style="font-size:11.5px;color:var(--text-strong);">${esc(note)}</span>` : ""}
+        </div>`;
+    }
+    const dotsHtml = HL_COLORS.map((c) => `
+      <button type="button" class="hl-dot c-${c} ${color === c ? "active" : ""}" data-ent-hl-color="${c}" title="${esc(hlColorLabel(c))}"></button>
+    `).join("");
+    return `
+      <div class="hl-inline-bar hl-${color}" id="entity-hl-bar">
+        <div class="hl-dot-row">${dotsHtml}</div>
+        <input type="text" id="entity-hl-note" value="${esc(note)}" placeholder="${L("填写标亮理由（如：组会重点 / 关键转折）...", "Add highlight reason...")}" maxlength="240" />
+        <button type="button" class="btn btn-sm btn-primary" id="btn-entity-hl-save" style="height:26px;">${L("保存", "Save")}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-entity-hl-clear" style="height:26px;">${L("取消高亮", "Clear")}</button>
+      </div>`;
+  }
+
+  function wireEntityHighlightBar(kind, item) {
+    if (ui.staticMode || !item || !item.highlighted) return;
+    const bar = $("entity-hl-bar");
+    if (!bar) return;
+    let curColor = hlColorOf(item.highlight_color);
+    const saveFn = async (nextColor = curColor) => {
+      const inp = $("entity-hl-note");
+      const note = inp ? inp.value.trim() : "";
+      const fn = kind === "branch" ? toggleBranchHighlight : toggleNodeHighlight;
+      await fn(item.id, { highlighted: true, highlight_color: nextColor, highlight_note: note });
+    };
+    bar.querySelectorAll("[data-ent-hl-color]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        curColor = btn.dataset.entHlColor;
+        saveFn(curColor);
+      });
+    });
+    const saveBtn = $("btn-entity-hl-save");
+    if (saveBtn) saveBtn.addEventListener("click", () => saveFn(curColor));
+    const inp = $("entity-hl-note");
+    if (inp) inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveFn(curColor); } });
+    const clearBtn = $("btn-entity-hl-clear");
+    if (clearBtn) {
+      clearBtn.addEventListener("click", async () => {
+        const fn = kind === "branch" ? toggleBranchHighlight : toggleNodeHighlight;
+        await fn(item.id, { highlighted: false });
+      });
+    }
+  }
+
+  function jumpToTextHighlight(hl) {
+    if (!hl) return;
+    hideSelBar();
+    hideMarkPop();
+    const targetTab = normHlTab(hl.tab || "tree");
+    const tabExists = targetTab === "overview" ? hasOverview() : true;
+    const effectiveTab = tabExists ? targetTab : "tree";
+
+    if (hl.scope_kind === "glossary") {
+      closeDrawer();
+      openGlossaryModal(true, "");
+    } else if (hl.scope_kind === "branch_drawer" && hl.scope_id && getBranchMap().has(hl.scope_id)) {
+      if (ui.activeTab !== effectiveTab) switchTab(effectiveTab);
+      openBranchDrawer(hl.scope_id);
+    } else if (hl.scope_kind === "node_drawer" && hl.scope_id && getNodeMap().has(hl.scope_id)) {
+      if (ui.activeTab !== effectiveTab) switchTab(effectiveTab);
+      openNodeDrawer(hl.scope_id);
+    } else {
+      closeDrawer();
+      if (ui.activeTab !== effectiveTab) switchTab(effectiveTab);
+    }
+
+    setTimeout(() => {
+      const mark = document.querySelector(`mark.user-hl[data-hl-id="${CSS.escape(hl.id)}"]`);
+      if (mark) {
+        const fold = mark.closest("details");
+        if (fold) fold.open = true;
+        mark.scrollIntoView({ behavior: "smooth", block: "center" });
+        mark.classList.remove("hl-jump-flash");
+        void mark.offsetWidth;
+        mark.classList.add("hl-jump-flash");
+      } else {
+        showToast(L("已切至来源位置（该段可能位于折叠区域）", "Switched to source location"));
+      }
+    }, 90);
+  }
+
+  function buildHighlightsMarkdown() {
+    const meta = getMeta();
+    const title = meta.title || meta.project || "Experiment Cockpit";
+    const hlBranches = getHighlightedBranches();
+    const hlNodes = getHighlightedNodes();
+    const textHls = getTextHighlights();
+    const lines = [`# 🖍️ ${title} · 重点高亮与批注汇总`, ""];
+    if (hlBranches.length || hlNodes.length) {
+      lines.push("## ⭐ 重点高亮分支与节点");
+      for (const b of hlBranches) {
+        const note = b.highlight_note ? ` — ${b.highlight_note}` : "";
+        lines.push(`- **[分支 · ${hlColorLabel(b.highlight_color)}]** ${b.title} (\`${b.id}\`)${note}`);
+      }
+      for (const n of hlNodes) {
+        const note = n.highlight_note ? ` — ${n.highlight_note}` : "";
+        lines.push(`- **[节点 · ${hlColorLabel(n.highlight_color)}]** ${plainName(n)} (\`${n.id}\`, ${fmtPrimaryShort(n)})${note}`);
+      }
+      lines.push("");
+    }
+    if (textHls.length) {
+      lines.push("## 🖍️ 文本划词高亮与批注");
+      for (const h of textHls) {
+        const loc = hlLocationLabel(h);
+        lines.push(`- **[${hlColorLabel(h.color)} · ${loc}]** "${h.quote}"`);
+        if (h.note) lines.push(`  - 💬 批注：${h.note}`);
+      }
+      lines.push("");
+    }
+    return lines.join("\n");
+  }
+
+  function openHighlightsDrawer() {
+    hideSelBar();
+    hideMarkPop();
+    ui.selectedNodeId = null;
+    ui.selectedBranchId = null;
+    ui.drawerMode = "highlights";
+
+    const hlBranches = getHighlightedBranches();
+    const hlNodes = getHighlightedNodes();
+    const textHls = getTextHighlights();
+    const totalCnt = hlBranches.length + hlNodes.length + textHls.length;
+
+    $("drawer-title-row").innerHTML = `
+      <span style="font-size:15.5px;font-weight:700;">🖍️ ${L("重点高亮与批注汇总", "Highlights & Annotations")}</span>
+      <span class="pill pill-muted mono">${totalCnt}</span>
+    `;
+    $("drawer-subtitle").textContent = L(
+      "持久化保存在 state.json · 选中任意正文或表格文本即可多色标亮与批注",
+      "Persisted in state.json · Select any readable text to highlight & annotate"
+    );
+
+    const filteredText = textHls.filter((h) => {
+      if (ui.hlFilterColor !== "all" && hlColorOf(h.color) !== ui.hlFilterColor) return false;
+      if (ui.hlFilterTab !== "all" && normHlTab(h.tab) !== ui.hlFilterTab) return false;
+      return true;
+    });
+
+    const entityHtml = (hlBranches.length || hlNodes.length) ? `
+      <div class="hl-drawer-panel">
+        ${hlBranches.map((b) => {
+          const c = hlColorOf(b.highlight_color);
+          return `
+            <div class="hl-summary-item hl-${c}">
+              <div class="hl-summary-head">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="pill hl-pill hl-${c}">★ ${L("分支", "Branch")} · ${esc(hlColorLabel(c))}</span>
+                  <span style="font-weight:650;color:var(--text-strong);">${esc(b.title || b.id)}</span>
+                </div>
+                <span class="code-tag">${esc(b.id)}</span>
+              </div>
+              ${b.highlight_note ? `<div class="hl-summary-note">💬 ${esc(b.highlight_note)}</div>` : ""}
+              <div class="hl-summary-acts">
+                <div style="display:flex;gap:5px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-ghost" data-hld-focus-tree="1">⭐ ${L("树中聚焦", "Focus Tree")}</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-hld-open-branch="${esc(b.id)}">${L("打开详情 →", "Open →")}</button>
+                </div>
+                ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-ghost" data-hld-clear-branch="${esc(b.id)}">${L("取消高亮", "Clear")}</button>` : ""}
+              </div>
+            </div>`;
+        }).join("")}
+        ${hlNodes.map((n) => {
+          const c = hlColorOf(n.highlight_color);
+          return `
+            <div class="hl-summary-item hl-${c}">
+              <div class="hl-summary-head">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="pill hl-pill hl-${c}">★ ${L("节点", "Node")} · ${esc(hlColorLabel(c))}</span>
+                  <span style="font-weight:650;color:var(--text-strong);">${esc(plainName(n))}</span>
+                  <span class="mono" style="font-size:11px;color:var(--text-2);">${esc(fmtPrimaryShort(n))}</span>
+                </div>
+                <span class="code-tag">${esc(n.id)}</span>
+              </div>
+              ${n.highlight_note ? `<div class="hl-summary-note">💬 ${esc(n.highlight_note)}</div>` : ""}
+              <div class="hl-summary-acts">
+                <button type="button" class="btn btn-sm btn-ghost" data-hld-open-node="${esc(n.id)}">${L("打开节点 →", "Open →")}</button>
+                ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-ghost" data-hld-clear-node="${esc(n.id)}">${L("取消高亮", "Clear")}</button>` : ""}
+              </div>
+            </div>`;
+        }).join("")}
+      </div>` : `<div style="font-size:12px;color:var(--text-3);">${L("暂无标亮分支或节点 — 点任意分支卡上的 ☆ 或抽屉顶部「⭐ 重点高亮」即可标亮。", "No highlighted branches or nodes yet — click ☆ on any branch card or drawer.")}</div>`;
+
+    const colorFilterHtml = `
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+        <button type="button" class="filter-pill ${ui.hlFilterColor === "all" ? "active" : ""}" data-hl-fcolor="all">${L("全色", "All")} <span class="cnt mono">${textHls.length}</span></button>
+        ${HL_COLORS.map((c) => {
+          const cnt = textHls.filter((h) => hlColorOf(h.color) === c).length;
+          return `<button type="button" class="filter-pill ${ui.hlFilterColor === c ? "active" : ""}" data-hl-fcolor="${c}">${esc(hlColorLabel(c))} <span class="cnt mono">${cnt}</span></button>`;
+        }).join("")}
+      </div>
+      <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;margin-top:2px;">
+        ${[
+          { k: "all", lbl: L("全部视图", "All Tabs") },
+          ...(hasOverview() ? [{ k: "overview", lbl: L("总览", "Overview") }] : []),
+          { k: "tree", lbl: L("分支树", "Tree") },
+          { k: "compare", lbl: L("对比", "Compare") },
+          { k: "ops", lbl: L("队列/墓地", "Ops") },
+        ].map((t) => `<button type="button" class="filter-pill ${ui.hlFilterTab === t.k ? "active" : ""}" data-hl-ftab="${t.k}">${t.lbl}</button>`).join("")}
+      </div>`;
+
+    const textHtml = filteredText.length ? `
+      <div class="hl-drawer-panel">
+        ${filteredText.slice().reverse().map((h) => {
+          const c = hlColorOf(h.color);
+          const dotsHtml = !ui.staticMode ? HL_COLORS.map((dc) => `
+            <button type="button" class="hl-dot c-${dc} ${c === dc ? "active" : ""}" style="width:14px;height:14px;" data-hld-recolor="${esc(h.id)}" data-hld-color="${dc}" title="${esc(hlColorLabel(dc))}"></button>
+          `).join("") : "";
+          return `
+            <div class="hl-summary-item hl-${c}" data-hld-card="${esc(h.id)}">
+              <div class="hl-summary-head">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <span class="pill hl-pill hl-${c}">${esc(hlColorLabel(c))}</span>
+                  <span class="pill pill-muted">${esc(hlLocationLabel(h))}</span>
+                </div>
+                <span class="mono" style="font-size:10px;color:var(--text-3);">${esc(fmtRelative(h.created_at))}</span>
+              </div>
+              <div class="hl-summary-quote" data-hld-jump="${esc(h.id)}" title="${L("点击自动回跳定位到原文", "Click to jump to source mark")}">“${esc(h.quote)}”</div>
+              ${h.note ? `<div class="hl-summary-note">💬 ${esc(h.note)}</div>` : ""}
+              <div class="hl-summary-acts">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="btn btn-sm btn-ghost" data-hld-jump="${esc(h.id)}">📍 ${L("定位回跳", "Jump")}</button>
+                  ${dotsHtml ? `<div class="hl-dot-row">${dotsHtml}</div>` : ""}
+                </div>
+                ${!ui.staticMode ? `
+                  <div style="display:flex;gap:5px;">
+                    <button type="button" class="btn btn-sm btn-ghost" data-hld-edit-note="${esc(h.id)}">✏️ ${L("批注", "Note")}</button>
+                    <button type="button" class="btn btn-sm btn-rose" data-hld-del="${esc(h.id)}">🗑️</button>
+                  </div>` : ""}
+              </div>
+            </div>`;
+        }).join("")}
+      </div>` : `<div style="font-size:12px;color:var(--text-3);">${textHls.length ? L("当前筛选条件下无划词高亮。", "No text highlights match this filter.") : L("暂无划词高亮 — 在任意正文、表格或抽屉中拖选文字，点击色点或「💬 加批注」即可保存。", "No text highlights yet — drag-select any readable text to highlight or annotate.")}</div>`;
+
+    $("drawer-content").innerHTML = `
+      <div class="drawer-actions">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-copy-hl-md" ${totalCnt === 0 ? "disabled" : ""}>📋 ${L("复制全部高亮摘要", "Copy Highlights MD")}</button>
+        ${hlBranches.length > 0 ? `<button type="button" class="btn btn-amber btn-sm" id="btn-focus-hl-branches">⭐ ${L(`树中聚焦 ${hlBranches.length} 支重点`, `Focus ${hlBranches.length} Branch(es)`)}</button>` : ""}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">⭐ ${L("重点高亮分支与节点", "Highlighted Branches & Nodes")} (${hlBranches.length + hlNodes.length})</div>
+        ${entityHtml}
+      </div>
+
+      <div class="d-section">
+        <div class="d-sec-title">🖍️ ${L("文本划词高亮与批注", "Text Highlights & Notes")} (${textHls.length})</div>
+        ${textHls.length ? colorFilterHtml : ""}
+        ${textHtml}
+      </div>
+    `;
+
+    const copyBtn = $("btn-copy-hl-md");
+    if (copyBtn) {
+      copyBtn.addEventListener("click", async () => {
+        const md = buildHighlightsMarkdown();
+        try {
+          await navigator.clipboard.writeText(md);
+          showToast(L("已复制高亮摘要 Markdown", "Copied highlights summary"));
+        } catch {
+          showToast(L("复制失败，请检查剪贴板权限", "Copy failed"));
+        }
+      });
+    }
+    const focusTreeFn = () => {
+      ui.branchFilter = "highlighted";
+      closeDrawer();
+      if (ui.activeTab !== "tree") switchTab("tree");
+      else renderTreeTab();
+    };
+    const focusBtn = $("btn-focus-hl-branches");
+    if (focusBtn) focusBtn.addEventListener("click", focusTreeFn);
+    $("drawer-content").querySelectorAll("[data-hld-focus-tree]").forEach((btn) => btn.addEventListener("click", focusTreeFn));
+    $("drawer-content").querySelectorAll("[data-hld-open-branch]").forEach((btn) => {
+      btn.addEventListener("click", () => openBranchDrawer(btn.dataset.hldOpenBranch));
+    });
+    $("drawer-content").querySelectorAll("[data-hld-open-node]").forEach((btn) => {
+      btn.addEventListener("click", () => openNodeDrawer(btn.dataset.hldOpenNode));
+    });
+    $("drawer-content").querySelectorAll("[data-hld-clear-branch]").forEach((btn) => {
+      btn.addEventListener("click", () => toggleBranchHighlight(btn.dataset.hldClearBranch, { highlighted: false }));
+    });
+    $("drawer-content").querySelectorAll("[data-hld-clear-node]").forEach((btn) => {
+      btn.addEventListener("click", () => toggleNodeHighlight(btn.dataset.hldClearNode, { highlighted: false }));
+    });
+    $("drawer-content").querySelectorAll("[data-hl-fcolor]").forEach((btn) => {
+      btn.addEventListener("click", () => { ui.hlFilterColor = btn.dataset.hlFcolor; openHighlightsDrawer(); });
+    });
+    $("drawer-content").querySelectorAll("[data-hl-ftab]").forEach((btn) => {
+      btn.addEventListener("click", () => { ui.hlFilterTab = btn.dataset.hlFtab; openHighlightsDrawer(); });
+    });
+    $("drawer-content").querySelectorAll("[data-hld-jump]").forEach((el) => {
+      el.addEventListener("click", () => {
+        const h = textHls.find((x) => x.id === el.dataset.hldJump);
+        if (h) jumpToTextHighlight(h);
+      });
+    });
+    $("drawer-content").querySelectorAll("[data-hld-recolor]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await postJson(
+          `/api/highlights/${encodeURIComponent(btn.dataset.hldRecolor)}`,
+          { color: btn.dataset.hldColor, expected_rev: getRev() },
+          { method: "PATCH", okMsg: L("已切换高亮颜色", "Highlight color updated") }
+        );
+      });
+    });
+    $("drawer-content").querySelectorAll("[data-hld-edit-note]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const hid = btn.dataset.hldEditNote;
+        const h = textHls.find((x) => x.id === hid);
+        const card = $("drawer-content").querySelector(`[data-hld-card="${CSS.escape(hid)}"]`);
+        if (!h || !card || card.querySelector(".hld-inline-edit")) return;
+        const form = document.createElement("form");
+        form.className = "hld-inline-edit";
+        form.style.cssText = "display:flex;gap:6px;margin-top:4px;";
+        form.innerHTML = `
+          <input type="text" class="hl-pop-note-input" style="min-width:0;flex:1;" value="${esc(h.note || "")}" placeholder="${L("输入批注...", "Enter note...")}" maxlength="500" />
+          <button type="submit" class="btn btn-sm btn-primary">${L("保存", "Save")}</button>
+          <button type="button" class="btn btn-sm btn-ghost hld-cancel">${L("取消", "Cancel")}</button>`;
+        card.appendChild(form);
+        const inp = form.querySelector("input");
+        form.querySelector(".hld-cancel").addEventListener("click", () => form.remove());
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          await postJson(
+            `/api/highlights/${encodeURIComponent(hid)}`,
+            { note: inp.value.trim(), expected_rev: getRev() },
+            { method: "PATCH", okMsg: L("已更新批注", "Annotation updated") }
+          );
+        });
+        inp.focus();
+      });
+    });
+    $("drawer-content").querySelectorAll("[data-hld-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        await postJson(
+          `/api/highlights/${encodeURIComponent(btn.dataset.hldDel)}`,
+          { expected_rev: getRev() },
+          { method: "DELETE", okMsg: L("已删除划词高亮", "Highlight deleted") }
+        );
+      });
+    });
+
+    openDrawerShell();
+  }
+
   function buildDrawerToc(drawerEl) {
     if (!drawerEl) return;
     const targets = [...drawerEl.querySelectorAll("[data-toc-label]")];
@@ -1262,6 +2166,18 @@
 
     const glossBtn = $("btn-glossary");
     if (glossBtn) glossBtn.style.display = getGlossary().length > 0 ? "inline-flex" : "none";
+    const hlBtn = $("btn-highlights");
+    const hlBadge = $("hl-count-badge");
+    if (hlBtn) {
+      const hlTotal = getHighlightedBranches().length + getHighlightedNodes().length + getTextHighlights().length;
+      hlBtn.classList.toggle("has-hl", hlTotal > 0);
+      const lblEl = hlBtn.querySelector(".hl-btn-label");
+      if (lblEl) lblEl.textContent = L("高亮", "Highlights");
+      if (hlBadge) {
+        hlBadge.style.display = hlTotal > 0 ? "inline-flex" : "none";
+        hlBadge.textContent = String(hlTotal);
+      }
+    }
     const langBtn = $("btn-lang");
     if (langBtn) langBtn.style.display = meta.hide_lang_toggle ? "none" : "inline-flex";
 
@@ -2112,6 +3028,7 @@
   function branchMatchesFilter(b, filterKey) {
     const st = normBranchStatus(b.status);
     if (filterKey === "all") return true;
+    if (filterKey === "highlighted") return Boolean(b && b.highlighted);
     if (filterKey === "p0") return b.priority === "P0" && st !== "abandoned" && st !== "failed";
     if (filterKey === "running") return st === "running";
     if (filterKey === "pending") return st === "planned" || st === "paused";
@@ -3114,6 +4031,7 @@
     }
 
     annotateGlossaryTerms(container);
+    applyTextHighlights(container, { tab: "overview", scope_kind: "tab", scope_id: "" });
   }
 
   function renderTreeTab() {
@@ -3180,8 +4098,13 @@
 
     // Branch Filter, Search, Density, Zoom & Action Toolbar
     const p0Count = branches.filter((b) => branchMatchesFilter(b, "p0")).length;
+    const hlBranchCount = branches.filter((b) => branchMatchesFilter(b, "highlighted")).length;
+    if (ui.branchFilter === "highlighted" && hlBranchCount === 0) {
+      ui.branchFilter = "all";
+    }
     const filterDefs = [
       { key: "all",       label: L("全部分支", "All Branches"),             cnt: branches.length },
+      ...(hlBranchCount > 0 ? [{ key: "highlighted", label: L("⭐ 重点高亮", "⭐ Highlighted"), cnt: hlBranchCount }] : []),
       ...(p0Count > 0 ? [{ key: "p0", label: L("🔥 只看 P0 主线", "🔥 P0 Mainline"), cnt: p0Count }] : []),
       { key: "running",   label: L("进行中", "Running"),                    cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
       { key: "pending",   label: L("📋 未进行 / 暂停", "📋 Planned / Paused"), cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
@@ -3578,7 +4501,14 @@
     container.querySelectorAll("[data-jump-tab]").forEach((btn) => {
       btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
     });
+    container.querySelectorAll("[data-toggle-branch-hl]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await toggleBranchHighlight(btn.dataset.toggleBranchHl);
+      });
+    });
     annotateGlossaryTerms(container);
+    applyTextHighlights(container, { tab: "tree", scope_kind: "tab", scope_id: "" });
   }
 
   function renderBirdKpi(b, nodeMap) {
@@ -3676,9 +4606,12 @@
     const isBirdMode = density === "bird";
     const isCompactMode = density === "compact";
     const isP0Main = b.priority === "P0" && st !== "abandoned" && st !== "failed";
+    const isHlBranch = Boolean(b.highlighted);
+    const hlColor = hlColorOf(b.highlight_color);
 
     if (isBirdMode) {
       const birdBadges = [];
+      if (isHlBranch) birdBadges.push(`<span class="pill hl-pill hl-${hlColor}" title="${esc(b.highlight_note || L("重点高亮分支", "Highlighted branch"))}">★</span>`);
       if (st === "running") {
         birdBadges.push(`<span class="pill pill-running"><span class="dot dot-running" style="width:5.5px;height:5.5px;"></span>${L("进行中", "Run")}</span>`);
       } else {
@@ -3689,6 +4622,7 @@
 
       const birdActionsHtml = `
         <div class="bc-actions">
+          ${!ui.staticMode ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消重点高亮", "Remove highlight") : L("标亮此分支为重点", "Highlight branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
           <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看完整对照表、曲线与一手证据", "Inspect full details & evidence")}">${L("详情", "View")}</button>
           ${!ui.staticMode ? `
             <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支向下分叉新实验", "Fork child branch")}">+</button>
@@ -3704,7 +4638,7 @@
         : "";
 
       return `
-        <article class="branch-card is-bird status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
+        <article class="branch-card is-bird status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isHlBranch ? `is-highlighted hl-${hlColor}` : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
           ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("祖先上下文", "Ancestor")}</div>` : ""}
           ${missingParent ? `<div class="parent-ref-chip">↖ ${esc(missingParent.title)}</div>` : ""}
           <div class="bc-top-row">
@@ -3722,6 +4656,9 @@
     }
 
     const badges = [];
+    if (isHlBranch) {
+      badges.push(`<span class="pill hl-pill hl-${hlColor}" title="${esc(b.highlight_note || L("重点高亮分支", "Highlighted branch"))}">★ ${L("重点", "Focus")}</span>`);
+    }
     if (st === "running") {
       badges.push(`<span class="pill pill-running"><span class="dot dot-running" style="width:6px;height:6px;"></span>${L("进行中", "Running")}</span>`);
     } else {
@@ -3760,6 +4697,7 @@
 
     const actionsHtml = `
       <div class="bc-actions">
+        ${!ui.staticMode ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消重点高亮", "Remove highlight") : L("标亮此分支为重点", "Highlight branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
         <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看分支详情、指标对比与关键发现", "Inspect branch details & findings")}">${L("详情", "Details")}</button>
         ${!ui.staticMode ? `
           <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支向下分叉新实验", "Fork a new child branch")}">${L("+ 分叉", "+ Fork")}</button>
@@ -3838,7 +4776,7 @@
       : "";
 
     return `
-      <article class="branch-card status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
+      <article class="branch-card status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isHlBranch ? `is-highlighted hl-${hlColor}` : ""} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
         ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
         ${missingParent ? `<div class="parent-ref-chip">↖ 承自：${esc(missingParent.title)}</div>` : ""}
         <div class="bc-head">
@@ -3851,6 +4789,7 @@
             ${b.subtitle ? `<div class="bc-sub">${esc(b.subtitle)}</div>` : ""}
           </div>
         </div>
+        ${isHlBranch && b.highlight_note ? `<div class="hl-card-note hl-${hlColor}">★ ${esc(b.highlight_note)}</div>` : ""}
         ${whyHtml}
         ${dataBlockHtml}
         ${collapsibleDetailsHtml}
@@ -4349,6 +5288,7 @@
       el.addEventListener("click", () => openNodeDrawer(el.dataset.openNode));
     });
     annotateGlossaryTerms(slot);
+    applyTextHighlights($("view-compare"), { tab: "compare", scope_kind: "tab", scope_id: "" });
   }
 
   function renderCohortBar() {
@@ -4408,6 +5348,7 @@
         </div>
       </div>`;
     annotateGlossaryTerms(slot);
+    applyTextHighlights($("view-compare"), { tab: "compare", scope_kind: "tab", scope_id: "" });
   }
 
   function renderCompareViewBar() {
@@ -4823,12 +5764,16 @@
         marker = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node.is_baseline ? 7.5 : 6.5}" fill="${color}" fill-opacity="0.88" stroke="var(--scatter-stroke)" stroke-width="1.6" />`;
       }
 
+      const hlRing = p.node.highlighted
+        ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node.is_baseline ? 11.5 : 10.5}" fill="none" stroke="${HL_COLOR_META[hlColorOf(p.node.highlight_color)].stroke}" stroke-width="2" stroke-dasharray="3 2" />`
+        : "";
       return `
         <g class="sc-pt" data-node-id="${esc(p.node.id)}" style="cursor:pointer;">
           <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13" fill="transparent" />
           ${leader}
+          ${hlRing}
           ${marker}
-          <text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(lbl)}</text>
+          <text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(p.node.highlighted ? `★${lbl}` : lbl)}</text>
         </g>
       `;
     }).join("");
@@ -4844,7 +5789,8 @@
         if (!n) return;
         const secLines = secs.map((s) => `${s.label}: ${fmtSecondaryVal(n, s)}`).join(" · ");
         tip.innerHTML = `
-          <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span> ${renderSignalPill(n, { compact: true })}</div>
+          <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${n.highlighted ? `<span class="pill hl-pill hl-${hlColorOf(n.highlight_color)}">★</span>` : ""}${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span> ${renderSignalPill(n, { compact: true })}</div>
+          ${n.highlighted && n.highlight_note ? `<div style="margin-bottom:4px;font-size:10.5px;color:var(--pill-p0-text);">★ ${esc(n.highlight_note)}</div>` : ""}
           <div style="color:var(--text-2);" class="mono">
             ${esc(pm.label)}: <b style="color:var(--text)">${esc(fmtPrimaryLabel(n))}</b>
             ${secLines ? `<br/>${esc(secLines)}` : ""}
@@ -4998,12 +5944,15 @@
         badges.push(`<span class="pill pill-queued" title="${esc(nodeCaveats.join("; "))}">⚠️ ${L("口径注意", "Caveat")}</span>`);
       }
 
+      const isHlNode = Boolean(n.highlighted);
+      const nHlColor = hlColorOf(n.highlight_color);
       return `
-        <tr class="sc-row ${grave ? "is-grave" : ""} ${ui.selectedNodeId === n.id ? "is-selected" : ""}" data-node-id="${esc(n.id)}">
+        <tr class="sc-row ${grave ? "is-grave" : ""} ${isHlNode ? `is-highlighted hl-${nHlColor}` : ""} ${ui.selectedNodeId === n.id ? "is-selected" : ""}" data-node-id="${esc(n.id)}">
           <td>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="dot ${sm.dot}"></span>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                ${isHlNode ? `<span class="pill hl-pill hl-${nHlColor}" title="${esc(n.highlight_note || L("重点高亮节点", "Highlighted node"))}">★</span>` : ""}
                 <span style="font-weight:600;${grave ? "text-decoration:line-through;" : ""}">${esc(plainName(n))}</span>
                 <span class="code-tag">${esc(n.id)}</span>
                 ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">👑</span>` : ""}
@@ -5022,6 +5971,7 @@
     tbody.querySelectorAll(".sc-row").forEach((tr) => {
       tr.addEventListener("click", () => openNodeDrawer(tr.dataset.nodeId));
     });
+    applyTextHighlights($("view-compare"), { tab: "compare", scope_kind: "tab", scope_id: "" });
   }
 
   /* ---------- TAB 3: 远端队列 & 墓地 ---------- */
@@ -5313,6 +6263,7 @@
         }
       });
     });
+    applyTextHighlights(container, { tab: "ops", scope_kind: "tab", scope_id: "" });
   }
 
   /* ---------- Drawer Shell & CAS Conflict Recovery Banner ---------- */
@@ -5410,7 +6361,10 @@
     const stepVerdict = computeStepPlanVerdict(b);
     const spObj = (b.step_plan && typeof b.step_plan === "object") ? b.step_plan : null;
 
+    const isHlBranch = Boolean(b.highlighted);
+    const bHlColor = hlColorOf(b.highlight_color);
     $("drawer-title-row").innerHTML = `
+      ${isHlBranch ? `<span class="pill hl-pill hl-${bHlColor}">★ ${L("重点", "Focus")}</span>` : ""}
       <span class="pill ${bm.pill}">${bm.label}</span>
       ${b.priority === "P0" ? `<span class="pill pill-p0">P0 主线</span>` : ""}
       ${b.period ? `<span class="period-chip">📅 ${esc(b.period)}</span>` : ""}
@@ -5451,7 +6405,7 @@
         .join(" · ");
       return `
         <tr data-branch-open-node="${esc(n.id)}" style="cursor:pointer;">
-          <td><span style="font-weight:600;">${esc(plainName(n))}</span> <span class="code-tag">${esc(n.id)}</span></td>
+          <td>${n.highlighted ? `<span class="pill hl-pill hl-${hlColorOf(n.highlight_color)}" style="margin-right:4px;">★</span>` : ""}<span style="font-weight:600;">${esc(plainName(n))}</span> <span class="code-tag">${esc(n.id)}</span></td>
           <td class="mono" style="font-weight:700;">${esc(fmtPrimaryShort(n))}</td>
           <td class="mono" style="color:var(--text-2);">${esc(deltaTxt)}</td>
           <td><span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span></td>
@@ -5501,11 +6455,13 @@
     $("drawer-content").innerHTML = `
       ${!ui.staticMode ? `
         <div class="drawer-actions">
+          <button type="button" class="btn btn-sm ${isHlBranch ? "btn-amber" : "btn-ghost"}" id="btn-bi-highlight">${isHlBranch ? `★ ${L("已高亮", "Highlighted")}` : `⭐ ${L("重点高亮", "Highlight")}`}</button>
           <button type="button" class="btn btn-primary btn-sm" id="btn-bi-edit">✏️ 编辑分支</button>
           <button type="button" class="btn btn-sm" id="btn-bi-fork">+ 分叉子分支</button>
           <button type="button" class="btn btn-indigo btn-sm" id="btn-bi-session">👥 认领 / 交接</button>
           <button type="button" class="btn btn-rose btn-sm" id="btn-bi-delete">🗑️ 删除</button>
         </div>` : ""}
+      ${renderEntityHighlightBar("branch", b)}
 
       <div class="d-section" data-toc-label="${L("依据", "Rationale")}">
         <div class="d-sec-title">研究依据与判定门槛</div>
@@ -5728,6 +6684,9 @@
     });
 
     if (!ui.staticMode) {
+      const biHlBtn = $("btn-bi-highlight");
+      if (biHlBtn) biHlBtn.onclick = () => toggleBranchHighlight(b.id);
+      wireEntityHighlightBar("branch", b);
       $("btn-bi-edit").onclick = () => openBranchFormDrawer({ mode: "edit", branchId: b.id });
       $("btn-bi-fork").onclick = () => openBranchFormDrawer({ mode: "create", defaultParentId: b.id });
       $("btn-bi-session").onclick = () => openSessionsDrawer({ defaultBranchId: b.id });
@@ -5794,6 +6753,7 @@
 
     buildDrawerToc($("drawer-content"));
     annotateGlossaryTerms($("drawer-content"));
+    applyTextHighlights($("drawer-content"), { tab: ui.activeTab, scope_kind: "branch_drawer", scope_id: b.id });
     openDrawerShell();
   }
 
@@ -6647,7 +7607,10 @@
     const selectedParents = new Set(Array.isArray(n.parents) ? n.parents : []);
     let formExpectedRev = getRev();
 
+    const isHlNode = Boolean(n.highlighted);
+    const nHlColor = hlColorOf(n.highlight_color);
     $("drawer-title-row").innerHTML = `
+      ${isHlNode ? `<span class="pill hl-pill hl-${nHlColor}">★ ${L("重点", "Focus")}</span>` : ""}
       <span style="font-size:15.5px;font-weight:700;">${esc(plainName(n))}</span>
       <span class="code-tag">${esc(n.id)}</span>
       <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
@@ -6674,12 +7637,14 @@
 
     $("drawer-content").innerHTML = `
       <div class="drawer-actions">
+        ${!ui.staticMode ? `<button type="button" class="btn btn-sm ${isHlNode ? "btn-amber" : "btn-ghost"}" id="btn-node-highlight">${isHlNode ? `★ ${L("已高亮", "Highlighted")}` : `⭐ ${L("重点高亮", "Highlight")}`}</button>` : ""}
         <button type="button" class="btn btn-primary" id="btn-copy-ctx">📋 复制对齐上下文</button>
         ${!ui.staticMode && !grave ? `
           <button type="button" class="btn btn-amber btn-sm" id="btn-quick-p0">${n.priority === "P0" ? "取消 P0" : "🔥 设为 P0"}</button>
           <button type="button" class="btn btn-emerald btn-sm" id="btn-quick-base">${n.is_baseline ? `已是${esc(meta.baseline_label)}` : `👑 设为${esc(meta.baseline_label)}`}</button>
         ` : ""}
       </div>
+      ${renderEntityHighlightBar("node", n)}
 
       <div class="d-section" data-toc-label="${L("因果假设", "Hypothesis")}">
         <div class="d-sec-title">因果与假设</div>
@@ -6957,6 +7922,9 @@
         }
       };
 
+      const nodeHlBtn = $("btn-node-highlight");
+      if (nodeHlBtn) nodeHlBtn.onclick = () => toggleNodeHighlight(n.id);
+      wireEntityHighlightBar("node", n);
       const quickP0 = $("btn-quick-p0");
       if (quickP0) {
         quickP0.onclick = () => runQuickNodeAction(
@@ -7037,6 +8005,7 @@
 
     buildDrawerToc($("drawer-content"));
     annotateGlossaryTerms($("drawer-content"));
+    applyTextHighlights($("drawer-content"), { tab: ui.activeTab, scope_kind: "node_drawer", scope_id: n.id });
     openDrawerShell();
   }
 
@@ -7261,6 +8230,13 @@
       renderAll();
       if (ui.drawerMode === "node" && ui.selectedNodeId && getNodeMap().has(ui.selectedNodeId)) {
         openNodeDrawer(ui.selectedNodeId);
+      } else if (ui.drawerMode === "branch" && ui.selectedBranchId && getBranchMap().has(ui.selectedBranchId)) {
+        openBranchDrawer(ui.selectedBranchId);
+      } else if (ui.drawerMode === "highlights") {
+        openHighlightsDrawer();
+      }
+      if ($("glossary-modal-backdrop") && $("glossary-modal-backdrop").classList.contains("open")) {
+        renderGlossaryModalBody();
       }
       return res;
     } catch (err) {
@@ -7297,6 +8273,9 @@
   $("btn-copy-brief").addEventListener("click", () => openBriefModal(true));
   if ($("btn-glossary")) {
     $("btn-glossary").addEventListener("click", () => openGlossaryModal(true));
+  }
+  if ($("btn-highlights")) {
+    $("btn-highlights").addEventListener("click", () => openHighlightsDrawer());
   }
   if ($("brief-modal-close")) $("brief-modal-close").addEventListener("click", () => openBriefModal(false));
   if ($("btn-brief-modal-done")) $("btn-brief-modal-done").addEventListener("click", () => openBriefModal(false));
@@ -7356,7 +8335,11 @@
     const tag = (document.activeElement && document.activeElement.tagName) || "";
     const inField = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
     if (e.key === "Escape") {
-      if ($("brief-modal-backdrop") && $("brief-modal-backdrop").classList.contains("open")) {
+      if ($("hl-sel-bar") && $("hl-sel-bar").classList.contains("show")) {
+        hideSelBar();
+      } else if ($("hl-mark-pop") && $("hl-mark-pop").classList.contains("show")) {
+        hideMarkPop();
+      } else if ($("brief-modal-backdrop") && $("brief-modal-backdrop").classList.contains("open")) {
         openBriefModal(false);
       } else if ($("glossary-modal-backdrop") && $("glossary-modal-backdrop").classList.contains("open")) {
         openGlossaryModal(false);
@@ -7384,6 +8367,10 @@
       e.preventDefault();
       const bd = $("glossary-modal-backdrop");
       openGlossaryModal(!(bd && bd.classList.contains("open")));
+    } else if (e.key === "h" || e.key === "H") {
+      e.preventDefault();
+      if (ui.drawerMode === "highlights") closeDrawer();
+      else openHighlightsDrawer();
     } else if (e.key === "0") {
       if (ui.activeTab === "tree") setTreeZoom(1);
       else if (hasOverview()) switchTab("overview");
@@ -7434,6 +8421,30 @@
     const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
     if (tipEl && tipEl === _activeTermEl) hideTermTooltip();
   });
+  document.addEventListener("mouseup", (e) => {
+    if (e.target && e.target.closest && (e.target.closest("#hl-sel-bar") || e.target.closest("#hl-mark-pop"))) return;
+    setTimeout(handleSelectionCheck, 15);
+  });
+  document.addEventListener("keyup", (e) => {
+    if (e.shiftKey) setTimeout(handleSelectionCheck, 20);
+  });
+  document.addEventListener("mousedown", (e) => {
+    if (e.target && e.target.closest) {
+      if (!e.target.closest("#hl-sel-bar")) hideSelBar();
+      if (!e.target.closest("#hl-mark-pop") && !e.target.closest("mark.user-hl")) hideMarkPop();
+    }
+  });
+  document.addEventListener("click", (e) => {
+    const markEl = e.target && e.target.closest ? e.target.closest("mark.user-hl") : null;
+    if (markEl && markEl.dataset.hlId) {
+      const sel = window.getSelection();
+      if (!sel || sel.isCollapsed) {
+        e.stopPropagation();
+        e.preventDefault();
+        showMarkPopover(markEl);
+      }
+    }
+  }, true);
   document.addEventListener("click", (e) => {
     const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
     if (tipEl && tipEl.dataset.glossTerm) {
@@ -7442,7 +8453,16 @@
       openGlossaryModal(true, tipEl.dataset.glossTerm);
     }
   });
-  window.addEventListener("scroll", hideTermTooltip, true);
+  window.addEventListener("scroll", (e) => {
+    hideTermTooltip();
+    if ($("hl-mark-pop") && $("hl-mark-pop").classList.contains("show")) {
+      if (Date.now() - _markPopOpenedAt < 450) return;
+      if (e.target && e.target.closest && e.target.closest("#hl-mark-pop")) return;
+      const activeEl = document.activeElement;
+      if (activeEl && activeEl.closest && activeEl.closest("#hl-mark-pop")) return;
+      hideMarkPop();
+    }
+  }, true);
 
   setInterval(() => {
     if (ui.payload) {

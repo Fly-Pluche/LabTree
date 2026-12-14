@@ -209,6 +209,10 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/highlights":
+                self._send_json(HTTPStatus.OK, self.server.store.list_highlights())
+                return
+
             if path == "/api/recall":
                 q_str = (query.get("q") or query.get("query") or [""])[0]
                 branch_filter = (query.get("branch_id") or [None])[0]
@@ -337,6 +341,26 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, res)
                 return
 
+            if path == "/api/highlights":
+                body = self._read_json_body()
+                res = self.server.store.create_highlight(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path.startswith("/api/branches/") and path.endswith("/highlight"):
+                bid = unquote(path[len("/api/branches/") : -len("/highlight")]).strip("/")
+                body = self._read_json_body()
+                res = self.server.store.toggle_branch_highlight(bid, body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
+            if path.startswith("/api/nodes/") and path.endswith("/highlight"):
+                nid = unquote(path[len("/api/nodes/") : -len("/highlight")]).strip("/")
+                body = self._read_json_body()
+                res = self.server.store.toggle_node_highlight(nid, body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
         except (ConflictError, RefreshBusyError) as exc:
             self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
@@ -347,7 +371,7 @@ class CockpitHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
 
-    def _handle_charter_mutation(self) -> None:
+    def _handle_put_or_patch(self) -> None:
         path = urlparse(self.path).path
         if not self._check_local_origin():
             self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝非本机来源请求"})
@@ -356,6 +380,27 @@ class CockpitHandler(BaseHTTPRequestHandler):
             if path in ("/api/charter", "/api/overview/charter"):
                 body = self._read_json_body()
                 res = self.server.store.update_charter(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if path.startswith("/api/highlights/"):
+                hid = unquote(path[len("/api/highlights/") :]).strip("/")
+                body = self._read_json_body()
+                res = self.server.store.update_highlight(hid, body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if path.startswith("/api/branches/"):
+                bid = unquote(path[len("/api/branches/") :]).strip("/")
+                body = self._read_json_body()
+                body["id"] = bid
+                res = self.server.store.update_branch(body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+            if path.startswith("/api/nodes/"):
+                nid = unquote(path[len("/api/nodes/") :]).strip("/")
+                body = self._read_json_body()
+                body["id"] = nid
+                body.setdefault("action", "update")
+                res = self.server.store.update_node(body)
                 self._send_json(HTTPStatus.OK, res)
                 return
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
@@ -369,10 +414,39 @@ class CockpitHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
 
     def do_PUT(self) -> None:
-        self._handle_charter_mutation()
+        self._handle_put_or_patch()
 
     def do_PATCH(self) -> None:
-        self._handle_charter_mutation()
+        self._handle_put_or_patch()
+
+    def do_DELETE(self) -> None:
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if not self._check_local_origin():
+            self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "拒绝非本机来源请求"})
+            return
+        try:
+            if path.startswith("/api/highlights/"):
+                hid = unquote(path[len("/api/highlights/") :]).strip("/")
+                body = self._read_json_body()
+                qs = parse_qs(parsed.query)
+                if "expected_rev" not in body and qs.get("expected_rev"):
+                    try:
+                        body["expected_rev"] = int(qs["expected_rev"][0])
+                    except ValueError as exc:
+                        raise ValidationError("expected_rev 必须是整数") from exc
+                res = self.server.store.delete_highlight(hid, body)
+                self._send_json(HTTPStatus.OK, res)
+                return
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"未知接口：{path}"})
+        except (ConflictError, RefreshBusyError) as exc:
+            self._send_json(HTTPStatus.CONFLICT, exc.to_dict())
+        except (NotFoundError, KeyError) as exc:
+            self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc)})
+        except (ValidationError, ValueError, json.JSONDecodeError) as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+        except Exception as exc:
+            self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)})
 
 
 def _validate_loopback_host(host: str) -> str:

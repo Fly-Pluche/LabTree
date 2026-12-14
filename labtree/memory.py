@@ -266,7 +266,21 @@ def recall_memory(
             prior = 1.2
         elif nd.get("is_baseline"):
             prior = 1.1
+        if nd.get("highlighted"):
+            prior += 0.15
         docs.append({"kind": "node", "id": nid, "item": nd, "tokens": tokenize(text), "prior": prior})
+
+    for hl in (state.get("highlights") or []):
+        if not isinstance(hl, dict) or not hl.get("quote"):
+            continue
+        hid = str(hl.get("id") or "")
+        text = " ".join([
+            str(hl.get("quote") or ""),
+            str(hl.get("note") or ""),
+            str(hl.get("scope_id") or ""),
+            str(hl.get("color") or ""),
+        ])
+        docs.append({"kind": "highlight", "id": hid, "item": hl, "tokens": tokenize(text), "prior": 1.05})
 
     for idx, ev in enumerate(events[-60:]):
         text = " ".join(
@@ -350,6 +364,12 @@ def recall_memory(
             ev_br = str(item.get("branch_id") or item.get("target_id") or "")
             if ev_br in graph_branches:
                 gboost = graph_branches[ev_br] * 0.6
+        elif kind == "highlight":
+            sid = str(item.get("scope_id") or "")
+            if sid in graph_branches:
+                gboost = graph_branches[sid] * 0.75
+            elif sid in graph_nodes:
+                gboost = graph_nodes[sid] * 0.75
 
         if q_tokens:
             total = lex * 1.4 + gboost + (0.15 * d["prior"] if (lex > 0 or gboost > 0) else 0.0)
@@ -375,6 +395,7 @@ def recall_memory(
     sel_branches = [x for x in scored if x["kind"] == "branch"][: max(3, min(4, clamped_k // 2))]
     sel_nodes = [x for x in scored if x["kind"] == "node" and not x["item"].get("is_graveyard")][: max(3, min(4, clamped_k // 2))]
     sel_events = [x for x in scored if x["kind"] == "event"][:3]
+    sel_highlights = [x for x in scored if x["kind"] == "highlight"][:4]
 
     # Graveyard safety warnings: always include matching graveyard traps (or top traps if graveyard safety enabled).
     graveyard_warnings: list[dict[str, Any]] = []
@@ -467,6 +488,21 @@ def recall_memory(
         for hit in sel_events:
             ev = hit["item"]
             lines.append(f"- r{ev.get('rev', '?')} {ev.get('action')} {ev.get('target_id') or ''}: {str(ev.get('summary') or '')[:120]}")
+
+    hl_branches = [b for b in branches if isinstance(b, dict) and b.get("highlighted")]
+    hl_nodes = [n for n in nodes if isinstance(n, dict) and n.get("highlighted")]
+    if hl_branches or hl_nodes or sel_highlights:
+        lines.append("Highlights:")
+        for hb in hl_branches[:3]:
+            note_s = f" — {str(hb.get('highlight_note') or '')[:90]}" if hb.get("highlight_note") else ""
+            lines.append(f"- ★ branch {hb.get('id')} [{hb.get('highlight_color') or 'amber'}] {hb.get('title')}{note_s}")
+        for hn in hl_nodes[:2]:
+            note_s = f" — {str(hn.get('highlight_note') or '')[:90]}" if hn.get("highlight_note") else ""
+            lines.append(f"- ★ node {hn.get('id')} [{hn.get('highlight_color') or 'amber'}] {hn.get('plain_name') or hn.get('title')}{note_s}")
+        for hit in sel_highlights[:3]:
+            th = hit["item"]
+            note_s = f" | note: {str(th.get('note') or '')[:80]}" if th.get("note") else ""
+            lines.append(f"- [{th.get('color') or 'amber'}] \"{str(th.get('quote') or '')[:80]}\"{note_s}")
 
     if queues:
         active_q = [q for q in queues if q.get("status") in ("running", "paused")]

@@ -257,7 +257,109 @@ class TestBrowserE2E(unittest.TestCase):
             page.click("#glossary-modal-close")
             page.wait_for_timeout(60)
 
-            # Verify offline exported HTML opens cleanly via file:// with optimizer diagnostics default-expanded
+            # Dual Highlight System E2E (Capability A: Branch/Node focus + Capability B: Text selection + Drawer + Reload + Topbar 0-overlap)
+            # 1. Verify topbar 0 overlap & 0 horizontal overflow across 756 / 1440 / 1920
+            for vw, vh in ((756, 900), (1440, 900), (1920, 1080)):
+                page.set_viewport_size({"width": vw, "height": vh})
+                page.wait_for_timeout(80)
+                tb_audit = page.evaluate("""() => {
+                    const docOverflow = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
+                    const btns = [...document.querySelectorAll('.topbar .toolbar button, .topbar .nav-tabs button')].filter((el) => {
+                        const r = el.getBoundingClientRect();
+                        return r.width > 0 && r.height > 0;
+                    });
+                    const overlaps = [];
+                    for (let i = 0; i < btns.length; i++) {
+                        const a = btns[i].getBoundingClientRect();
+                        for (let j = i + 1; j < btns.length; j++) {
+                            const b = btns[j].getBoundingClientRect();
+                            const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                            const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                            if (ox > 2 && oy > 2) overlaps.push(`${btns[i].id || btns[i].textContent.trim()} vs ${btns[j].id || btns[j].textContent.trim()}`);
+                        }
+                    }
+                    return { docOverflow, overlaps };
+                }""")
+                self.assertLessEqual(tb_audit["docOverflow"], 2, f"Topbar/doc overflow at {vw}x{vh}: {tb_audit}")
+                self.assertEqual(tb_audit["overlaps"], [], f"Topbar overlap at {vw}x{vh}: {tb_audit}")
+            page.set_viewport_size({"width": 1440, "height": 900})
+
+            # 2. Capability A: Branch highlight toggle, focus filter with ancestor context, and reload persistence
+            page.click("#tab-btn-tree")
+            page.wait_for_selector('.branch-card[data-branch-id="br_budget"].is-highlighted')
+            # Filter to Highlighted focus view -> br_budget visible + br_baseline shown as ancestor context
+            page.click('[data-bfilter="highlighted"]')
+            page.wait_for_timeout(100)
+            self.assertEqual(page.locator('.branch-card[data-branch-id="br_budget"].is-highlighted').count(), 1)
+            self.assertEqual(page.locator('.branch-card[data-branch-id="br_baseline"].is-ancestor-ctx').count(), 1)
+            self.assertEqual(page.locator('.branch-card[data-branch-id="br_router_v2"]').count(), 0)
+            page.click('[data-bfilter="all"]')
+            page.wait_for_timeout(80)
+            # Toggle star on br_subagent via card button
+            page.click('.branch-card[data-branch-id="br_subagent"] [data-toggle-branch-hl="br_subagent"]')
+            page.wait_for_selector('.branch-card[data-branch-id="br_subagent"].is-highlighted')
+
+            # 3. Capability B: Drag/programmatic selection -> floating bar -> add note -> persists across reload -> click mark -> recolor -> jump -> delete
+            page.click("#tab-btn-overview")
+            page.wait_for_selector('#view-overview mark.user-hl[data-hl-id="hl_demo_ov"]')
+            # Verify .term-tip still works alongside marks
+            if page.locator("#view-overview .term-tip").count() > 0:
+                page.locator("#view-overview .term-tip").first.hover()
+                page.wait_for_timeout(80)
+                self.assertTrue(page.locator("#term-tooltip.show").is_visible())
+
+            # Select fresh readable text in Overview Charter and save highlight with annotation
+            sel_ok = page.evaluate("""() => {
+                const el = document.querySelector('#ov-charter-panel .cq-takeaway, #ov-charter-panel .cq-item-body');
+                if (!el) return false;
+                const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+                let tn = walker.nextNode();
+                while (tn && tn.nodeValue.trim().length < 18) tn = walker.nextNode();
+                if (!tn) return false;
+                const range = document.createRange();
+                range.setStart(tn, 0);
+                range.setEnd(tn, Math.min(24, tn.nodeValue.length));
+                const sel = window.getSelection();
+                sel.removeAllRanges();
+                sel.addRange(range);
+                el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+                return true;
+            }""")
+            self.assertTrue(sel_ok, "Could not create text selection in Overview Charter")
+            page.wait_for_selector("#hl-sel-bar.show #btn-sel-add-note")
+            page.click("#btn-sel-add-note")
+            page.wait_for_selector("#hl-sel-note-input")
+            page.fill("#hl-sel-note-input", "E2E reader annotation")
+            page.click("#btn-sel-note-save")
+            page.wait_for_timeout(200)
+
+            # Reload page and verify both Branch highlight & new Reader text highlight persisted in state.json!
+            page.reload(wait_until="networkidle")
+            page.wait_for_selector("#btn-highlights.has-hl")
+            page.click("#tab-btn-tree")
+            page.wait_for_selector('.branch-card[data-branch-id="br_subagent"].is-highlighted')
+
+            # Open Unified Highlights Drawer via hotkey 'h', jump to newly annotated highlight, recolor & delete it
+            page.keyboard.press("h")
+            page.wait_for_selector("#drawer.open #btn-copy-hl-md")
+            self.assertIn("E2E reader annotation", page.locator("#drawer-content").inner_text())
+            new_card = page.locator("#drawer-content .hl-summary-item", has_text="E2E reader annotation").first
+            new_hl_id = new_card.get_attribute("data-hld-card")
+            self.assertIsNotNone(new_hl_id)
+            new_card.locator("[data-hld-jump]").first.click()
+            page.wait_for_selector(f'#view-overview mark.user-hl[data-hl-id="{new_hl_id}"]')
+            # Click mark -> popover -> recolor sky -> reopen popover -> delete
+            page.click(f'#view-overview mark.user-hl[data-hl-id="{new_hl_id}"]')
+            page.wait_for_selector("#hl-mark-pop.show [data-pop-color='sky']")
+            page.click("#hl-mark-pop [data-pop-color='sky']")
+            page.wait_for_selector(f'#view-overview mark.user-hl.hl-sky[data-hl-id="{new_hl_id}"]')
+            page.click(f'#view-overview mark.user-hl[data-hl-id="{new_hl_id}"]')
+            page.wait_for_selector("#hl-mark-pop.show #btn-pop-del-hl")
+            page.click("#btn-pop-del-hl")
+            page.wait_for_timeout(150)
+            self.assertEqual(page.locator(f'mark.user-hl[data-hl-id="{new_hl_id}"]').count(), 0)
+
+            # Verify offline exported HTML opens cleanly via file:// with optimizer diagnostics, glossary SVGs, Charter & read-only Highlights
             html_str, _ = self.srv.store.export_static_html()
             snap_file = self.tmp / "snapshot.html"
             snap_file.write_text(html_str, encoding="utf-8")
@@ -265,19 +367,23 @@ class TestBrowserE2E(unittest.TestCase):
             snap_errors: list[str] = []
             page2.on("pageerror", lambda e: snap_errors.append(str(e)))
             page2.goto(snap_file.as_uri(), wait_until="networkidle")
-            page2.wait_for_selector(".branch-card")
+            page2.wait_for_selector(".branch-card.is-highlighted")
             self.assertTrue(page2.locator("#static-pill").is_visible())
+            # Offline export hides branch star toggle button & renders read-only highlights drawer + marks
+            self.assertEqual(page2.locator("[data-toggle-branch-hl]").count(), 0)
             page2.wait_for_selector("#tree-diag-panel")
             page2.click("#btn-close-diag")
             self.assertEqual(page2.locator("#tree-diag-panel").count(), 0)
-            # Offline export renders glossary SVGs too
             page2.click("#btn-glossary")
             page2.wait_for_selector("#glossary-modal-backdrop.open .gloss-card.has-diagram svg.gloss-svg")
             page2.click("#glossary-modal-close")
-            # Offline export renders Tab 0 Charter without edit button
             page2.click("#tab-btn-overview")
             page2.wait_for_selector("#ov-charter-panel .ov-charter-grid")
+            page2.wait_for_selector('#view-overview mark.user-hl[data-hl-id="hl_demo_ov"]')
             self.assertEqual(page2.locator("#btn-edit-charter").count(), 0)
+            page2.click("#btn-highlights")
+            page2.wait_for_selector("#drawer.open #btn-copy-hl-md")
+            self.assertEqual(page2.locator("#drawer-content [data-hld-del]").count(), 0)
             self.assertEqual(snap_errors, [])
 
             self.assertEqual(console_errors, [], f"Console errors: {console_errors}")

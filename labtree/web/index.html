@@ -56,6 +56,11 @@
     <button class="btn btn-ghost btn-icon" id="btn-theme" type="button" title="切换深色 / 浅色主题 (t)" aria-label="切换主题">☀️</button>
     <button class="btn btn-ghost btn-icon" id="btn-shortcuts" type="button" title="快捷键说明 (?)" aria-label="快捷键">?</button>
     <button class="btn btn-ghost" id="btn-glossary" type="button" title="项目术语词典 (g)" style="display:none;">📖 术语</button>
+    <button class="btn btn-ghost" id="btn-highlights" type="button" title="重点高亮与划词批注汇总 (h)">
+      <span>🖍️</span>
+      <span class="hl-btn-label">高亮</span>
+      <span class="hl-count-badge mono" id="hl-count-badge" style="display:none;">0</span>
+    </button>
     <button class="btn btn-ghost" id="btn-copy-brief" type="button" title="预览并复制 ≤500-token 研究简报 (c)">📋 简报</button>
     <button class="btn btn-ghost" id="btn-export" type="button" title="导出离线只读交互 HTML">导出</button>
   </div>
@@ -136,9 +141,11 @@
   <section class="tab-view" id="view-ops" role="tabpanel"></section>
 </main>
 
-<!-- Floating Tooltips for Scatter & Inline Glossary Terms -->
+<!-- Floating Tooltips for Scatter, Glossary Terms & Reader Highlight Popovers -->
 <div class="scatter-tooltip" id="scatter-tooltip"></div>
 <div class="term-tooltip" id="term-tooltip" role="tooltip"></div>
+<div class="hl-sel-bar" id="hl-sel-bar" aria-hidden="true"></div>
+<div class="hl-mark-pop" id="hl-mark-pop" aria-hidden="true"></div>
 
 <!-- Right Slide-Over Drawer -->
 <div class="drawer-backdrop" id="drawer-backdrop"></div>
@@ -164,6 +171,7 @@
       <div class="kbd-row"><span>搜索分支 / 依据 / 节点</span><kbd class="kbd-key">/</kbd></div>
       <div class="kbd-row"><span>切换主视图（总览 / 树 / 对比 / 集群）</span><span><kbd class="kbd-key">0</kbd> <kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd></span></div>
       <div class="kbd-row"><span>打开项目术语词典</span><kbd class="kbd-key">g</kbd></div>
+      <div class="kbd-row"><span>打开重点高亮与划词批注汇总</span><kbd class="kbd-key">h</kbd></div>
       <div class="kbd-row"><span>展开 / 收起探索诊断面板（正交维度 / 止损门控 / 避坑 / 衰减）</span><kbd class="kbd-key">d</kbd></div>
       <div class="kbd-row"><span>新建实验分支</span><kbd class="kbd-key">n</kbd></div>
       <div class="kbd-row"><span>刷新远端实时状态</span><kbd class="kbd-key">r</kbd></div>
