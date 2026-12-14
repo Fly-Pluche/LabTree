@@ -1217,6 +1217,26 @@
     return null;
   }
 
+  function stripLoneSurrogates(val) {
+    const s = String(val || "");
+    let out = "";
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code >= 0xD800 && code <= 0xDBFF) {
+        const next = i + 1 < s.length ? s.charCodeAt(i + 1) : 0;
+        if (next >= 0xDC00 && next <= 0xDFFF) {
+          out += s[i] + s[i + 1];
+          i += 1;
+        }
+      } else if (code >= 0xDC00 && code <= 0xDFFF) {
+        // skip unpaired low surrogate
+      } else {
+        out += s[i];
+      }
+    }
+    return out;
+  }
+
   function extractPrefixSuffix(rootEl, range, quote) {
     const textNodes = collectReadableTextNodes(rootEl);
     let full = "";
@@ -1239,11 +1259,32 @@
     const rawSlice = full.slice(startGlobal, endGlobal);
     const leadTrim = rawSlice.length - rawSlice.trimStart().length;
     const trailTrim = rawSlice.length - rawSlice.trimEnd().length;
-    const adjStart = startGlobal + leadTrim;
-    const adjEnd = Math.max(adjStart, endGlobal - trailTrim);
+    let adjStart = startGlobal + leadTrim;
+    let adjEnd = Math.max(adjStart, endGlobal - trailTrim);
+    // Align prefix/suffix slice boundaries to UTF-16 surrogate pairs so 4-byte emoji (e.g. 🔒) are never split!
+    let pStart = Math.max(0, adjStart - 32);
+    if (pStart > 0 && pStart < adjStart) {
+      const c = full.charCodeAt(pStart);
+      if (c >= 0xDC00 && c <= 0xDFFF) pStart += 1;
+    }
+    let pEnd = adjStart;
+    if (pEnd > pStart) {
+      const c = full.charCodeAt(pEnd - 1);
+      if (c >= 0xD800 && c <= 0xDBFF) pEnd -= 1;
+    }
+    let sStart = adjEnd;
+    if (sStart < full.length) {
+      const c = full.charCodeAt(sStart);
+      if (c >= 0xDC00 && c <= 0xDFFF) sStart += 1;
+    }
+    let sEnd = Math.min(full.length, sStart + 32);
+    if (sEnd > sStart) {
+      const c = full.charCodeAt(sEnd - 1);
+      if (c >= 0xD800 && c <= 0xDBFF) sEnd -= 1;
+    }
     return {
-      prefix: full.slice(Math.max(0, adjStart - 32), adjStart),
-      suffix: full.slice(adjEnd, Math.min(full.length, adjEnd + 32)),
+      prefix: stripLoneSurrogates(full.slice(pStart, pEnd)),
+      suffix: stripLoneSurrogates(full.slice(sStart, sEnd)),
     };
   }
 
@@ -1272,11 +1313,11 @@
         tab: snap.tab,
         scope_kind: snap.scope_kind,
         scope_id: snap.scope_id,
-        quote: snap.quote,
-        prefix: snap.prefix,
-        suffix: snap.suffix,
+        quote: stripLoneSurrogates(snap.quote),
+        prefix: stripLoneSurrogates(snap.prefix),
+        suffix: stripLoneSurrogates(snap.suffix),
         color: hlColorOf(color),
-        note: String(note || "").trim(),
+        note: stripLoneSurrogates(note).trim(),
         expected_rev: getRev(),
       },
       { okMsg: note ? L("已保存划词高亮与批注", "Highlight & note saved") : L("已保存划词高亮", "Highlight saved") }
@@ -1358,7 +1399,7 @@
       return;
     }
     const range = sel.getRangeAt(0);
-    const quote = sel.toString().trim();
+    const quote = stripLoneSurrogates(sel.toString()).trim();
     if (quote.length < 2 || quote.length > 600) {
       hideSelBar();
       return;

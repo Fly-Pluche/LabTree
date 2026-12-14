@@ -51,6 +51,14 @@ DEFAULT_EXPLORATION_AXES: tuple[dict[str, str], ...] = (
 )
 
 ID_CLEAN_RE = re.compile(r"[^A-Za-z0-9._-]+")
+LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def strip_surrogates(val: Any) -> str:
+    """Remove any unpaired UTF-16 surrogate code points so UTF-8 JSON persistence never fails."""
+    if val is None:
+        return ""
+    return LONE_SURROGATE_RE.sub("", str(val))
 
 
 def now_iso() -> str:
@@ -690,27 +698,27 @@ def normalize_highlight_record(item: Any, default_stamp: str) -> dict[str, Any] 
     """Normalize a reader-style text highlight / annotation entry."""
     if not isinstance(item, dict):
         return None
-    quote = str(item.get("quote") or "").strip()
+    quote = strip_surrogates(item.get("quote")).strip()
     if len(quote) < 2:
         return None
     quote = quote[:600]
-    raw_id = str(item.get("id") or "").strip()
+    raw_id = strip_surrogates(item.get("id")).strip()
     hid = ID_CLEAN_RE.sub("_", raw_id).strip("._-")[:48] if raw_id else f"hl_{uuid.uuid4().hex[:8]}"
     if not hid:
         hid = f"hl_{uuid.uuid4().hex[:8]}"
-    tab = str(item.get("tab") or "tree").strip().lower()
+    tab = strip_surrogates(item.get("tab") or "tree").strip().lower()
     if tab not in HIGHLIGHT_TABS:
         tab = "tree"
-    scope_kind = str(item.get("scope_kind") or "tab").strip().lower()
+    scope_kind = strip_surrogates(item.get("scope_kind") or "tab").strip().lower()
     if scope_kind not in HIGHLIGHT_SCOPE_KINDS:
         scope_kind = "tab"
-    scope_id = str(item.get("scope_id") or "").strip()[:120]
-    prefix = str(item.get("prefix") or "")[-64:]
-    suffix = str(item.get("suffix") or "")[:64]
+    scope_id = strip_surrogates(item.get("scope_id")).strip()[:120]
+    prefix = strip_surrogates(item.get("prefix"))[-64:]
+    suffix = strip_surrogates(item.get("suffix"))[:64]
     color = normalize_highlight_color(item.get("color"), default="amber")
-    note = str(item.get("note") or "").strip()[:500]
-    author = str(item.get("author") or "user").strip()[:48] or "user"
-    created_at = str(item.get("created_at") or default_stamp).strip() or default_stamp
+    note = strip_surrogates(item.get("note")).strip()[:500]
+    author = strip_surrogates(item.get("author") or "user").strip()[:48] or "user"
+    created_at = strip_surrogates(item.get("created_at") or default_stamp).strip() or default_stamp
     return {
         "id": hid,
         "tab": tab,
@@ -754,7 +762,7 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
 
     hl = out.get("highlight_node_id")
     out["highlight_node_id"] = str(hl).strip() if isinstance(hl, str) and hl.strip() else None
-    out["highlight_note"] = str(out.get("highlight_note") or "").strip()
+    out["highlight_note"] = strip_surrogates(out.get("highlight_note")).strip()
     if "highlighted" in out or "highlight_color" in out:
         out["highlighted"] = bool(out.get("highlighted"))
         if out.get("highlight_color") is not None or out["highlighted"]:
@@ -851,7 +859,7 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
         if out.get("highlight_color") is not None or out["highlighted"]:
             out["highlight_color"] = normalize_highlight_color(out.get("highlight_color"), default="amber")
         if "highlight_note" in out:
-            out["highlight_note"] = str(out.get("highlight_note") or "").strip()[:240]
+            out["highlight_note"] = strip_surrogates(out.get("highlight_note")).strip()[:240]
     return out
 
 

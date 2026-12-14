@@ -567,6 +567,37 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertTrue(d_res["ok"])
         self.assertEqual(len(self.store.read_state()["highlights"]), 0)
 
+    def test_highlight_strips_unpaired_utf16_surrogates_and_preserves_4byte_emoji(self) -> None:
+        cur_rev = self.store.read_state()["rev"]
+        # Simulate JS slicing a 4-byte emoji (🔒 = U+1F512 = UTF-16 \uD83D\uDD12) mid-pair -> lone \udd12 / \ud83d
+        res = self.store.create_highlight({
+            "tab": "overview",
+            "scope_kind": "tab",
+            "quote": "🔒 Strict offline sandbox\udd12",
+            "prefix": "\udd12 Locked · ",
+            "suffix": " · 🎯 goal\ud83d",
+            "color": "amber",
+            "note": "Keep 🔒 valid emoji, drop lone \udd12 surrogate",
+            "expected_rev": cur_rev,
+        })
+        self.assertTrue(res["ok"])
+        hl = res["highlight"]
+        self.assertEqual(hl["quote"], "🔒 Strict offline sandbox")
+        self.assertEqual(hl["prefix"], " Locked · ")
+        self.assertEqual(hl["suffix"], " · 🎯 goal")
+        self.assertEqual(hl["note"], "Keep 🔒 valid emoji, drop lone  surrogate")
+        # Also verify branch highlight_note strips lone surrogates cleanly and persists valid UTF-8
+        b_res = self.store.toggle_branch_highlight("br_root", {
+            "highlighted": True,
+            "highlight_note": "🔥 Focus \ud83d item \udd12",
+            "expected_rev": res["rev"],
+        })
+        self.assertTrue(b_res["ok"])
+        self.assertEqual(b_res["branch"]["highlight_note"], "🔥 Focus  item")
+        # Confirm persisted state.json is valid UTF-8
+        raw_text = self.store.state_path.read_text(encoding="utf-8")
+        self.assertIn("🔒 Strict offline sandbox", raw_text)
+
 
 if __name__ == "__main__":
     unittest.main()

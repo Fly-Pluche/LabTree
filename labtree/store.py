@@ -46,6 +46,7 @@ from .schema import (
     normalize_str_list,
     now_iso,
     parse_iso_ts,
+    strip_surrogates,
     sync_branch_aliases,
     would_create_cycle,
 )
@@ -1607,7 +1608,7 @@ class CockpitStore:
                             raise ValidationError(f"非法高亮颜色：{val}（仅支持 amber/emerald/sky/rose）")
                         target["highlight_color"] = c
                     elif key == "highlight_note":
-                        target["highlight_note"] = str(val or "").strip()[:240]
+                        target["highlight_note"] = strip_surrogates(val).strip()[:240]
                     elif isinstance(val, str):
                         target[key] = val.strip()
                     elif val is None and key == "graveyard_reason":
@@ -2319,7 +2320,7 @@ class CockpitStore:
                 target["highlight_color"] = "amber"
 
             if "highlight_note" in payload_in:
-                target["highlight_note"] = str(payload_in.get("highlight_note") or "").strip()[:240]
+                target["highlight_note"] = strip_surrogates(payload_in.get("highlight_note")).strip()[:240]
 
             target["updated_at"] = now_iso()
             action_lbl = "标亮分支" if new_hl else "取消标亮分支"
@@ -2368,7 +2369,7 @@ class CockpitStore:
                 target["highlight_color"] = "amber"
 
             if "highlight_note" in payload_in:
-                target["highlight_note"] = str(payload_in.get("highlight_note") or "").strip()[:240]
+                target["highlight_note"] = strip_surrogates(payload_in.get("highlight_note")).strip()[:240]
 
             action_lbl = "标亮节点" if new_hl else "取消标亮节点"
             new_rev = self._commit_unlocked(
@@ -2460,7 +2461,7 @@ class CockpitStore:
                     raise ValidationError(f"非法高亮颜色：{body.get('color')}")
                 target["color"] = c
             if "note" in body:
-                target["note"] = str(body.get("note") or "").strip()[:500]
+                target["note"] = strip_surrogates(body.get("note")).strip()[:500]
             new_rev = self._commit_unlocked(
                 state,
                 session_id=session_id,
