@@ -315,6 +315,93 @@ class TestV03Features(unittest.TestCase):
             "【根因】4K 截断：88% 触发",
         )
 
+    def test_health_version_token_and_auto_ingest_worker(self) -> None:
+        from labtree.server import AutoIngestWorker
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli_main([
+                "init",
+                "--dir", str(self.tmp),
+                "--adapter", "local_json",
+                "--metric-key", "val_loss",
+                "--lower-is-better",
+            ])
+        data_dir = self.tmp / ".experiments"
+        runs_dir = self.tmp / "runs"
+        (runs_dir / "auto_r1").mkdir(parents=True, exist_ok=True)
+        (runs_dir / "auto_r1" / "summary.json").write_text(
+            json.dumps({"id": "AUTO_R1", "status": "completed", "val_loss": 0.44}),
+            encoding="utf-8",
+        )
+        jsonl_path = self.tmp / "stream.jsonl"
+        jsonl_path.write_text(
+            json.dumps({"id": "JSONL_R1", "val_loss": 0.39, "lr": 3e-4}) + "\n",
+            encoding="utf-8",
+        )
+
+        store = CockpitStore(data_dir)
+        fp0 = store.get_sync_fingerprint()
+        self.assertIn("version_token", fp0)
+        self.assertTrue(fp0["version_token"].startswith(f"r{fp0['rev']}|"))
+
+        worker = AutoIngestWorker(
+            store,
+            interval_sec=5.0,
+            auto_adopt=True,
+            branch_id="br_baseline",
+            import_paths=[str(jsonl_path)],
+        )
+        st1 = worker.run_once()
+        self.assertIsNone(st1["last_error"])
+        self.assertEqual(st1["total_imported"], 1)
+        self.assertEqual(st1["total_adopted"], 1)
+
+        fp1 = store.get_sync_fingerprint()
+        self.assertNotEqual(fp0["version_token"], fp1["version_token"])
+        node_ids = {n["id"] for n in (store.read_state().get("nodes") or [])}
+        self.assertIn("AUTO_R1", node_ids)
+        self.assertIn("JSONL_R1", node_ids)
+
+        # Idempotent second pass with unchanged files must not bump rev or re-import
+        st2 = worker.run_once()
+        fp2 = store.get_sync_fingerprint()
+        self.assertEqual(st2["total_imported"], 1)
+        self.assertEqual(st2["total_adopted"], 1)
+        self.assertEqual(fp1["rev"], fp2["rev"])
+        self.assertEqual(fp1["version_token"], fp2["version_token"])
+
+        # Appending a new run to JSONL triggers automatic incremental ingest
+        with jsonl_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"id": "JSONL_R2", "val_loss": 0.35, "lr": 1e-4}) + "\n")
+        st3 = worker.run_once()
+        self.assertEqual(st3["total_imported"], 3)  # idempotent upsert of R1 + create R2
+        node_ids_after = {n["id"] for n in (store.read_state().get("nodes") or [])}
+        self.assertIn("JSONL_R2", node_ids_after)
+
+        # Verify /api/health returns version_token + auto_ingest status when enabled via create_server
+        srv, port = create_server(
+            data_dir,
+            host="127.0.0.1",
+            port=0,
+            watch=True,
+            auto_adopt=True,
+            watch_interval=10.0,
+            watch_imports=[str(jsonl_path)],
+        )
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health") as r:
+                hdata = json.loads(r.read().decode("utf-8"))
+            self.assertTrue(hdata["ok"])
+            self.assertIn("version_token", hdata)
+            self.assertIn("auto_ingest", hdata)
+            self.assertTrue(hdata["auto_ingest"]["enabled"])
+            self.assertTrue(hdata["auto_ingest"]["auto_adopt"])
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

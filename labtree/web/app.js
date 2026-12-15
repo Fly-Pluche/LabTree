@@ -98,6 +98,12 @@
     drawerMode: null, // "node" | "branch" | "ghost" | "branch_form" | "branch_delete" | "sessions" | "memory" | "highlights"
     dismissedError: null,
     refreshing: false,
+    autoSync: true,
+    lastVersionToken: null,
+    pendingExternalSync: false,
+    pendingExternalRev: null,
+    syncChecking: false,
+    lastSyncCheckAt: 0,
   };
 
   function isEn() {
@@ -212,6 +218,7 @@
       const sp = expBtn.querySelector(".tools-item-label");
       if (sp) sp.textContent = L("⬇️ 导出离线 HTML", "⬇️ Export Offline HTML");
     }
+    updateAutoSyncLabel();
     const kbdBtn = $("btn-shortcuts");
     if (kbdBtn) {
       const sp = kbdBtn.querySelector(".tools-item-label");
@@ -246,6 +253,24 @@
     const cardHint = $("scorecard-hint");
     if (cardHint) cardHint.textContent = L("勾选 2 行做 Diff · 点击行下钻详情", "Check 2 runs to diff · click row to inspect");
     if (ui.payload) renderAll();
+  }
+
+  function updateAutoSyncLabel() {
+    const btn = $("btn-auto-sync");
+    if (btn) btn.style.display = ui.staticMode ? "none" : "flex";
+    const lbl = $("btn-auto-sync-label");
+    if (lbl) {
+      lbl.textContent = ui.autoSync
+        ? L("⚡ 自动同步：开（5s / 切回前台）", "⚡ Auto-Sync: ON (5s / Focus)")
+        : L("⚡ 自动同步：关", "⚡ Auto-Sync: OFF");
+    }
+  }
+
+  function initAutoSync() {
+    let saved = null;
+    try { saved = localStorage.getItem("labtree_auto_sync"); } catch {}
+    ui.autoSync = !(saved === "off" || saved === "0" || saved === "false");
+    updateAutoSyncLabel();
   }
 
   function initTheme() {
@@ -2270,6 +2295,17 @@
         ui.dismissedError = err;
         renderHeader();
       };
+    } else if (ui.pendingExternalSync && !ui.staticMode) {
+      const revTag = ui.pendingExternalRev ? ` (rev ${ui.pendingExternalRev})` : "";
+      errSlot.innerHTML = `
+        <div class="alert-bar is-info" id="pending-sync-banner">
+          <span>🔄 ${L(`检测到外部新实验记录${revTag}，关闭编辑后将自动同步`, `External experiment updates detected${revTag}; will sync once editing closes`)}</span>
+          <span class="alert-bar-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-sync-now">${L("立即同步", "Sync Now")}</button>
+          </span>
+        </div>`;
+      const syncBtn = $("btn-sync-now");
+      if (syncBtn) syncBtn.onclick = () => { syncLatestState({ silent: false, reason: "manual_banner" }); };
     } else {
       errSlot.innerHTML = "";
     }
@@ -6364,6 +6400,9 @@
     $("drawer").classList.remove("open");
     $("drawer").setAttribute("aria-hidden", "true");
     document.querySelectorAll(".sc-row.is-selected").forEach((r) => r.classList.remove("is-selected"));
+    if (ui.pendingExternalSync && !ui.staticMode) {
+      syncLatestState({ silent: true, reason: "post_edit" });
+    }
   }
 
   function showDrawerConflictBanner(conflictRes, onRetry, onReload) {
@@ -8673,12 +8712,132 @@
     });
   }
 
+  function recordPayloadVersion(payload) {
+    if (!payload || typeof payload !== "object") return;
+    const tok = payload.version_token || (payload.rev != null ? `r${payload.rev}` : null);
+    if (tok) ui.lastVersionToken = String(tok);
+    ui.pendingExternalSync = false;
+    ui.pendingExternalRev = null;
+  }
+
+  function isUserActivelyEditing() {
+    if (
+      ui.drawerMode === "branch_form" ||
+      ui.drawerMode === "charter_form" ||
+      ui.drawerMode === "branch_delete" ||
+      ui.drawerMode === "ghost"
+    ) {
+      return true;
+    }
+    if (ui.imeComposing) return true;
+    const drawerEl = $("drawer");
+    if (drawerEl && drawerEl.classList.contains("open")) {
+      if (drawerEl.querySelector("details[open] form")) return true;
+      const ae = document.activeElement;
+      if (ae && drawerEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return true;
+    }
+    const ae = document.activeElement;
+    if (ae && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName) && ae.id !== "branch-search-input") {
+      return true;
+    }
+    return false;
+  }
+
+  async function syncLatestState({ silent = true, reason = "poll" } = {}) {
+    if (ui.staticMode || ui.refreshing) return false;
+    const prevRev = getRev();
+    const prevWinY = window.scrollY;
+    const vp = document.querySelector(".tree-viewport");
+    const prevVpX = vp ? vp.scrollLeft : 0;
+    const prevVpY = vp ? vp.scrollTop : 0;
+    const drawerContent = $("drawer-content");
+    const prevDrawerY = drawerContent ? drawerContent.scrollTop : 0;
+    const prevDrawerMode = ui.drawerMode;
+    const prevBranchId = ui.selectedBranchId;
+    const prevNodeId = ui.selectedNodeId;
+
+    try {
+      const resp = await fetch("/api/state", { cache: "no-store" });
+      if (!resp.ok) return false;
+      const nextPayload = await resp.json();
+      ui.payload = nextPayload;
+      ui.staticMode = Boolean(ui.payload.static_mode);
+      recordPayloadVersion(ui.payload);
+      updateAutoSyncLabel();
+      renderAll();
+
+      if (prevDrawerMode === "branch" && prevBranchId && getBranchMap().has(prevBranchId)) {
+        openBranchDrawer(prevBranchId);
+      } else if (prevDrawerMode === "node" && prevNodeId && getNodeMap().has(prevNodeId)) {
+        openNodeDrawer(prevNodeId);
+      } else if (prevDrawerMode === "memory") {
+        openMemoryDrawer();
+      } else if (prevDrawerMode === "sessions") {
+        openSessionsDrawer();
+      } else if (prevDrawerMode === "highlights") {
+        openHighlightsDrawer();
+      }
+
+      requestAnimationFrame(() => {
+        const vp2 = document.querySelector(".tree-viewport");
+        if (vp2) { vp2.scrollLeft = prevVpX; vp2.scrollTop = prevVpY; }
+        const dc2 = $("drawer-content");
+        if (dc2 && prevDrawerMode && prevDrawerY > 0) dc2.scrollTop = prevDrawerY;
+        if (Math.abs(window.scrollY - prevWinY) > 4) window.scrollTo(0, prevWinY);
+      });
+
+      const nextRev = getRev();
+      if (!silent || nextRev !== prevRev || reason === "manual_banner") {
+        showToast(L(`⚡ 已自动同步最新实验记录 (rev ${nextRev})`, `⚡ Auto-synced latest updates (rev ${nextRev})`));
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function checkForExternalUpdates({ reason = "poll", force = false } = {}) {
+    if (ui.staticMode || !ui.autoSync || ui.refreshing || ui.syncChecking) return;
+    if (!force && document.hidden) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - ui.lastSyncCheckAt < 1500) return;
+    ui.syncChecking = true;
+    ui.lastSyncCheckAt = nowMs;
+    try {
+      const resp = await fetch("/api/health", { cache: "no-store" });
+      if (!resp.ok) return;
+      const health = await resp.json();
+      const nextToken = health && (health.version_token || (health.rev != null ? `r${health.rev}` : null));
+      if (!nextToken) return;
+      if (!ui.lastVersionToken) {
+        ui.lastVersionToken = String(nextToken);
+        return;
+      }
+      if (String(nextToken) !== ui.lastVersionToken) {
+        if (isUserActivelyEditing()) {
+          const changed = !ui.pendingExternalSync || ui.pendingExternalRev !== health.rev;
+          ui.pendingExternalSync = true;
+          ui.pendingExternalRev = health.rev || null;
+          if (changed) renderHeader();
+        } else {
+          await syncLatestState({ silent: true, reason });
+        }
+      }
+    } catch {
+      // Transient network hiccup; next poll will retry quietly.
+    } finally {
+      ui.syncChecking = false;
+    }
+  }
+
   async function loadState() {
     if (window.__STATIC_SNAPSHOT__) {
       ui.staticMode = true;
       ui.payload = window.__STATIC_SNAPSHOT__;
+      recordPayloadVersion(ui.payload);
       initLangFromPayload();
       initDefaultTabFromPayload();
+      updateAutoSyncLabel();
       renderAll();
       return;
     }
@@ -8687,8 +8846,10 @@
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       ui.payload = await resp.json();
       ui.staticMode = Boolean(ui.payload.static_mode);
+      recordPayloadVersion(ui.payload);
       initLangFromPayload();
       initDefaultTabFromPayload();
+      updateAutoSyncLabel();
       renderAll();
     } catch (err) {
       showToast(`${L("加载状态失败：", "Failed to load state: ")}${err.message}`);
@@ -8708,7 +8869,10 @@
     try {
       const resp = await fetch("/api/refresh", { method: "POST" });
       const res = await resp.json();
-      if (res.data) ui.payload = res.data;
+      if (res.data) {
+        ui.payload = res.data;
+        recordPayloadVersion(ui.payload);
+      }
       if (resp.status === 409 || res.busy) {
         showToast(res.error || L("刷新正在进行中，请稍候", "Refresh already in progress; please wait"));
       } else if (res.ok) {
@@ -8742,7 +8906,10 @@
       const res = await resp.json();
 
       if (resp.status === 409 && res && res.conflict) {
-        if (res.data) ui.payload = res.data;
+        if (res.data) {
+          ui.payload = res.data;
+          recordPayloadVersion(ui.payload);
+        }
         renderBackgroundViews();
         showToast(res.error || L("检测到版本冲突，请确认后重试", "Revision conflict detected; review and retry"));
         if (onConflict) onConflict(res);
@@ -8753,7 +8920,10 @@
         throw new Error(res.error || `HTTP ${resp.status}`);
       }
 
-      if (res.data) ui.payload = res.data;
+      if (res.data) {
+        ui.payload = res.data;
+        recordPayloadVersion(ui.payload);
+      }
       showToast(okMsg);
       renderAll();
       if (ui.drawerMode === "node" && ui.selectedNodeId && getNodeMap().has(ui.selectedNodeId)) {
@@ -8905,6 +9075,18 @@
     });
   }
 
+  if ($("btn-auto-sync")) {
+    $("btn-auto-sync").addEventListener("click", () => {
+      closeToolsMenu();
+      ui.autoSync = !ui.autoSync;
+      try { localStorage.setItem("labtree_auto_sync", ui.autoSync ? "on" : "off"); } catch {}
+      updateAutoSyncLabel();
+      showToast(ui.autoSync
+        ? L("⚡ 已开启自动同步（每 5 秒 + 切回前台自动刷新）", "⚡ Auto-Sync enabled (every 5s + on tab focus)")
+        : L("已暂停自动同步（可手动点击刷新）", "Auto-Sync paused (use manual Sync button)"));
+      if (ui.autoSync) checkForExternalUpdates({ reason: "toggle", force: true });
+    });
+  }
   if ($("btn-lang")) {
     $("btn-lang").addEventListener("click", () => {
       closeToolsMenu();
@@ -9058,6 +9240,20 @@
     }
   }, true);
 
+  const AUTO_POLL_MS = 5000;
+  setInterval(() => {
+    checkForExternalUpdates({ reason: "poll" });
+  }, AUTO_POLL_MS);
+
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      checkForExternalUpdates({ reason: "visibility", force: true });
+    }
+  });
+  window.addEventListener("focus", () => {
+    checkForExternalUpdates({ reason: "focus" });
+  });
+
   setInterval(() => {
     if (ui.payload) {
       renderHeader();
@@ -9068,5 +9264,6 @@
   }, 30000);
 
   initTheme();
+  initAutoSync();
   loadState();
 })();

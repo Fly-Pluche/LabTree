@@ -288,6 +288,45 @@ class TestBrowserE2E(unittest.TestCase):
                 self.assertEqual(tb_audit["overlaps"], [], f"Topbar overlap at {vw}x{vh}: {tb_audit}")
             page.set_viewport_size({"width": 1440, "height": 900})
 
+            # 15b. Auto-Sync: foreground focus/visibility refresh + edit-safe deferring without losing form input
+            page.keyboard.press("1")
+            page.click("#btn-tools-menu")
+            auto_lbl = page.locator("#btn-auto-sync-label").inner_text()
+            self.assertIn("Auto-Sync: ON", auto_lbl)
+            self.assertIsNone(cjk_re.search(auto_lbl), f"Unexpected CJK in Auto-Sync menu label: {auto_lbl}")
+            page.keyboard.press("Escape")
+
+            # External write while viewing -> visibilitychange immediately syncs new branch without manual F5
+            self.srv.store.create_branch({
+                "id": "br_auto_synced",
+                "title": "Auto-Synced Live Branch",
+                "parent_id": "br_baseline",
+                "status": "running",
+                "priority": "P0",
+                "purpose": "Verify foreground auto-refresh picks up external writes.",
+            })
+            page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_selector('.branch-card[data-branch-id="br_auto_synced"]', timeout=5000)
+
+            # Edit-safe deferring: open New Branch drawer, type title, trigger external write -> form preserved + banner shown -> close drawer flushes sync
+            page.click("#btn-top-new-branch")
+            page.wait_for_selector('#branch-crud-form input[name="title"]')
+            page.fill('#branch-crud-form input[name="title"]', "Unsaved Draft Title")
+            self.srv.store.create_branch({
+                "id": "br_deferred_sync",
+                "title": "Deferred After Edit Branch",
+                "parent_id": "br_baseline",
+                "status": "planned",
+                "priority": "normal",
+            })
+            page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+            page.wait_for_selector("#pending-sync-banner", timeout=5000)
+            banner_txt = page.locator("#pending-sync-banner").inner_text()
+            self.assertIsNone(cjk_re.search(banner_txt), f"Unexpected CJK in pending-sync banner: {banner_txt}")
+            self.assertEqual(page.locator('#branch-crud-form input[name="title"]').input_value(), "Unsaved Draft Title")
+            page.click("#drawer-close")
+            page.wait_for_selector('.branch-card[data-branch-id="br_deferred_sync"]', timeout=5000)
+
             # 16. Offline static HTML export opens cleanly via file:// with embedded brief & diagnostics
             html_str, _ = self.srv.store.export_static_html()
             snap_file = self.tmp / "snapshot.html"

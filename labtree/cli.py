@@ -276,8 +276,23 @@ def _serve_and_optionally_open(
     port: int,
     port_fallback: bool,
     open_browser: bool,
+    watch: bool = False,
+    auto_adopt: bool = False,
+    watch_interval: float | None = None,
+    watch_branch: str | None = None,
+    watch_imports: list[str] | None = None,
 ) -> int:
-    srv, actual_port = create_server(data_dir, host=host, port=port, port_fallback=port_fallback)
+    srv, actual_port = create_server(
+        data_dir,
+        host=host,
+        port=port,
+        port_fallback=port_fallback,
+        watch=watch,
+        auto_adopt=auto_adopt,
+        watch_interval=watch_interval,
+        watch_branch=watch_branch,
+        watch_imports=watch_imports,
+    )
     meta = srv.store.adapter.get_meta()
     title = str(meta.get("title") or meta.get("project") or "LabTree Cockpit")
     url = f"http://{srv.server_address[0]}:{actual_port}/"
@@ -285,6 +300,9 @@ def _serve_and_optionally_open(
     print(f"│  {title[:48]:<48}    │", flush=True)
     print(f"│  URL : {url:<45} │", flush=True)
     print(f"│  Data: {str(srv.store.base_dir)[-45:]:<45} │", flush=True)
+    if srv.auto_ingest is not None:
+        ai_info = f"ON ({srv.auto_ingest.interval_sec:.0f}s, adopt={'yes' if srv.auto_ingest.auto_adopt else 'no'})"
+        print(f"│  Sync: {ai_info:<45} │", flush=True)
     print("╰──────────────────────────────────────────────────────╯", flush=True)
 
     if open_browser:
@@ -463,6 +481,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_open.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Port to bind (default: {DEFAULT_PORT})")
     p_open.add_argument("--no-browser", action="store_true", help="Do not auto-open browser tab")
     p_open.add_argument("--no-port-fallback", action="store_true", help="Fail if port is busy instead of incrementing")
+    p_open.add_argument("--watch", action="store_true", help="Enable background auto-ingest watcher for local run summaries & import paths")
+    p_open.add_argument("--auto-adopt", action="store_true", help="Automatically adopt newly discovered runs into state.json (implies --watch)")
+    p_open.add_argument("--watch-interval", type=float, default=None, help="Auto-ingest check interval in seconds (default: 15s local, >=60s remote)")
+    p_open.add_argument("--watch-branch", default=None, help="Target branch ID for auto-adopted / auto-imported runs")
+    p_open.add_argument("--watch-import", dest="watch_imports", action="append", default=None, help="Watch CSV/JSONL/summary/Hydra path and auto-import on change (repeatable)")
 
     # demo (no --dir, no --json)
     p_demo = sub.add_parser("demo", help="Launch interactive zero-config demo cockpit")
@@ -1314,6 +1337,11 @@ def main(argv: list[str] | None = None) -> int:
                 port=args.port,
                 port_fallback=not args.no_port_fallback,
                 open_browser=not args.no_browser,
+                watch=bool(args.watch),
+                auto_adopt=bool(args.auto_adopt),
+                watch_interval=args.watch_interval,
+                watch_branch=args.watch_branch,
+                watch_imports=args.watch_imports,
             )
 
         if args.command == "mcp":

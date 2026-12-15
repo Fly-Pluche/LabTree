@@ -471,6 +471,30 @@ class CockpitStore:
     def read_state(self) -> dict[str, Any]:
         return self._with_state_lock(False, self._load_state_unlocked)
 
+    def _build_version_token(self, rev: int) -> str:
+        def _sig(p: Path) -> str:
+            try:
+                st = p.stat()
+                return f"{st.st_mtime_ns}:{st.st_size}"
+            except OSError:
+                return "0:0"
+
+        return (
+            f"r{int(rev)}|s{_sig(self.state_path)}|l{_sig(self.live_path)}"
+            f"|u{_sig(self.runtime_path)}|e{_sig(self.events_path)}"
+        )
+
+    def get_sync_fingerprint(self) -> dict[str, Any]:
+        """Lightweight fingerprint combining state rev and on-disk file mtimes/sizes."""
+        state = self.read_state()
+        rev = int(state.get("rev") or 1)
+        meta = self.adapter.get_meta()
+        return {
+            "rev": rev,
+            "version_token": self._build_version_token(rev),
+            "project": state.get("project") or meta.get("project") or "project",
+        }
+
     def read_live(self) -> dict[str, Any] | None:
         return self._with_state_lock(False, lambda: self._read_json_unlocked(self.live_path))
 
@@ -754,6 +778,7 @@ class CockpitStore:
             "server_time": now_iso(),
             "refresh_error": effective_error,
             "rev": rev,
+            "version_token": self._build_version_token(rev),
             "adapter_meta": meta,
             "state": {
                 "schema_version": int(state.get("schema_version") or SCHEMA_VERSION),

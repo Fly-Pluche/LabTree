@@ -444,6 +444,17 @@ button, input, select, textarea { font-family: inherit; color: inherit; }
   color: var(--pill-fail-text);
   font-size: 12px;
 }
+.alert-bar.is-info {
+  border-color: var(--sky-border);
+  background: var(--sky-bg);
+  color: var(--pill-run-text);
+}
+.alert-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
 
 /* ---------- TAB 1: HERO STRIP ---------- */
 .hero-strip {
