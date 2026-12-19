@@ -5,11 +5,33 @@ import copy
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 SCHEMA_VERSION = 2
+REPORT_KINDS = frozenset({"html", "md", "pdf", "csv", "json", "image", "file"})
+REPORT_ROLES = frozenset({"primary", "secondary"})
+_REPORT_EXTENSIONS = {
+    ".html": "html", ".htm": "html", ".md": "md", ".markdown": "md", ".pdf": "pdf",
+    ".csv": "csv", ".tsv": "csv", ".json": "json", ".jsonl": "json",
+    **{ext: "image" for ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg")},
+}
+_GENERIC_REPORT_NAMES = {"report", "index", "summary", "final_report", "output", "readme", "result", "results"}
+_REPORT_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+_UNSAFE_REPORT_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\\]")
 
-BRANCH_STATUSES = frozenset({"running", "completed", "paused", "planned", "failed", "abandoned"})
+BRANCH_STATUSES = frozenset({
+    "running",
+    "completed",
+    "paused",
+    "planned",
+    "failed",
+    "stopped",
+    "withdrawn",
+    "abandoned",
+    "invalidated",
+})
 NODE_STATUSES = frozenset({
     "running",
     "queued",
@@ -20,9 +42,12 @@ NODE_STATUSES = frozenset({
     "planned",
     "blocked",
     "failed",
+    "withdrawn",
     "invalidated",
 })
-SESSION_HARNESSES = frozenset({"codex", "antigravity", "claude_code", "cursor", "human", "cli", "mcp"})
+EVAL_SCOPES = frozenset({"full", "local", "partial", "unknown"})
+EVAL_MODES = frozenset({"real", "simulated", "unknown"})
+SESSION_HARNESSES = frozenset({"codex", "antigravity", "claude_code", "cursor", "human", "cli", "mcp", "sdk", "auto_ingest"})
 SESSION_STATUSES = frozenset({"active", "idle", "handed_off", "closed"})
 PRIORITY_VALUES = frozenset({"P0", "P1", "baseline", "normal", "low"})
 BRANCH_PRIORITY_VALUES = frozenset({"P0", "P1", "normal", "low"})
@@ -71,6 +96,44 @@ def strip_surrogates(val: Any) -> str:
     return LONE_SURROGATE_RE.sub("", str(val))
 
 
+_BRACKET_PAIRS: tuple[tuple[str, str], ...] = (("(", ")"), ("（", "）"), ("[", "]"), ("【", "】"))
+
+
+def smart_short_label(val: Any, *, max_len: int = 32, fallback: str = "") -> str:
+    """Shorten a display label cleanly without breaking words or leaving unclosed brackets."""
+    s = re.sub(r"\s+", " ", strip_surrogates(val)).strip()
+    if not s:
+        return strip_surrogates(fallback).strip()
+    if len(s) <= max_len:
+        return s
+
+    cut = s[:max_len]
+    # If truncation landed inside an unclosed opening bracket, drop the dangling fragment.
+    for opener, closer in _BRACKET_PAIRS:
+        if cut.count(opener) > cut.count(closer):
+            idx = cut.rfind(opener)
+            if idx >= 4:
+                cut = cut[:idx].rstrip(" ·-—:|/,;")
+
+    if len(cut) >= max_len:
+        # Avoid chopping the middle of an ASCII token when a clean separator exists nearby.
+        trimmed = s[: max(1, max_len - 1)]
+        if s[max_len - 1 : max_len].isascii() and s[max_len - 1 : max_len].isalnum():
+            sep = max(trimmed.rfind(" "), trimmed.rfind("·"), trimmed.rfind("/"), trimmed.rfind("-"))
+            if sep >= max_len // 2:
+                trimmed = trimmed[:sep]
+        for opener, closer in _BRACKET_PAIRS:
+            if trimmed.count(opener) > trimmed.count(closer):
+                idx = trimmed.rfind(opener)
+                if idx >= 4:
+                    trimmed = trimmed[:idx]
+        trimmed = trimmed.rstrip(" ·-—:|/,;([（【")
+        if trimmed:
+            return f"{trimmed}…"
+    cleaned = cut.rstrip(" ·-—:|/,;([（【")
+    return cleaned or strip_surrogates(fallback).strip() or s[:max_len]
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
 
@@ -108,6 +171,113 @@ def normalize_str_list(val: Any, field_name: str = "list") -> list[str]:
                 out.append(s)
         return out
     raise ValueError(f"{field_name} must be a list of strings")
+
+
+def _check_report_segments(path: str) -> None:
+    if _UNSAFE_REPORT_CHARS.search(path) or ".." in path.split("/"):
+        raise ValueError("Report path contains unsafe characters or traversal")
+
+
+def _relative_report_path(raw: str, repo_root: Path | str | None) -> str:
+    # Validate before stripping whitespace or parsing URLs, which can discard controls.
+    _check_report_segments(raw)
+    raw = raw.strip()
+    if raw.startswith("file://"):
+        url = urlparse(raw)
+        if repo_root is None or url.netloc not in ("", "localhost") or not url.path.startswith("/"):
+            raise ValueError("Report file URL must be local and inside the repo root")
+        raw = unquote(url.path)
+    decoded = unquote(raw)
+    _check_report_segments(raw)
+    _check_report_segments(decoded)
+    try:
+        root = Path(repo_root).resolve() if repo_root is not None else None
+        if raw.startswith("/"):
+            if root is None:
+                raise ValueError("Report path must be relative to repo root")
+            # Lexical containment first (also allow unresolved alias of repo_root such as /tmp -> /private/tmp).
+            raw_path = Path(raw)
+            try:
+                raw = raw_path.relative_to(root).as_posix()
+            except ValueError:
+                raw_root = Path(repo_root).expanduser().absolute()
+                raw = raw_path.relative_to(raw_root).as_posix()
+        clean = PurePosixPath(raw).as_posix()
+        # Check the actual persisted path as well, since truncation can expose '..'.
+        for candidate in {clean, clean[:500]}:
+            for path in {candidate, unquote(candidate)}:
+                _check_report_segments(path)
+                relative = PurePosixPath(path)
+                if not relative.parts or relative.is_absolute() or _REPORT_SCHEME.match(relative.as_posix()):
+                    raise ValueError("Report path must be a non-empty relative path without a URL scheme")
+                if root is not None:
+                    resolved = (root / relative).resolve()
+                    if root not in resolved.parents:
+                        raise ValueError("Report path escapes repo root")
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("Could not resolve report path inside repo root") from exc
+    return clean[:500]
+
+
+def normalize_report_item(item: Any, *, repo_root: Path | str | None = None) -> dict[str, str]:
+    if isinstance(item, str):
+        left, sep, right = item.partition("=")
+        if sep and left.strip() and "/" not in left and not left.strip().startswith("file:"):
+            item = {"title": left, "path": right}
+        else:
+            item = {"path": item}
+    if not isinstance(item, dict) or not isinstance(item.get("path"), str):
+        raise ValueError("Report must be a string or object with a non-empty path")
+    path = _relative_report_path(strip_surrogates(item["path"]), repo_root)
+    p = PurePosixPath(path)
+    kind = strip_surrogates(item.get("kind")).strip()
+    if kind not in REPORT_KINDS:
+        kind = _REPORT_EXTENSIONS.get(p.suffix.lower(), "file")
+    title = strip_surrogates(item.get("title")).strip()
+    if not title:
+        title = p.name
+        if p.stem.lower() in _GENERIC_REPORT_NAMES and p.parent.name:
+            parent = p.parent
+            while parent.name.lower() in {"reports", "final_report"} and parent.parent.name:
+                parent = parent.parent
+            title = f"{parent.name} / {p.name}"
+    summary = strip_surrogates(item.get("summary")).strip()
+    report = {"title": title[:160], "path": path, "kind": kind, "summary": summary[:400]}
+    role = item.get("role")
+    if isinstance(role, str):
+        role = strip_surrogates(role).strip().lower()
+        if role in REPORT_ROLES:
+            report["role"] = role
+    return report
+
+
+def _normalize_reports(
+    val: Any, field_name: str, repo_root: Path | str | None, *, tolerant: bool,
+) -> list[dict[str, str]]:
+    if val is None:
+        return []
+    items = val if isinstance(val, list) else [val]
+    reports: dict[str, dict[str, str]] = {}
+    for item in items:
+        try:
+            report = normalize_report_item(item, repo_root=repo_root)
+        except ValueError as exc:
+            if tolerant:
+                continue
+            raise ValueError(f"Invalid {field_name}: {exc}") from exc
+        reports.setdefault(report["path"], report)
+    return list(reports.values())
+
+
+def normalize_reports_list(
+    val: Any, field_name: str = "reports", *, repo_root: Path | str | None = None,
+) -> list[dict[str, str]]:
+    return _normalize_reports(val, field_name, repo_root, tolerant=False)
+
+
+def _load_reports(record: dict[str, Any]) -> None:
+    if "reports" in record:
+        record["reports"] = _normalize_reports(record["reports"], "reports", None, tolerant=True)
 
 
 def normalize_branch_status(status: Any, *, default: str = "planned") -> str:
@@ -645,6 +815,13 @@ def would_create_cycle(
         for b in branches
         if isinstance(b, dict) and b.get("id")
     }
+    return _parent_chain_reaches(by_id, branch_id, new_parent_id)
+
+
+def _parent_chain_reaches(
+    by_id: dict[str, dict[str, Any]], branch_id: str, new_parent_id: str,
+) -> bool:
+    """Walk a parent chain with a reusable lookup for batch integrity checks."""
     cur: str | None = new_parent_id
     visited: set[str] = set()
     while cur is not None:
@@ -659,7 +836,39 @@ def would_create_cycle(
     return False
 
 
-def normalize_finding_item(item: Any) -> str | dict[str, str] | None:
+def normalize_eval_scope(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = strip_surrogates(val).strip().lower()
+    if not s:
+        return None
+    if s in ("full", "overall", "end_to_end", "e2e", "global", "whole", "complete"):
+        return "full"
+    if s in ("local", "subset", "slice", "component", "module", "smoke", "micro", "subtask"):
+        return "local"
+    if s in ("partial", "in_flight", "interim", "truncated"):
+        return "partial"
+    if s in ("unknown", "unspecified"):
+        return "unknown"
+    return s[:40]
+
+
+def normalize_eval_mode(val: Any) -> str | None:
+    if val is None:
+        return None
+    s = strip_surrogates(val).strip().lower()
+    if not s:
+        return None
+    if s in ("real", "actual", "production", "prod", "online", "live", "hardware", "field"):
+        return "real"
+    if s in ("simulated", "sim", "simulation", "offline", "synthetic", "replay", "mock", "emulator"):
+        return "simulated"
+    if s in ("unknown", "unspecified"):
+        return "unknown"
+    return s[:40]
+
+
+def normalize_finding_item(item: Any) -> str | dict[str, Any] | None:
     """Normalize a single branch finding: accepts either legacy plain string or structured {tag, headline, detail}."""
     if item is None:
         return None
@@ -682,12 +891,25 @@ def normalize_finding_item(item: Any) -> str | dict[str, str] | None:
             headline = detail[:80]
             detail = detail[80:].strip() if len(detail) > 80 else ""
         default_tag = "结论" if re.search(r"[\u4e00-\u9fff]", headline + detail) else "Result"
-        rec: dict[str, str] = {
+        rec: dict[str, Any] = {
             "tag": tag or default_tag,
             "headline": headline,
         }
         if detail:
             rec["detail"] = detail
+        raw_ev_nodes = item.get("evidence_nodes") if item.get("evidence_nodes") is not None else item.get("node_ids")
+        if isinstance(raw_ev_nodes, list):
+            ev_nodes = [strip_surrogates(x).strip()[:64] for x in raw_ev_nodes if isinstance(x, str) and strip_surrogates(x).strip()]
+            if ev_nodes:
+                rec["evidence_nodes"] = list(dict.fromkeys(ev_nodes))
+        elif isinstance(raw_ev_nodes, str) and raw_ev_nodes.strip():
+            rec["evidence_nodes"] = [raw_ev_nodes.strip()[:64]]
+        raw_rp = item.get("report_path")
+        if isinstance(raw_rp, str) and strip_surrogates(raw_rp).strip():
+            try:
+                rec["report_path"] = _relative_report_path(strip_surrogates(raw_rp), None)
+            except ValueError:
+                pass
         return rec
     return None
 
@@ -737,7 +959,7 @@ def finding_to_text(item: Any) -> str:
 
 
 def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
-    """Ensure dual V3/V4 keys (rationale/trigger, changes/key_change, findings/key_details) stay synced."""
+    """Canonicalize legacy V3 keys (trigger/key_change/key_details) into V4 keys and drop duplicate mirrors."""
     rationale = branch.get("rationale")
     trigger = branch.get("trigger")
     if isinstance(rationale, str) and strip_surrogates(rationale).strip():
@@ -747,7 +969,7 @@ def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
     else:
         r_val = strip_surrogates(rationale or trigger or "").strip()
     branch["rationale"] = r_val
-    branch["trigger"] = r_val
+    branch.pop("trigger", None)
 
     changes = branch.get("changes")
     key_change = branch.get("key_change")
@@ -758,7 +980,7 @@ def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
     else:
         c_val = strip_surrogates(changes or key_change or "").strip()
     branch["changes"] = c_val
-    branch["key_change"] = c_val
+    branch.pop("key_change", None)
 
     raw_findings = branch.get("findings")
     raw_details = branch.get("key_details")
@@ -768,7 +990,7 @@ def sync_branch_aliases(branch: dict[str, Any]) -> dict[str, Any]:
     except ValueError:
         f_list = []
     branch["findings"] = copy.deepcopy(f_list)
-    branch["key_details"] = copy.deepcopy(f_list)
+    branch.pop("key_details", None)
     return branch
 
 
@@ -819,6 +1041,7 @@ def normalize_highlight_record(item: Any, default_stamp: str) -> dict[str, Any] 
 
 def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict[str, Any]:
     out = copy.deepcopy(branch)
+    _load_reports(out)
     out.setdefault("id", "")
     raw_pid = out.get("parent_id")
     out["parent_id"] = str(raw_pid).strip() if isinstance(raw_pid, str) and raw_pid.strip() else None
@@ -852,6 +1075,36 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
             out["takeaway"] = tv
         else:
             out.pop("takeaway", None)
+    for opt_txt_key, max_len in (
+        ("hypothesis", 400),
+        ("prior_bottleneck", 400),
+        ("decision", 320),
+        ("stop_reason", 320),
+        ("withdrawal_reason", 320),
+        ("repro_entrypoint", 500),
+        ("continue_criteria", 320),
+        ("stop_criteria", 320),
+        ("confirmed_at", 64),
+    ):
+        if opt_txt_key in out:
+            tv = strip_surrogates(out.get(opt_txt_key)).strip()[:max_len]
+            if tv:
+                out[opt_txt_key] = tv
+            else:
+                out.pop(opt_txt_key, None)
+    for opt_list_key in ("limitations", "required_materials"):
+        if opt_list_key in out:
+            raw_lv = out.get(opt_list_key)
+            if isinstance(raw_lv, list):
+                lv = [strip_surrogates(x).strip()[:300] for x in raw_lv if isinstance(x, str) and strip_surrogates(x).strip()]
+            elif isinstance(raw_lv, str):
+                lv = [strip_surrogates(ln).strip()[:300] for ln in raw_lv.splitlines() if strip_surrogates(ln).strip()]
+            else:
+                lv = []
+            if lv:
+                out[opt_list_key] = lv
+            else:
+                out.pop(opt_list_key, None)
     if "execution_notes" in out:
         raw_en = out.get("execution_notes")
         if isinstance(raw_en, list):
@@ -925,6 +1178,7 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
 
 def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(node)
+    _load_reports(out)
     out.setdefault("parents", [])
     if not isinstance(out["parents"], list):
         out["parents"] = []
@@ -947,6 +1201,50 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
     if "control_id" in out:
         cid = out.get("control_id")
         out["control_id"] = str(cid).strip() if isinstance(cid, str) and cid.strip() else None
+    if "eval_scope" in out:
+        es = normalize_eval_scope(out.get("eval_scope"))
+        if es:
+            out["eval_scope"] = es
+        else:
+            out.pop("eval_scope", None)
+    if "eval_mode" in out or "environment" in out:
+        em = normalize_eval_mode(out.get("eval_mode") if out.get("eval_mode") is not None else out.get("environment"))
+        if em:
+            out["eval_mode"] = em
+        else:
+            out.pop("eval_mode", None)
+    if "sample_size" in out:
+        ss = out.get("sample_size")
+        if isinstance(ss, (int, float)) and not isinstance(ss, bool) and ss >= 0:
+            out["sample_size"] = int(ss) if float(ss).is_integer() else float(ss)
+        else:
+            out.pop("sample_size", None)
+    if "budget" in out:
+        bv = out.get("budget")
+        if isinstance(bv, dict):
+            out["budget"] = {strip_surrogates(k).strip()[:64]: bv[k] for k in bv if str(k).strip()}
+            if not out["budget"]:
+                out.pop("budget", None)
+        elif isinstance(bv, (int, float)) and not isinstance(bv, bool):
+            out["budget"] = str(bv)
+        elif isinstance(bv, str) and strip_surrogates(bv).strip():
+            out["budget"] = strip_surrogates(bv).strip()[:200]
+        else:
+            out.pop("budget", None)
+    for opt_nk, max_len in (
+        ("eval_method", 260),
+        ("denominator_label", 120),
+        ("withdrawal_reason", 320),
+        ("stop_reason", 320),
+        ("confirmed_at", 64),
+        ("metric_kind", 80),
+    ):
+        if opt_nk in out:
+            nv = strip_surrogates(out.get(opt_nk)).strip()[:max_len]
+            if nv:
+                out[opt_nk] = nv
+            else:
+                out.pop(opt_nk, None)
     if "stats" in out and out["stats"] is not None and not isinstance(out["stats"], dict):
         out["stats"] = None
     if "breakdowns" in out:
@@ -1023,12 +1321,14 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def migrate_v3_to_v4(
+def normalize_state(
     raw: dict[str, Any],
     default_project: str = "project",
     default_title: str = "Experiment Cockpit",
 ) -> dict[str, Any]:
-    """Losslessly migrate a V3 state.json dict to canonical V4 (schema_version=2) format."""
+    """Normalize legacy and current state. SCHEMA_VERSION = 2 is the on-disk
+    format number, independent of the historical V3/V4 product names.
+    """
     if not isinstance(raw, dict):
         raise ValueError("state.json root must be a JSON object")
 
@@ -1112,6 +1412,8 @@ def migrate_v3_to_v4(
     elif "comparison_matrices" in state:
         state["comparison_matrices"] = []
 
+    if isinstance(state.get("overview"), dict):
+        _load_reports(state["overview"])
     if "overview" in state and state["overview"] is not None and not isinstance(state["overview"], dict):
         state["overview"] = None
     elif isinstance(state.get("overview"), dict) and "charter" in state["overview"]:
@@ -1177,3 +1479,7 @@ def prepare_state_for_disk(state: dict[str, Any]) -> dict[str, Any]:
         b.pop("key_change", None)
         b.pop("key_details", None)
     return out
+
+
+# Historical public entry point.
+migrate_v3_to_v4 = normalize_state

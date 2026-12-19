@@ -78,6 +78,62 @@ class TestAdapters(unittest.TestCase):
             self.assertFalse(res["ok"])
             self.assertIn("Invalid", res["error"])
 
+    def test_ssh_adapter_remote_shell_quoting_and_no_injection(self) -> None:
+        """OpenSSH joins remote args with spaces and runs them through remote $SHELL -c.
+
+        Verify SshReadOnlyAdapter.pull_live survives real POSIX `sh -c` execution
+        without breaking JSON decoding or executing shell metacharacters from config.
+        """
+        import subprocess as _sp
+        import sys as _sys
+        from unittest.mock import patch
+
+        tmp = Path(tempfile.mkdtemp(prefix="labtree-test-ssh-shell-"))
+        try:
+            marker = tmp / "pwned_marker"
+            runs_dir = tmp / "runs with space"
+            (runs_dir / "R1").mkdir(parents=True)
+            (runs_dir / "R1" / "summary.json").write_text(
+                json.dumps({"status": "completed", "metrics": {"passed": 3, "total": 4}}),
+                encoding="utf-8",
+            )
+
+            real_run = _sp.run
+
+            def fake_ssh_run(cmd, *, input=None, text=True, capture_output=True, timeout=None, check=False):
+                # Emulate OpenSSH client concatenating args after `<host>` and invoking remote `/bin/sh -c`
+                sep_idx = cmd.index("--")
+                remote_args = cmd[sep_idx + 2 :]
+                remote_cmd = " ".join(remote_args)
+                # Use current python3 executable in case PATH python3 differs
+                if remote_cmd.startswith("python3 "):
+                    remote_cmd = f"{_sys.executable} " + remote_cmd[len("python3 ") :]
+                return real_run(
+                    ["/bin/sh", "-c", remote_cmd],
+                    input=input,
+                    text=text,
+                    capture_output=capture_output,
+                    timeout=timeout,
+                    check=check,
+                )
+
+            # 1. Benign path containing spaces must roundtrip cleanly through remote `sh -c`
+            adapter = SshReadOnlyAdapter(config={"ssh_host": "gpu-box", "remote_runs_dir": str(runs_dir)})
+            with patch("labtree.adapters.ssh_readonly.subprocess.run", side_effect=fake_ssh_run):
+                res = adapter.pull_live({"nodes": []})
+            self.assertTrue(res["ok"], f"Expected ok remote pull, got: {res}")
+            self.assertEqual([d["id"] for d in res["discovered_nodes"]], ["R1"])
+
+            # 2. Malicious shell metacharacters in config must NEVER execute on the remote shell
+            evil_dir = f"$(touch {marker}); `touch {marker}` \"' | touch {marker}"
+            evil_adapter = SshReadOnlyAdapter(config={"ssh_host": "gpu-box", "remote_runs_dir": evil_dir})
+            with patch("labtree.adapters.ssh_readonly.subprocess.run", side_effect=fake_ssh_run):
+                evil_res = evil_adapter.pull_live({"nodes": []})
+            self.assertTrue(evil_res["ok"], f"Probe should parse safely without shell injection: {evil_res}")
+            self.assertFalse(marker.exists(), "Remote shell injection executed!")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
     def test_ssh_adapter_parse_probe_payload(self) -> None:
         adapter = SshReadOnlyAdapter(config={"ssh_host": "gpu-box"})
         state = {

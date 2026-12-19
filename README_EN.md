@@ -33,14 +33,14 @@ Whether you run classic PyTorch sweeps, LLM benchmarks, RL training, or coordina
 - **Abandoned dead ends** that disproved a direction,
 - **Invalidated graveyard runs** (data leaks, broken containers, stitched retries) that silently poison comparisons if not explicitly isolated.
 
-| Dimension | MLflow / W&B / TensorBoard | Ad-hoc Markdown Notes | **🌳 LabTree v0.3** |
+| Dimension | MLflow / W&B / TensorBoard | Ad-hoc Markdown Notes | **🌳 LabTree v0.4** |
 | :--- | :--- | :--- | :--- |
-| **Divergent Hypothesis Tree** | Flat run table + scalar curves | Linear walls of text, stale fast | **Horizontal branch tree** (purpose, changes, takeaway, decision gates) |
+| **Divergent Hypothesis Tree** | Flat run table + scalar curves | Linear walls of text, stale fast | **Horizontal branch tree** (purpose, changes, 6-step reasoning chain, decision gates) |
 | **Paused / Unstarted Ideas** | Only logs executed runs | Buried in chat history or TODOs | **First-class `running` / `planned` / `paused` / `abandoned` branches** |
-| **Any Metric & Multi-Seed Diff** | Heavy backend & manual queries | Copy-pasting tables | **Scalar (`val_loss` lower-is-better) & ratio metrics, 2-Run Diff, `mean ± std`** |
+| **Comparability & Multi-Seed Diff** | Heavy backend & manual queries | Copy-pasting tables, mixed cohorts | **Strict comparability audit, smart cohort picker, 2-Run Diff, `mean ± std`** |
 | **Invalidated Trap Isolation** | Mixed into leaderboard | Forgotten in old commits | **Graveyard myth-busters** ("Old Myth vs Truth" + affected-belief check) |
-| **Multi-Agent Research Memory** | No session handoff protocol | Pollutes repo with `.md` files | **Python SDK + CLI + 7-tool `labtree mcp` + `labtree setup` hooks** |
-| **Setup & Dependencies** | Servers, DBs, accounts, Node builds | None | **0 runtime dependencies** (Python 3.10+ stdlib + vanilla SPA, macOS/Linux) |
+| **Multi-Project & Agent Memory** | No session handoff protocol | Pollutes repo with `.md` files | **Single-port Hub + sandboxed reports + SDK/CLI/7-tool MCP + 20-check `doctor`** |
+| **Setup & Dependencies** | Servers, DBs, accounts, Node builds | None | **0 runtime dependencies** (Python 3.10+ stdlib + modular vanilla SPA, macOS/Linux) |
 
 ---
 
@@ -112,14 +112,21 @@ labtree node invalidate --id LEAKED_NORM --reason "Channel stats leaked val spli
 # Batch-adopt all unadopted discovered runs in one atomic commit
 labtree node adopt --all
 
-# Open the visual cockpit (binds strictly to 127.0.0.1:8765)
-labtree open
+# Atomically update Overview / North-Star / Glossary & link local milestone reports
+labtree cockpit update --headline "M6 Delivery Summary" --report "Full Report=reports/m6/report.html"
+
+# Run 20-check integrity, anti-bloat, cohort consistency & security audit
+labtree doctor
+
+# Manage the single-port multi-project Hub registry & open the cockpit (127.0.0.1:8765)
+labtree projects list
+labtree open --watch
 ```
 
-#### ③ In-Browser Researcher Tools
-- Expand **`+ Log Run`** inside any Branch Drawer to log metrics, params, seeds, and external tracker links (W&B / MLflow / TensorBoard).
-- Use **`Move to Graveyard`** in the Node Drawer to capture Myth vs Truth and surface affected beliefs immediately.
-- In **Metric Compare**, check any 2 runs for a **2-Run Side-by-Side Diff** (metrics, params, failure modes), toggle **Group Seeds** for **`mean ± std (n=k)`**, and toggle Scatter Y-axis between **`0–100%`** and **`Auto`**.
+#### ③ Multi-Project Hub, Handoff Audit & Read-Only Guardrails
+- **Single-Port Multi-Project Hub**: `labtree open` serves all registered repositories under one loopback port (`127.0.0.1:8765`, scoped `/p/<slug>/...` routes) with a keyboard-accessible project switcher and sandboxed local report preview (`/p/<slug>/reports/<path>`).
+- **Handoff Audit & Strict Comparability**: Overview surfaces deterministic **Truth-Sync conflicts** between Overview claims and latest branch state, Latest-vs-Recommended banners, actionable next steps, and missing-field recorder feedback. Metric Compare enforces **comparability gating** on 2-Run Diff, adds a smart cohort picker, multi-seed **`mean ± std (n=k)`**, and Scatter Y-axis **`0–100%` / `Auto`**.
+- **Read-Only by Default (`read_only_ui: true`)**: Manual mutation forms stay hidden to keep agent-tracked cockpits clean; click **🔒 Read-Only / ✏️ Edit** in the topbar or append `?edit=1` to unlock inline **`+ Log Run`** and **`Move to Graveyard`**.
 - Press **`m`** anywhere to open the **Memory & Reflect Drawer** (Beliefs / Recall / Reflect).
 
 ---
@@ -144,10 +151,10 @@ labtree open
 
 <img src="docs/architecture.svg" alt="LabTree Architecture Diagram" width="100%" />
 
-- **Zero-Dependency Engine (`labtree/`)**: Pure Python 3.10+ stdlib (`http.server`, `fcntl`, `json`, `subprocess`, `csv`, `pathlib`).
-- **Single Source of Truth (`labtree/memory.py`)**: Coverage, Pre-flight trap alerts, Hygiene checks, and zero-LLM Reflect packets are computed once on the backend and shared across `/api/state`, `labtree reflect`, MCP, and static exports.
-- **Atomic Persistence (`CockpitStore`)**: Exclusive cross-process `flock`, optimistic CAS `expected_rev`, `mkstemp → fsync → os.replace`, and automatic `.experiments/runtime.json` separation for volatile session locks.
-- **Single-File Offline Export**: `labtree export --out report.html` generates a fully self-contained interactive HTML snapshot.
+- **Zero-Dependency Modular Engine (`labtree/`)**: Pure Python 3.10+ stdlib split into cohesive modules (`storage.py`, `projector.py`, `hub.py`, `registry.py`, `handoff_audit.py`, `doctor.py`, `exporter.py`, `ingest.py`, `init.py`, `memory_diagnostics.py`, `memory_renderers.py`) with automatic hot-reload of `adapters/*.py` and `project.json`.
+- **Modular Vanilla SPA (`labtree/web/`)**: 5 CSS modules + 12 vanilla JS modules with zero build step, backwards-compatible `/static/{styles.css,app.js}` virtual bundles, and single-file self-contained HTML export (`labtree export --out report.html`).
+- **Single Source of Truth (`labtree/memory.py` & `memory_diagnostics.py`)**: Coverage, Pre-flight traps, anti-bloat & cohort hygiene, shell `$` corruption scans, and zero-LLM Reflect packets are computed once on the backend and shared across `/api/state`, `labtree reflect`, `labtree doctor`, MCP, and static exports.
+- **Atomic Persistence (`StateStorage` / `CockpitStore`)**: Exclusive cross-process `flock`, optimistic CAS `expected_rev`, `mkstemp → fsync → os.replace`, and automatic `.experiments/runtime.json` separation for volatile session locks.
 
 ---
 
@@ -160,11 +167,11 @@ To keep agent context compact, v0.3 consolidates `tools/list` into **7 cohesive 
 | MCP Tool | Purpose |
 | :--- | :--- |
 | **`labtree_context`** | Read research context: `brief`, `recall` (BM25 + DAG + Graveyard warnings), `branches`, or `beliefs` |
-| **`labtree_branch`** | Branch tree CRUD: `list`, `create`, `update`, `add_finding`, `delete` |
-| **`labtree_run`** | Run lifecycle: `log`, `update`, `invalidate` (with `affected_beliefs`), `adopt`, `adopt_all` |
+| **`labtree_branch`** | Branch tree CRUD: `list` (compact), `get` (single full), `create`, `update`, `add_finding`, `delete` |
+| **`labtree_run`** | Curated run lifecycle (`<=12` active/branch, same cohort, clean labels): `log`, `update`, `invalidate` (with `affected_beliefs`), `adopt`, `adopt_all` |
 | **`labtree_claim`** | Multi-session coordination: `claim`, `handoff`, `release`, `list` |
-| **`labtree_event`** | Memory & Beliefs: `retain`, `belief_upsert`, `belief_delete`, `belief_list` (auto-redacted) |
-| **`labtree_reflect`** | Zero-LLM reflection packet (graveyard leaks, contradictions, pre-flight, hygiene, coverage) |
+| **`labtree_event`** | Memory, Beliefs & Cockpit metadata: `retain`, `belief_upsert`, `belief_delete`, `belief_list`, `update_cockpit` (auto-redacted) |
+| **`labtree_reflect`** | Zero-LLM reflection packet (graveyard leaks, contradictions, P0 completeness, north-star drift, shell `$` corruptions, pre-flight, coverage) |
 | **`labtree_sync`** | Read-only adapter sync (`pull`) or integrity validation (`doctor`) |
 
 Also exposes 3 read-only resources: `labtree://brief`, `labtree://reflect`, and `labtree://state`.
@@ -214,11 +221,12 @@ labtree setup --mcp
 
 ## 🛡️ Security & Concurrency Guarantees
 
-1. **Loopback-Only Binding**: Strictly rejects non-loopback hosts and validates `Origin` on mutating requests (`403` on cross-origin).
-2. **100% Read-Only Remote Probes**: No `shell=True`, strict host regex disallowing leading `-`, `--` argument separator, and AST-verified read-only remote probe script (`tests/test_adapters.py`).
-3. **Zero Lost Updates**: Cross-process `flock` + optimistic CAS `expected_rev` (HTTP `409` / CLI exit code `2`).
-4. **Memory Defense**: Automatic secret redaction before writing state, audit logs, HTML exports, or hook trackers.
-5. **URL Validation**: `external_url` strictly accepts `http://` and `https://` only. See [SECURITY.md](SECURITY.md).
+1. **Loopback-Only Binding & DNS-Rebinding Defense**: Rejects non-loopback bind hosts, enforces strict loopback `Host` header validation on every request, and validates `Origin`, scoped `X-LabTree-Request`, and `X-LabTree-Project-Uid` on mutating endpoints.
+2. **Sandboxed Local Report Serving**: `/reports/<path>` and `/p/<slug>/reports/<path>` enforce step-by-step `O_NOFOLLOW` `dir_fd` traversal/symlink guards, `Content-Security-Policy: sandbox` (without `allow-same-origin`) on HTML/SVG reports, and strict CORS/CORP scoping for report bundles.
+3. **100% Read-Only Remote Probes**: No `shell=True`, strict host regex disallowing leading `-`, `--` argument separator, hex-encoded remote probe arguments immune to remote shell splitting/injection, and AST-verified read-only remote probe script (`tests/test_adapters.py`).
+4. **Zero Lost Updates**: Cross-process `flock` + optimistic CAS `expected_rev` (HTTP `409` / CLI exit code `2`).
+5. **Memory Defense**: Automatic secret redaction across `state.json`, `runtime.json`, `live_cache.json`, `session_events.jsonl`, `labtree init`, external ledger hints, HTML exports, and hook trackers.
+6. **URL & Report Path Validation**: `external_url` strictly accepts `http://` and `https://`, and report paths forbid traversal or unsafe schemes. See [SECURITY.md](SECURITY.md).
 
 ---
 
@@ -226,7 +234,7 @@ labtree setup --mcp
 
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
-node --check labtree/web/app.js
+for f in labtree/web/js/*.js labtree/web/js/views/*.js; do node --check "$f"; done
 ```
 
 ---

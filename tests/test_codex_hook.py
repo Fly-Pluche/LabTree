@@ -1,8 +1,10 @@
 """Unit tests for the bundled Codex lifecycle hook and idempotent installer."""
 from __future__ import annotations
 
+import concurrent.futures
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -11,10 +13,12 @@ import unittest
 from pathlib import Path
 
 from labtree.adapters.demo import DemoAdapter
+from labtree.hooks.setup import setup_codex
 from labtree.store import CockpitStore, atomic_write_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-HOOK_SCRIPT = REPO_ROOT / "skills" / "labtree-cockpit" / "hooks" / "labtree_writepath_hook.py"
+HOOK_SCRIPT = REPO_ROOT / "labtree" / "hooks" / "writepath_hook.py"
+SKILL_SCRIPT = REPO_ROOT / "skills" / "labtree-cockpit" / "hooks" / "labtree_writepath_hook.py"
 INSTALLER_SCRIPT = REPO_ROOT / "skills" / "labtree-cockpit" / "hooks" / "install_codex_hook.py"
 
 
@@ -22,6 +26,7 @@ def _run_hook(payload: dict) -> dict:
     proc = subprocess.run(
         [sys.executable, str(HOOK_SCRIPT)],
         input=json.dumps(payload, ensure_ascii=False),
+        env={**os.environ, "TMPDIR": str(Path(payload["cwd"]).parent)},
         capture_output=True,
         text=True,
         timeout=10,
@@ -103,6 +108,9 @@ class TestBundledCodexHook(unittest.TestCase):
         })
         self.assertEqual(stop1.get("decision"), "block")
         self.assertIn("labtree retain", stop1["reason"])
+        for keyword in ("labtree log", "labtree branch add-finding", "labtree_run", "labtree_event",
+                        "labtree_branch", '--report "Title=path"', 'MCP `reports`'):
+            self.assertIn(keyword, stop1["reason"])
         self.assertNotIn(fake_sk, stop1["reason"])
 
         # Anti-loop guard #1 (stop_hook_active=True) and #2 (same turn_id reminded latch)
@@ -155,12 +163,42 @@ class TestBundledCodexHook(unittest.TestCase):
             {},
         )
 
-    def test_installer_merges_and_is_idempotent(self) -> None:
+    def test_readonly_and_failed_calls_leave_reminder_pending(self) -> None:
+        base = {"cwd": str(self.repo), "session_id": "audit", "turn_id": "mixed"}
+        post = {**base, "hook_event_name": "PostToolUse"}
+        _run_hook({**post, "tool_name": "Bash", "tool_input": {"command": "python experiments/train_rl.py"}})
+        for tool, action in (
+            ("branch", "list"), ("branch", ""), ("event", "belief_list"), ("sync", "doctor"),
+            ("claim", "list"), ("run", "status"), ("claim", "sessions"), ("event", "beliefs"),
+            ("branch", "branches"), ("event", "brief"), ("event", "recall"),
+        ):
+            _run_hook({**post, "tool_name": "mcp__labtree__labtree_" + tool, "tool_input": {"action": action}})
+        for command in (
+            "branch list", "belief list", "session list", "doctor", "brief", "recall", "reflect", "scan",
+            "branch --dir '/repo with spaces' --json list", "import runs.csv --dry-run",
+        ):
+            _run_hook({**post, "tool_name": "Bash", "tool_input": {"command": "labtree " + command}})
+        _run_hook({**post, "tool_name": "Bash", "tool_input": {"command": "labtree log x"},
+                   "tool_response": {"exit_code": 1}})
+        _run_hook({**post, "tool_name": "labtree_run", "tool_input": {"action": "log"},
+                   "tool_response": {"isError": True}})
+        stop = _run_hook({**base, "hook_event_name": "Stop", "last_assistant_message": "labtree branch list"})
+        self.assertEqual(stop["decision"], "block")
+
+    def test_hook_parity_and_standalone_install(self) -> None:
+        self.assertEqual(HOOK_SCRIPT.read_bytes(), SKILL_SCRIPT.read_bytes())
+        self.assertTrue(os.access(SKILL_SCRIPT, os.X_OK))
         spec = importlib.util.spec_from_file_location("install_codex_hook", INSTALLER_SCRIPT)
         assert spec and spec.loader
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
+        home = self.tmp / "home with spaces"
+        res = mod.install_codex_hook(home)
+        self.assertEqual(res["hooks_json"], str((home / "hooks.json").resolve()))
+        self.assertEqual(setup_codex(home)["added_events"], [])
+        self.assertEqual(Path(res["hook_script"]).read_bytes(), HOOK_SCRIPT.read_bytes())
 
+    def test_installer_merges_and_is_idempotent(self) -> None:
         fake_codex = self.tmp / "fake_codex_home"
         fake_codex.mkdir()
         # Pre-existing user hook must be preserved
@@ -169,18 +207,152 @@ class TestBundledCodexHook(unittest.TestCase):
             encoding="utf-8",
         )
 
-        res1 = mod.install_codex_hook(fake_codex)
+        res1 = setup_codex(fake_codex)
         self.assertTrue(res1["ok"])
         self.assertEqual(set(res1["added_events"]), {"SessionStart", "PostToolUse", "Stop"})
         self.assertTrue((fake_codex / "hooks" / "labtree_writepath_hook.py").is_file())
 
         # Second run is idempotent (no duplicate hook entries)
-        res2 = mod.install_codex_hook(fake_codex)
+        res2 = setup_codex(fake_codex)
         self.assertEqual(res2["added_events"], [])
         cfg = json.loads((fake_codex / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(len(cfg["hooks"]["SessionStart"]), 2)  # original + labtree
         self.assertEqual(len(cfg["hooks"]["PostToolUse"]), 1)
         self.assertEqual(len(cfg["hooks"]["Stop"]), 1)
+
+    def _bootstrap_turn(self, turn_id: str) -> dict:
+        fresh = self.tmp / "uninit_exp_repo"
+        fresh.mkdir(exist_ok=True)
+        return {"cwd": str(fresh.resolve()), "session_id": "s_boot", "turn_id": turn_id}
+
+    def _assert_asks_once(self, base: dict) -> str:
+        stop = {**base, "hook_event_name": "Stop", "stop_hook_active": False}
+        # Check the host guard before the latch can mask it.
+        self.assertEqual(_run_hook({**stop, "stop_hook_active": True}), {})
+        prompt = _run_hook(stop)
+        self.assertEqual(prompt.get("decision"), "block")
+        reason = prompt["reason"]
+        self.assertIn("ask the user first", reason.lower())
+        self.assertIn("before running `labtree init`", reason)
+        self.assertIn("Never silently create `.experiments/` without user confirmation", reason)
+        self.assertIn("LabTree Hub", reason)
+        self.assertIn("http://127.0.0.1:8765", reason)
+        self.assertIn(f'labtree init --dir "{base["cwd"]}" --adapter local_json', reason)
+        self.assertIn("read_only_ui: true", reason)
+        self.assertIn('detail_level: "full"', reason)
+        self.assertEqual(_run_hook(stop), {})
+        self.assertEqual(_run_hook({**stop, "stop_hook_active": True}), {})
+        self.assertFalse((Path(base["cwd"]) / ".experiments").exists())
+        return reason
+
+    def test_zero_touch_bootstrap_on_uninitialized_experiment_repo(self) -> None:
+        base = self._bootstrap_turn("t_boot")
+        post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+        stop = {**base, "hook_event_name": "Stop", "stop_hook_active": False}
+        self.assertEqual(_run_hook({**post, "tool_input": {"command": "pytest tests/"}}), {})
+        self.assertEqual(_run_hook(stop), {})
+
+        # A single run stays silent. Repeating it counts twice but previews only once.
+        cmd = "python3 train_grpo.py --lr 1e-4"
+        run = {**post, "tool_input": {"command": cmd}}
+        self.assertEqual(_run_hook(run), {})
+        self.assertEqual(_run_hook(stop), {})
+        self.assertEqual(_run_hook(run), {})
+        self.assertEqual(self._assert_asks_once(base).count(cmd), 1)
+
+    def test_bootstrap_counts_distinct_scripts_in_a_new_turn(self) -> None:
+        for turn in ("first", "second"):
+            base = self._bootstrap_turn(turn)
+            post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+            _run_hook({**post, "tool_input": {"command": "python3 scripts/train_model.py"}})
+            self.assertEqual(_run_hook({**base, "hook_event_name": "Stop"}), {})
+            _run_hook({**post, "tool_input": {"command": "python3 eval_model.py"}})
+            self._assert_asks_once(base)
+
+    def test_bootstrap_result_writes(self) -> None:
+        for tool, tool_input in (
+            ("Write", {"file_path": "runs/r1/summary.json"}),
+            ("apply_patch", {"input": "*** Add File: runs/r1/metrics.json\n+{}"}),
+            ("Edit", {"path": "queue-status.json"}),
+            ("Bash", {"command": "echo '{}' > 'runs/my run/summary.json'"}),
+            ("exec_command", {"cmd": "python3 train_grpo.py | tee -a runs/r1/metrics.json"}),
+            ("shell", {"command": "printf '{}'>>queue-status.json"}),
+        ):
+            with self.subTest(tool_input=tool_input):
+                base = self._bootstrap_turn(tool)
+                self.assertEqual(_run_hook({**base, "hook_event_name": "PostToolUse", "tool_name": tool,
+                                            "tool_input": tool_input}), {})
+                self._assert_asks_once(base)
+
+    def test_bootstrap_ignores_inputs_deletions_and_failed_writes(self) -> None:
+        base = self._bootstrap_turn("inputs")
+        post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+        for cmd in ("cat runs/r1/summary.json", "cat metrics.json | tee copy.txt",
+                    "echo 'example > summary.json'", "cp queue-status.json backup.json",
+                    "python3 train_grpo.py --input runs/r1/metrics.json > train.log"):
+            _run_hook({**post, "tool_input": {"command": cmd}})
+        _run_hook({**post, "tool_input": {"command": "echo '{}' > metrics.json"}, "tool_response": {"exit_code": 1}})
+        _run_hook({**post, "tool_name": "apply_patch", "tool_input": "*** Delete File: runs/r1/metrics.json"})
+        self.assertEqual(_run_hook({**base, "hook_event_name": "Stop"}), {})
+
+    def test_bootstrap_chained_shell_subcommands(self) -> None:
+        for idx, cmd in enumerate((
+            "python3 train.py && python3 eval.py",
+            "python3 train_model.py; python3 eval_model.py",
+            "python3 train.py\npython3 eval.py",
+            "python3 train.py || python3 eval.py",
+        )):
+            with self.subTest(chained=cmd):
+                base = self._bootstrap_turn(f"chain_{idx}")
+                post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+                self.assertEqual(_run_hook({**post, "tool_input": {"command": cmd}}), {})
+                self._assert_asks_once(base)
+
+        for idx, cmd in enumerate((
+            "cd src && python3 train.py",
+            'python3 train.py --note "a; b && c"',
+            "python3 train.py > train.log 2>&1",
+            "pytest tests/ && python3 train.py",
+        )):
+            with self.subTest(single=cmd):
+                base = self._bootstrap_turn(f"single_chain_{idx}")
+                post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+                self.assertEqual(_run_hook({**post, "tool_input": {"command": cmd}}), {})
+                self.assertEqual(_run_hook({**base, "hook_event_name": "Stop", "stop_hook_active": False}), {})
+
+    def test_bootstrap_without_turn_id_resets_cleanly_on_stop(self) -> None:
+        fresh = self.tmp / "uninit_no_turn_id"
+        fresh.mkdir()
+        base = {"cwd": str(fresh.resolve()), "session_id": "s_noturn"}
+        post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+        stop = {**base, "hook_event_name": "Stop", "stop_hook_active": False}
+
+        # Separate one-off turns without turn_id must NOT accumulate across Stop.
+        _run_hook({**post, "tool_input": {"command": "python3 train.py"}})
+        self.assertEqual(_run_hook(stop), {})
+        _run_hook({**post, "tool_input": {"command": "python3 eval.py"}})
+        self.assertEqual(_run_hook(stop), {})
+
+        # A multi-run turn triggers once, stays silent on repeat Stop, and does not silence future turns.
+        _run_hook({**post, "tool_input": {"command": "python3 train.py && python3 eval.py"}})
+        self._assert_asks_once(base)
+
+        # Later multi-run turn without turn_id still triggers cleanly.
+        _run_hook({**post, "tool_input": {"command": "python3 scripts/train_model.py"}})
+        _run_hook({**post, "tool_input": {"command": "python3 scripts/eval_model.py"}})
+        self._assert_asks_once(base)
+
+    def test_concurrent_tracker_writes_preserve_counts(self) -> None:
+        base = self._bootstrap_turn("t_concurrent")
+        post = {**base, "hook_event_name": "PostToolUse", "tool_name": "Bash"}
+        cmds = [f"python3 eval_run_{i}.py --seed {i}" for i in range(6)]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(
+                lambda c: _run_hook({**post, "tool_input": {"command": c}}),
+                cmds,
+            ))
+        self.assertTrue(all(r == {} for r in results))
+        self._assert_asks_once(base)
 
 
 if __name__ == "__main__":

@@ -2,17 +2,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from ..adapter import GenericAdapter
+from ..paths import utc_now_iso
 
 _DEMO_STATE_PATH = Path(__file__).resolve().parent / "demo_state.json"
-
-
-def _utc_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def _hydrate_stamps(obj: Any, stamp: str, date_str: str) -> Any:
@@ -79,7 +75,7 @@ class DemoAdapter(GenericAdapter):
         return meta
 
     def default_state(self) -> dict[str, Any]:
-        stamp = _utc_iso()
+        stamp = utc_now_iso()
         raw = json.loads(_DEMO_STATE_PATH.read_text(encoding="utf-8"))
         return _hydrate_stamps(raw, stamp, stamp[:10])
 
@@ -88,7 +84,7 @@ class DemoAdapter(GenericAdapter):
         completed = min(50, 22 + self._tick * 4)
         clean_pass = min(completed, 10 + self._tick * 2)
         status = "completed" if completed >= 50 else "running"
-        now = _utc_iso()
+        now = utc_now_iso()
 
         known_ids = {str(n.get("id")) for n in (state.get("nodes") or []) if isinstance(n, dict)}
         discovered = []
@@ -174,7 +170,7 @@ class DemoAdapter(GenericAdapter):
                 "kind": "decision",
                 "summary": "Verify whether empty patches on 30m limit stem from max_output_tokens=8192 truncation",
                 "rationale": "6/6 early-stop empty patches ended with finish_reason='length'",
-                "at": _utc_iso(),
+                "at": utc_now_iso(),
                 "suggested_branch_id": "br_budget",
             },
             {
@@ -182,7 +178,7 @@ class DemoAdapter(GenericAdapter):
                 "kind": "plan",
                 "summary": "Evaluate turn-2 confidence gate once local 27B uncapped ceiling is measured",
                 "rationale": "Avoid escalating easy tasks when thinking budget alarm is removed",
-                "at": _utc_iso(),
+                "at": utc_now_iso(),
                 "suggested_branch_id": "br_router_v2",
             },
         ]

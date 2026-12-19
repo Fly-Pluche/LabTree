@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "labtree"
-version = "0.3.0"
+version = "0.4.0"
 description = "Zero-dependency Research Memory, visual experiment branch tree & multi-agent cockpit (Python SDK + CLI + stdio MCP)"
 readme = "README_EN.md"
 license = "MIT"
@@ -53,8 +53,9 @@ include = ["labtree*"]
 [tool.setuptools.package-data]
 labtree = [
   "web/*.html",
-  "web/*.css",
-  "web/*.js",
+  "web/css/*.css",
+  "web/js/*.js",
+  "web/js/views/*.js",
   "adapters/*.json",
   "hooks/*.py",
   "py.typed",

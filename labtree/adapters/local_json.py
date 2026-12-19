@@ -1,18 +1,13 @@
 """LocalJsonAdapter: reads local run summary JSONs & optional .experiment-ledger hints (strictly read-only)."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import time
 from typing import Any
 
 from ..adapter import GenericAdapter
-
-
-def _utc_iso(ts: float | None = None) -> str:
-    dt = datetime.fromtimestamp(ts, tz=timezone.utc) if ts is not None else datetime.now(timezone.utc)
-    return dt.isoformat(timespec="seconds").replace("+00:00", "Z")
+from ..paths import read_ledger_hints, utc_now_iso
 
 
 def _read_json_safe(path: Path) -> dict[str, Any] | None:
@@ -65,7 +60,7 @@ class LocalJsonAdapter(GenericAdapter):
                 run_dir = jf.parent
                 raw_id = str(data.get("id") or run_dir.name).strip()
                 mapped_id = known_keys.get(raw_id) or known_keys.get(run_dir.name) or raw_id
-                mtime_iso = _utc_iso(jf.stat().st_mtime)
+                mtime_iso = utc_now_iso(jf.stat().st_mtime)
 
                 metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
                 if not metrics:
@@ -106,7 +101,7 @@ class LocalJsonAdapter(GenericAdapter):
         duration_ms = int((time.monotonic() - t0) * 1000)
         return {
             "ok": True,
-            "fetched_at": _utc_iso(),
+            "fetched_at": utc_now_iso(),
             "duration_ms": duration_ms,
             "host": meta.get("remote_label") or "local",
             "error": None,
@@ -117,44 +112,4 @@ class LocalJsonAdapter(GenericAdapter):
         }
 
     def read_external_hints(self, state: dict[str, Any]) -> list[dict[str, Any]]:
-        base = self.base_dir or Path.cwd()
-        cfg_path = self.config.get("external_ledger_path")
-        if cfg_path:
-            p = (base / str(cfg_path)).resolve() if not Path(str(cfg_path)).is_absolute() else Path(str(cfg_path))
-        else:
-            p = (base.parent / ".experiment-ledger" / "events.jsonl").resolve()
-        if not p.is_file():
-            return []
-
-        hints: list[dict[str, Any]] = []
-        try:
-            lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-        except OSError:
-            return []
-
-        for raw in lines[-30:]:
-            raw = raw.strip()
-            if not raw:
-                continue
-            try:
-                ev = json.loads(raw)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            kind = str(ev.get("kind") or "")
-            if kind not in ("plan", "decision", "claim", "run", "result"):
-                continue
-            summary = str(ev.get("summary") or "").strip()
-            if not summary:
-                continue
-            hints.append({
-                "id": str(ev.get("id") or ""),
-                "kind": kind,
-                "summary": summary,
-                "rationale": str(ev.get("rationale") or ""),
-                "at": str(ev.get("at") or ev.get("recorded_at") or ""),
-                "source": str((ev.get("source") or {}).get("path") or "") if isinstance(ev.get("source"), dict) else "",
-                "next": ev.get("next") if isinstance(ev.get("next"), list) else [],
-            })
-        return hints[-20:]
+        return read_ledger_hints(self.base_dir, self.config)

@@ -5,7 +5,9 @@ Runs purely on Python stdlib regexes before persisting Research Memory records
 """
 from __future__ import annotations
 
+import copy
 import re
+from collections.abc import Iterator
 from typing import Any
 
 # Structural identifier/timestamp/path fields that should never be mangled as secrets.
@@ -39,8 +41,6 @@ DEFAULT_SKIP_KEYS = frozenset({
     "priority",
     "view_kind",
     "harness",
-    "action",
-    "kind",
 })
 
 # High-precision patterns ordered from most specific (multi-line blocks & typed tokens)
@@ -129,69 +129,40 @@ def redact_text(text: str) -> tuple[str, int]:
     return out, total
 
 
-def redact_obj(
-    obj: Any,
-    *,
-    skip_keys: frozenset[str] = DEFAULT_SKIP_KEYS,
-) -> tuple[Any, int]:
-    """Recursively redact secret patterns inside strings of dicts/lists.
+def _strings(
+    obj: Any, skip_keys: frozenset[str], path: str = "",
+) -> Iterator[tuple[Any, Any, str, str]]:
+    """Yield mutable slots and their paths, skipping only structural string values."""
+    if isinstance(obj, str):
+        yield None, None, obj, path
+    elif isinstance(obj, (dict, list)):
+        is_dict = isinstance(obj, dict)
+        for key, value in (obj.items() if is_dict else enumerate(obj)):
+            child = (f"{path}.{key}" if path else str(key)) if is_dict else f"{path}[{key}]"
+            if isinstance(value, str):
+                if not is_dict or key not in skip_keys:
+                    yield obj, key, value, child
+            elif isinstance(value, (dict, list)):
+                yield from _strings(value, skip_keys, child)
 
-    Returns (sanitized_copy, total_redactions). Non-container values are returned as-is.
-    """
+
+def redact_obj(obj: Any, *, skip_keys: frozenset[str] = DEFAULT_SKIP_KEYS) -> tuple[Any, int]:
+    """Return a sanitized, independent copy and the number of replacements."""
     if isinstance(obj, str):
         return redact_text(obj)
-    if isinstance(obj, list):
-        total = 0
-        out_list: list[Any] = []
-        for item in obj:
-            cleaned, n = redact_obj(item, skip_keys=skip_keys)
-            out_list.append(cleaned)
-            total += n
-        return out_list, total
-    if isinstance(obj, dict):
-        total = 0
-        out_dict: dict[str, Any] = {}
-        for k, v in obj.items():
-            if isinstance(k, str) and k in skip_keys:
-                out_dict[k] = v
-                continue
-            cleaned, n = redact_obj(v, skip_keys=skip_keys)
-            out_dict[k] = cleaned
-            total += n
-        return out_dict, total
-    return obj, 0
+    result = copy.deepcopy(obj)
+    return result, redact_inplace(result, skip_keys=skip_keys)
 
 
-def redact_inplace(
-    obj: Any,
-    *,
-    skip_keys: frozenset[str] = DEFAULT_SKIP_KEYS,
-) -> int:
-    """Recursively redact secret strings in-place inside mutable dicts/lists.
-
-    Returns total number of redactions applied.
-    """
+def redact_inplace(obj: Any, *, skip_keys: frozenset[str] = DEFAULT_SKIP_KEYS) -> int:
+    """Redact strings inside mutable containers and count replacements."""
     total = 0
-    if isinstance(obj, list):
-        for i, item in enumerate(obj):
-            if isinstance(item, str):
-                cleaned, n = redact_text(item)
-                if n:
-                    obj[i] = cleaned
-                    total += n
-            elif isinstance(item, (dict, list)):
-                total += redact_inplace(item, skip_keys=skip_keys)
-    elif isinstance(obj, dict):
-        for k, v in list(obj.items()):
-            if isinstance(k, str) and k in skip_keys:
-                continue
-            if isinstance(v, str):
-                cleaned, n = redact_text(v)
-                if n:
-                    obj[k] = cleaned
-                    total += n
-            elif isinstance(v, (dict, list)):
-                total += redact_inplace(v, skip_keys=skip_keys)
+    for parent, key, value, _ in _strings(obj, skip_keys):
+        if parent is not None:
+            cleaned, n = redact_text(value)
+            if n:
+                parent[key] = cleaned
+                total += n
     return total
 
 
@@ -205,28 +176,59 @@ def scan_secrets(
     """Non-destructively scan a JSON-like object for unredacted secret patterns."""
     findings: list[dict[str, str]] = []
 
-    def _walk(cur: Any, path: str) -> None:
-        if len(findings) >= limit:
-            return
-        if isinstance(cur, str):
-            for name, pattern, _repl in SECRET_PATTERNS:
-                if pattern.search(cur):
+    if limit > 0:
+        for _, _, value, path in _strings(obj, skip_keys, prefix):
+            for name, pattern, _ in SECRET_PATTERNS:
+                if pattern.search(value):
                     findings.append({"path": path or "$", "rule": name})
                     if len(findings) >= limit:
-                        return
-        elif isinstance(cur, list):
-            for idx, item in enumerate(cur):
-                _walk(item, f"{path}[{idx}]")
-                if len(findings) >= limit:
-                    return
-        elif isinstance(cur, dict):
-            for k, v in cur.items():
-                if isinstance(k, str) and k in skip_keys:
-                    continue
-                child = f"{path}.{k}" if path else str(k)
-                _walk(v, child)
-                if len(findings) >= limit:
-                    return
-
-    _walk(obj, prefix)
+                        return findings
     return findings
+
+
+# High-precision patterns catching accidental zsh/bash double-quoted `$0`/`$1`..`$9`
+# variable expansion inside currency strings (e.g. "$0.804" -> "zsh.804", "$4.274" -> ".274").
+SHELL_CORRUPTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    (
+        "shell_dollar0_expansion",
+        re.compile(r"(?<![A-Za-z0-9_/])(?:zsh|bash|dash|ksh)\.\d+(?!\w)"),
+    ),
+    (
+        "stripped_usd_leading_digit",
+        re.compile(
+            r"(?:云费|费用|成本|实付|谷价|谷时|单价|花费|预算|均费|总费|花约|降本至约|"
+            r"actual|offpeak|known_offpeak|cloud_usd|cost|spend|price)"
+            r"\s*(?:为|均为|达|约|[:=：])?\s*\.\d{2,4}\*?(?!\d)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "paren_stripped_usd_digit",
+        re.compile(r"[（(，,]\s*\.\d{3,4}\*?[）)]"),
+    ),
+]
+
+
+def scan_shell_corruption(
+    obj: Any,
+    *,
+    prefix: str = "",
+    skip_keys: frozenset[str] = DEFAULT_SKIP_KEYS,
+    limit: int = 20,
+) -> list[dict[str, str]]:
+    """Detect likely shell `$0`/`$N` expansion corruptions in persisted or incoming text."""
+    hits: list[dict[str, str]] = []
+    if limit <= 0:
+        return hits
+    for _, _, value, path in _strings(obj, skip_keys, prefix):
+        for name, pattern in SHELL_CORRUPTION_PATTERNS:
+            m = pattern.search(value)
+            if m:
+                hits.append({
+                    "path": path or "$",
+                    "rule": name,
+                    "snippet": m.group(0).strip()[:60],
+                })
+                if len(hits) >= limit:
+                    return hits
+    return hits

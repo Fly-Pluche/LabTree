@@ -27,7 +27,7 @@ jobs:
           python -m pip install --upgrade pip setuptools wheel
           python -m pip wheel --no-deps --no-build-isolation . -w dist
           python -m pip install --force-reinstall --no-deps dist/labtree-*.whl
-          python -c "import labtree, pathlib; p = pathlib.Path(labtree.__file__).parent; assert (p/'adapters'/'demo_state.json').is_file(); assert (p/'hooks'/'writepath_hook.py').is_file(); assert (p/'web'/'index.html').is_file(); assert (p/'py.typed').is_file(); print('Wheel package-data OK:', labtree.__version__)"
+          cd /tmp && python -c "import labtree, pathlib; from labtree.exporter import WEB_CSS_FILES, WEB_JS_FILES; p = pathlib.Path(labtree.__file__).parent; assert (p/'adapters'/'demo_state.json').is_file(); assert (p/'hooks'/'writepath_hook.py').is_file(); assert (p/'web'/'index.html').is_file(); assert (p/'py.typed').is_file(); assert all((p/'web'/f).is_file() for f in (*WEB_CSS_FILES, *WEB_JS_FILES)); print('Wheel package-data OK:', labtree.__version__, p)"
 
       - name: Run unit, SDK, importer, MCP, concurrency & AST security test suite
         run: python -m unittest discover -s tests -p "test_*.py" -v
@@ -42,4 +42,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: node --check labtree/web/app.js
+      - run: |
+          for f in labtree/web/js/*.js labtree/web/js/views/*.js; do
+            node --check "$f"
+          done

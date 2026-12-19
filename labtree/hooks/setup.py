@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import stat
 from pathlib import Path
@@ -39,7 +40,7 @@ def _install_hook_into_config(
         raise FileNotFoundError(f"Bundled hook script not found: {src_script}")
 
     dest_script = hooks_dir / HOOK_INSTALL_NAME
-    command_str = f"python3 {dest_script}"
+    command_str = f"python3 {shlex.quote(str(dest_script))}"
 
     existing: dict[str, Any] = {}
     if config_json_path.is_file():
@@ -103,6 +104,7 @@ def setup_codex(codex_home: Path | None = None, *, dry_run: bool = False) -> dic
         config_json_path=home / "hooks.json",
         dry_run=dry_run,
     )
+    res["hooks_json"] = res["config_file"]
     res["target"] = "codex"
     res["next_step"] = "Open interactive Codex and run `/hooks` once to trust and enable the hooks."
     return res

@@ -73,7 +73,7 @@ class TestMemoryAndRedaction(unittest.TestCase):
         sec_chk = next(c for c in diag["checks"] if c["name"] == "secret_hygiene")
         self.assertEqual(sec_chk["status"], "ok")
 
-        # If a secret is manually injected bypassing store, scan_secrets & doctor flag it
+        # Doctor secret_hygiene flags manually injected secrets in state.json AND live_cache.json
         raw = json.loads(self.store.state_path.read_text(encoding="utf-8"))
         raw["north_star"]["latest_pivot"] = f"Manual edit leaked {fake_sk}"
         self.store.state_path.write_text(json.dumps(raw), encoding="utf-8")
@@ -81,6 +81,32 @@ class TestMemoryAndRedaction(unittest.TestCase):
         diag2 = self.store.diagnose()
         sec_chk2 = next(c for c in diag2["checks"] if c["name"] == "secret_hygiene")
         self.assertEqual(sec_chk2["status"], "warn")
+
+        # save_live must scrub secrets before writing live_cache.json
+        self.store.save_live({
+            "ok": True,
+            "host": "local",
+            "error": f"Auth failed with Bearer {fake_sk}",
+            "queues": [{"id": "q1", "current_task": f"key={fake_gh}"}],
+            "discovered_nodes": [{"id": "N_LEAK", "title": f"leaked {fake_sk}"}],
+        })
+        raw_live_txt = self.store.live_path.read_text(encoding="utf-8")
+        self.assertNotIn(fake_sk, raw_live_txt)
+        self.assertNotIn(fake_gh, raw_live_txt)
+
+        # Clean state.json so only live_cache.json has a secret, then verify projector scrubs it and doctor flags it
+        raw["north_star"]["latest_pivot"] = "clean"
+        self.store.state_path.write_text(json.dumps(raw), encoding="utf-8")
+        self.store.live_path.write_text(
+            json.dumps({"ok": True, "queues": [{"id": "q2", "current_task": f"Bearer {fake_sk}"}]}),
+            encoding="utf-8",
+        )
+        merged_txt = json.dumps(self.store.get_merged_payload())
+        self.assertNotIn(fake_sk, merged_txt)
+        diag3 = self.store.diagnose()
+        sec_chk3 = next(c for c in diag3["checks"] if c["name"] == "secret_hygiene")
+        self.assertEqual(sec_chk3["status"], "warn")
+        self.assertIn("live_cache", sec_chk3["detail"])
 
     def test_belief_evolution_lifecycle_and_cas(self) -> None:
         rev0 = self.store.read_state()["rev"]

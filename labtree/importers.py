@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -200,6 +201,18 @@ def _row_to_run_record(
         "metrics": metrics,
         "params": params,
     }
+    for key in ("timestamp", "stage", "parents", "caveats"):
+        col = _pick_col(headers, None, (key,))
+        if not col or row[col] in (None, ""):
+            continue
+        value = row[col]
+        if key in ("parents", "caveats"):
+            if isinstance(value, str):
+                value = re.split(r"[,;]" if key == "parents" else r"[;\r\n]", value)
+            if isinstance(value, list):
+                rec[key] = [str(v).strip() for v in value if str(v).strip()]
+        else:
+            rec[key] = str(value).strip()
     if c_title and row.get(c_title):
         rec["title"] = str(row[c_title]).strip()
         rec["plain_name"] = str(row[c_title]).strip()
@@ -248,9 +261,8 @@ def _parse_jsonl(path: Path, **opts: Any) -> list[dict[str, Any]]:
     return records
 
 
-def _parse_hydra_dir(root: Path, *, default_branch: str | None = None) -> list[dict[str, Any]]:
+def _parse_hydra_dir(root: Path, hydra_dirs: list[Path], *, default_branch: str | None = None) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    hydra_dirs = sorted(p.parent for p in root.rglob(".hydra") if p.is_dir())
     for idx, run_dir in enumerate(hydra_dirs, start=1):
         hydra_meta = run_dir / ".hydra"
         params: dict[str, Any] = {}
@@ -305,18 +317,29 @@ def _parse_hydra_dir(root: Path, *, default_branch: str | None = None) -> list[d
     return records
 
 
-def _parse_json_glob(root: Path, glob_pattern: str, **opts: Any) -> list[dict[str, Any]]:
+def _parse_json_glob(
+    root: Path, glob_pattern: str, *, errors: list[str], **opts: Any,
+) -> list[dict[str, Any]]:
     records: list[dict[str, Any]] = []
-    files = sorted(p for p in root.glob(glob_pattern) if p.is_file())
+    literal = root / glob_pattern
+    files = [literal] if literal.is_file() else sorted(p for p in root.glob(glob_pattern) if p.is_file())
     for idx, fpath in enumerate(files, start=1):
         try:
-            obj = json.loads(fpath.read_text(encoding="utf-8", errors="ignore"))
-        except (OSError, json.JSONDecodeError):
+            obj = json.loads(fpath.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            errors.append(f"{fpath}: {exc}")
             continue
         if isinstance(obj, list):
+            prefix = "_".join(fpath.relative_to(root).with_suffix("").parts)
+            if prefix in ("summary", "metrics", "results"):
+                prefix = f"{fpath.parent.name}_{prefix}"
+            if len(prefix) > 52 or re.search(r"[^a-zA-Z0-9_.-]", prefix):
+                # Keep a distinct suffix after the store sanitizes and truncates run IDs.
+                digest = hashlib.sha256(prefix.encode()).hexdigest()[:10]
+                prefix = f"{prefix[:40]}_{digest}"
             for sub_idx, item in enumerate(obj, start=1):
                 if isinstance(item, dict):
-                    records.append(_row_to_run_record(item, row_idx=sub_idx, default_prefix=fpath.stem, **opts))
+                    records.append(_row_to_run_record(item, row_idx=sub_idx, default_prefix=prefix, **opts))
         elif isinstance(obj, dict):
             row = dict(obj)
             if not any(k in row for k in _ID_CANDIDATES):
@@ -359,15 +382,16 @@ def import_runs(
     source_kind = "unknown"
     records: list[dict[str, Any]] = []
 
-    if any(ch in src_str for ch in "*?[]"):
-        # Glob string relative to cwd or parent
-        p_obj = Path(src_str)
-        if p_obj.is_absolute():
-            anchor = Path(p_obj.anchor)
-            rel_pat = str(p_obj.relative_to(anchor))
-            records = _parse_json_glob(anchor, rel_pat, **opts)
-        else:
-            records = _parse_json_glob(Path.cwd(), src_str, **opts)
+    errors: list[str] = []
+    if not src_path.exists() and any(ch in str(src_path) for ch in "*?[]"):
+        root = Path(src_path.anchor or ".")
+        parts = src_path.relative_to(root).parts
+        for part in parts:
+            if any(ch in part for ch in "*?[]") and not (root / part).is_dir():
+                break
+            root /= part
+        pattern = str(src_path.relative_to(root))
+        records = _parse_json_glob(root, pattern, errors=errors, **opts)
         source_kind = "json_glob"
     elif src_path.is_file():
         suf = src_path.suffix.lower()
@@ -379,26 +403,27 @@ def import_runs(
             records = _parse_jsonl(src_path, **opts)
         elif suf == ".json":
             source_kind = "json"
-            records = _parse_json_glob(src_path.parent, src_path.name, **opts)
+            records = _parse_json_glob(src_path.parent, src_path.name, errors=errors, **opts)
         else:
             raise ValidationError(f"Unsupported file format for import: {src_path.name}")
     elif src_path.is_dir():
-        has_hydra = any(src_path.rglob(".hydra"))
-        if has_hydra and not glob_pattern:
+        hydra_dirs = [] if glob_pattern else sorted(p.parent for p in src_path.rglob(".hydra") if p.is_dir())
+        if hydra_dirs:
             source_kind = "hydra"
-            records = _parse_hydra_dir(src_path, default_branch=branch_id)
+            records = _parse_hydra_dir(src_path, hydra_dirs, default_branch=branch_id)
         else:
             source_kind = "json_glob"
             pat = glob_pattern or "**/summary.json"
-            records = _parse_json_glob(src_path, pat, **opts)
+            records = _parse_json_glob(src_path, pat, errors=errors, **opts)
             if not records and not glob_pattern:
-                records = _parse_json_glob(src_path, "**/metrics.json", **opts)
+                records = _parse_json_glob(src_path, "**/metrics.json", errors=errors, **opts)
     else:
         raise ValidationError(f"Import source does not exist: {source}")
 
     if dry_run:
         return {
-            "ok": True,
+            "ok": not errors,
+            "errors": errors,
             "dry_run": True,
             "source": str(source),
             "source_kind": source_kind,
@@ -414,7 +439,11 @@ def import_runs(
         if session_id:
             body["session_id"] = session_id
         body.setdefault("harness", "cli")
-        res = store.log_run(body)
+        try:
+            res = store.log_run(body, include_data=False)
+        except (ValueError, KeyError, TypeError) as exc:
+            errors.append(f"{rec.get('id')}: {exc}")
+            continue
         last_rev = res["rev"]
         nid = res["node"]["id"]
         if res.get("created"):
@@ -423,12 +452,13 @@ def import_runs(
             updated_ids.append(nid)
 
     return {
-        "ok": True,
+        "ok": not errors,
+        "errors": errors,
         "dry_run": False,
         "source": str(source),
         "source_kind": source_kind,
         "rev": last_rev,
-        "count": len(records),
+        "count": len(created_ids) + len(updated_ids),
         "created": len(created_ids),
         "updated": len(updated_ids),
         "created_ids": created_ids,

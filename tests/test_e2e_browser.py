@@ -9,6 +9,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from labtree.cli import main as cli_main
 from labtree.server import create_server
@@ -33,7 +34,7 @@ def _launch_browser(pw):
 class TestBrowserE2E(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="labtree-e2e-"))
-        with contextlib.redirect_stdout(io.StringIO()):
+        with patch.dict("os.environ", LABTREE_NO_REGISTRY="1"), contextlib.redirect_stdout(io.StringIO()):
             rc = cli_main(["init", "--dir", str(self.tmp), "--in-place", "--adapter", "demo", "--json"])
         if rc != 0:
             raise RuntimeError("Failed to initialize demo cockpit")
@@ -46,6 +47,32 @@ class TestBrowserE2E(unittest.TestCase):
         self.srv.shutdown()
         self.srv.server_close()
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _audit_topbar(self, page):
+        for vw, vh in ((756, 900), (1440, 900), (1920, 1080)):
+            page.set_viewport_size({"width": vw, "height": vh})
+            page.wait_for_timeout(80)
+            tb_audit = page.evaluate("""() => {
+                const docOverflow = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
+                const btns = [...document.querySelectorAll('.topbar button, .topbar .freshness, .topbar .brand-title')].filter((el) => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                });
+                const overlaps = [];
+                for (let i = 0; i < btns.length; i++) {
+                    const a = btns[i].getBoundingClientRect();
+                    for (let j = i + 1; j < btns.length; j++) {
+                        const b = btns[j].getBoundingClientRect();
+                        const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+                        const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+                        if (ox > 2 && oy > 2) overlaps.push(`${btns[i].id || btns[i].textContent.trim()} vs ${btns[j].id || btns[j].textContent.trim()}`);
+                    }
+                }
+                return { docOverflow, overlaps };
+            }""")
+            self.assertLessEqual(tb_audit["docOverflow"], 2, f"Doc overflow at {vw}x{vh}: {tb_audit}")
+            self.assertEqual(tb_audit["overlaps"], [], f"Topbar overlap at {vw}x{vh}: {tb_audit}")
+        page.set_viewport_size({"width": 1440, "height": 900})
 
     def test_demo_ui_v03_ux_diff_memory_log_invalidate_and_export(self) -> None:
         with sync_playwright() as pw:
@@ -60,6 +87,12 @@ class TestBrowserE2E(unittest.TestCase):
             page.on("pageerror", lambda e: page_errors.append(str(e)))
             page.on("response", lambda r: failed_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
 
+            page.route("**/api/projects", lambda route: route.fulfill(json={
+                "ok": True, "default_slug": "demo", "projects": [
+                    {"slug": "demo", "title": "Demo Cockpit " * 8, "running_queues": 1, "rev": 1},
+                    {"slug": "other", "title": "Other", "rev": 2},
+                ],
+            }))
             page.goto(self.url, wait_until="networkidle")
             page.wait_for_selector(".branch-card")
 
@@ -72,6 +105,31 @@ class TestBrowserE2E(unittest.TestCase):
             nav_box = page.locator(".nav-tabs").bounding_box()
             tb_box = page.locator(".toolbar").bounding_box()
             self.assertLessEqual(nav_box["x"] + nav_box["width"], tb_box["x"] + 0.5, f"Topbar overlap: {nav_box} vs {tb_box}")
+
+            toggle = page.locator("[data-toggle-edit-mode]")
+            self.assertTrue(toggle.is_visible())
+            self.assertEqual(toggle.inner_text(), "🔒 Read-Only")
+            self.assertTrue(page.locator("body.is-readonly-ui").count())
+            for selector in ("#btn-top-new-branch", "[data-edit-branch]", "[data-delete-branch]",
+                             "[data-fork-branch]", "[data-toggle-branch-hl]"):
+                self.assertEqual(page.locator(selector + ":visible").count(), 0)
+            page.keyboard.press("n")
+            self.assertFalse(page.locator("#drawer.open").count())
+            self._audit_topbar(page)
+            page.locator(".branch-card .bc-title").first.click()
+            page.wait_for_selector("#drawer.open")
+            self.assertFalse(page.locator("#branch-log-run-fold:visible, #btn-bi-edit:visible").count())
+            toggle.click()
+            self.assertFalse(page.locator("body.is-readonly-ui").count())
+            self.assertTrue(page.locator("#btn-top-new-branch").is_visible())
+            self.assertTrue(page.locator("#branch-log-run-fold").is_visible())
+            self.assertTrue(page.locator("#btn-bi-edit").is_visible())
+            toggle.click()
+            self.assertTrue(page.locator("body.is-readonly-ui").count())
+            self.assertFalse(page.locator("#branch-log-run-fold:visible").count())
+            page.goto(self.url + "?edit=1", wait_until="networkidle")
+            self.assertTrue(page.locator("#btn-top-new-branch").is_visible())
+            self._audit_topbar(page)
 
             # 2. Dual theme toggle via hotkey 't' + reload persistence
             page.keyboard.press("t")
@@ -263,30 +321,7 @@ class TestBrowserE2E(unittest.TestCase):
 
             # 15. Zero topbar overlap & zero horizontal overflow across 756 / 1440 / 1920
             page.keyboard.press("1")
-            for vw, vh in ((756, 900), (1440, 900), (1920, 1080)):
-                page.set_viewport_size({"width": vw, "height": vh})
-                page.wait_for_timeout(80)
-                tb_audit = page.evaluate("""() => {
-                    const docOverflow = Math.max(0, document.documentElement.scrollWidth - document.documentElement.clientWidth);
-                    const btns = [...document.querySelectorAll('.topbar .toolbar > button, .topbar .nav-tabs button')].filter((el) => {
-                        const r = el.getBoundingClientRect();
-                        return r.width > 0 && r.height > 0;
-                    });
-                    const overlaps = [];
-                    for (let i = 0; i < btns.length; i++) {
-                        const a = btns[i].getBoundingClientRect();
-                        for (let j = i + 1; j < btns.length; j++) {
-                            const b = btns[j].getBoundingClientRect();
-                            const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
-                            const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-                            if (ox > 2 && oy > 2) overlaps.push(`${btns[i].id || btns[i].textContent.trim()} vs ${btns[j].id || btns[j].textContent.trim()}`);
-                        }
-                    }
-                    return { docOverflow, overlaps };
-                }""")
-                self.assertLessEqual(tb_audit["docOverflow"], 2, f"Doc overflow at {vw}x{vh}: {tb_audit}")
-                self.assertEqual(tb_audit["overlaps"], [], f"Topbar overlap at {vw}x{vh}: {tb_audit}")
-            page.set_viewport_size({"width": 1440, "height": 900})
+            self._audit_topbar(page)
 
             # 15b. Auto-Sync: foreground focus/visibility refresh + edit-safe deferring without losing form input
             page.keyboard.press("1")
@@ -334,10 +369,13 @@ class TestBrowserE2E(unittest.TestCase):
             page2 = context.new_page()
             snap_errors: list[str] = []
             page2.on("pageerror", lambda e: snap_errors.append(str(e)))
+            page2.on("console", lambda m: snap_errors.append(m.text) if m.type == "error" else None)
             page2.goto(snap_file.as_uri(), wait_until="networkidle")
             page2.wait_for_selector(".branch-card.is-highlighted")
             self.assertTrue(page2.locator("#static-pill").is_visible())
             self.assertEqual(page2.locator("#btn-top-new-branch:visible").count(), 0)
+            self.assertTrue(page2.locator("#btn-toggle-edit-mode").is_hidden())
+            self.assertTrue(page2.locator("#hub-project-switcher").is_hidden())
             page2.keyboard.press("c")
             page2.wait_for_selector("#brief-modal-backdrop.open")
             self.assertIn("Graveyard (DO NOT cite as valid):", page2.locator("#brief-preview-text").inner_text())

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import importlib
+import importlib.util
 import inspect
 import json
 import sys
@@ -13,6 +14,8 @@ from abc import ABC, abstractmethod
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from .paths import utc_now_iso
 
 META_OVERRIDE_KEYS = (
     "project",
@@ -32,12 +35,10 @@ META_OVERRIDE_KEYS = (
 )
 
 
-def _utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
 class ProjectAdapter(ABC):
     """Contract plugging project-specific metrics, remote probes, and hints into CockpitStore."""
+
+    is_remote: bool = False
 
     @abstractmethod
     def get_meta(self) -> dict[str, Any]:
@@ -136,7 +137,7 @@ class GenericAdapter(ProjectAdapter):
         meta = self.get_meta()
         return {
             "ok": True,
-            "fetched_at": _utc_now_iso(),
+            "fetched_at": utc_now_iso(),
             "duration_ms": 0,
             "host": meta.get("remote_label") or "remote",
             "error": None,
@@ -161,6 +162,11 @@ def _merge_meta_overrides(meta: dict[str, Any], overrides: dict[str, Any]) -> di
         if key in ("tab_labels", "primary_metric") and isinstance(val, dict) and isinstance(meta.get(key), dict):
             merged = dict(meta[key])
             merged.update(val)
+            if key == "primary_metric" and merged.get("kind") == "scalar":
+                if "numerator_key" not in val:
+                    merged.pop("numerator_key", None)
+                if "format" not in val:
+                    merged["format"] = "percent" if str(merged.get("unit") or "").strip() == "%" else "number"
             meta[key] = merged
         else:
             meta[key] = copy.deepcopy(val)
@@ -173,6 +179,10 @@ class _ConfiguredAdapter(ProjectAdapter):
     def __init__(self, inner: ProjectAdapter, overrides: dict[str, Any]) -> None:
         self._inner = inner
         self._overrides = copy.deepcopy(overrides)
+
+    @property
+    def is_remote(self) -> bool:
+        return bool(getattr(self._inner, "is_remote", False))
 
     def get_meta(self) -> dict[str, Any]:
         base = self._inner.get_meta()
@@ -265,8 +275,93 @@ BUILTIN_ADAPTERS: dict[str, str] = {
 }
 
 
-def load_adapter(base_dir: Path) -> ProjectAdapter:
-    """Load ProjectAdapter from base_dir/project.json, falling back to GenericAdapter."""
+def _unwrap_adapter(adapter: ProjectAdapter | None) -> ProjectAdapter | None:
+    if isinstance(adapter, _ConfiguredAdapter):
+        return adapter._inner
+    return adapter
+
+
+def _file_sig(path: Path) -> tuple[str, int, int]:
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), 0, 0)
+
+
+def _adapter_module_file(adapter: ProjectAdapter | None) -> Path | None:
+    inner = _unwrap_adapter(adapter)
+    if inner is None:
+        return None
+    mod = sys.modules.get(type(inner).__module__)
+    raw_file = getattr(mod, "__file__", None) if mod is not None else None
+    if not isinstance(raw_file, str) or not raw_file:
+        raw_file = getattr(inner, "_labtree_source_file", None)
+    if not isinstance(raw_file, str) or not raw_file:
+        return None
+    try:
+        return Path(raw_file).resolve()
+    except OSError:
+        return None
+
+
+def _configured_adapter_target_files(resolved_dir: Path) -> list[Path]:
+    project_file = resolved_dir / "project.json"
+    if not project_file.is_file():
+        return []
+    try:
+        cfg = json.loads(project_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(cfg, dict):
+        return []
+    raw_spec = cfg.get("adapter")
+    if not isinstance(raw_spec, str) or not raw_spec.strip():
+        return []
+    spec_key = raw_spec.strip()
+    if spec_key.lower() in BUILTIN_ADAPTERS:
+        return []
+    try:
+        mod_name, _ = _parse_adapter_spec(spec_key)
+    except ValueError:
+        return []
+    parts = mod_name.split(".")
+    if any(not part or part in (".", "..") or "/" in part or "\\" in part for part in parts):
+        return []
+    py_path = resolved_dir.joinpath(*parts).with_suffix(".py")
+    pkg_init = resolved_dir.joinpath(*parts, "__init__.py")
+    out: list[Path] = [py_path]
+    if pkg_init.is_file():
+        out.append(pkg_init)
+    return out
+
+
+def adapter_source_fingerprint(
+    base_dir: Path,
+    adapter: ProjectAdapter | None = None,
+) -> tuple[tuple[str, int, int], ...]:
+    """Return a lightweight (path, mtime_ns, size) signature for project.json and the adapter module."""
+    resolved_dir = Path(base_dir).resolve()
+    paths: list[Path] = [resolved_dir / "project.json"]
+    seen: set[str] = {str(paths[0])}
+    mod_file = _adapter_module_file(adapter)
+    if mod_file is not None and str(mod_file) not in seen:
+        seen.add(str(mod_file))
+        paths.append(mod_file)
+    for target in _configured_adapter_target_files(resolved_dir):
+        key = str(target)
+        if key not in seen:
+            seen.add(key)
+            paths.append(target)
+    return tuple(_file_sig(p) for p in paths)
+
+
+def load_adapter(base_dir: Path, *, force_reload: bool = False) -> ProjectAdapter:
+    """Load ProjectAdapter from base_dir/project.json, falling back to GenericAdapter.
+
+    When ``force_reload=True``, reloads an already-imported adapter module so edits
+    to ``adapters/*.py`` or ``project.json`` take effect without restarting the server.
+    """
     resolved_dir = Path(base_dir).resolve()
     project_file = resolved_dir / "project.json"
     config: dict[str, Any] = {}
@@ -289,11 +384,60 @@ def load_adapter(base_dir: Path) -> ProjectAdapter:
 
     mod_name, cls_name = _parse_adapter_spec(spec_key)
     dir_str = str(resolved_dir)
-    if dir_str not in sys.path:
-        sys.path.insert(0, dir_str)
+    if dir_str in sys.path:
+        sys.path.remove(dir_str)
+    sys.path.insert(0, dir_str)
 
-    module = importlib.import_module(mod_name)
+    local_mod_file = resolved_dir.joinpath(*mod_name.split(".")).with_suffix(".py")
+    if force_reload:
+        importlib.invalidate_caches()
+        existing = sys.modules.get(mod_name)
+        src_candidates: list[Path] = []
+        if local_mod_file.is_file():
+            src_candidates.append(local_mod_file)
+        if existing is not None and isinstance(getattr(existing, "__file__", None), str):
+            src_candidates.append(Path(existing.__file__))
+        for src_p in src_candidates:
+            try:
+                Path(importlib.util.cache_from_source(str(src_p))).unlink(missing_ok=True)
+            except (OSError, ValueError, NotImplementedError):
+                pass
+        if existing is not None:
+            existing_file = getattr(existing, "__file__", None)
+            if (
+                local_mod_file.is_file()
+                and isinstance(existing_file, str)
+                and Path(existing_file).resolve() != local_mod_file.resolve()
+            ):
+                sys.modules.pop(mod_name, None)
+                module = importlib.import_module(mod_name)
+            else:
+                module = importlib.reload(existing)
+        else:
+            module = importlib.import_module(mod_name)
+    else:
+        existing = sys.modules.get(mod_name)
+        existing_file = getattr(existing, "__file__", None) if existing is not None else None
+        if (
+            existing is not None
+            and local_mod_file.is_file()
+            and isinstance(existing_file, str)
+            and Path(existing_file).resolve() != local_mod_file.resolve()
+        ):
+            importlib.invalidate_caches()
+            sys.modules.pop(mod_name, None)
+        module = importlib.import_module(mod_name)
     cls = getattr(module, cls_name)
     if not inspect.isclass(cls):
         raise TypeError(f"Configured adapter {adapter_spec!r} is not a class")
-    return _instantiate_adapter(cls, resolved_dir, config)
+    inst = _instantiate_adapter(cls, resolved_dir, config)
+    mod_file = getattr(module, "__file__", None)
+    if isinstance(mod_file, str) and mod_file:
+        try:
+            resolved_mod = str(Path(mod_file).resolve())
+            inner = _unwrap_adapter(inst)
+            if inner is not None:
+                setattr(inner, "_labtree_source_file", resolved_mod)
+        except OSError:
+            pass
+    return inst

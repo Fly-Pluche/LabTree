@@ -19,29 +19,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from .paths import resolve_data_dir as _resolve_cockpit_dir
 from .schema import now_iso
 from .store import CockpitStore
-
-
-def _resolve_cockpit_dir(explicit_dir: str | Path | None = None) -> Path:
-    if explicit_dir is not None:
-        p = Path(explicit_dir).expanduser().resolve()
-        if (p / "project.json").is_file() or (p / "state.json").is_file():
-            return p
-        if (p / ".experiments").is_dir():
-            return (p / ".experiments").resolve()
-        return p
-
-    cwd = Path.cwd().resolve()
-    if (cwd / ".experiments" / "state.json").is_file() or (cwd / ".experiments" / "project.json").is_file():
-        return (cwd / ".experiments").resolve()
-    if (cwd / "state.json").is_file() or (cwd / "project.json").is_file():
-        return cwd
-    for parent in cwd.parents:
-        cand = parent / ".experiments"
-        if (cand / "state.json").is_file() or (cand / "project.json").is_file():
-            return cand.resolve()
-    return (cwd / ".experiments").resolve()
 
 
 def detect_git_info(cwd: Path | None = None) -> tuple[str | None, bool | None]:
@@ -82,6 +62,16 @@ def _default_command_str() -> str:
         return " ".join(sys.argv)[:500]
 
 
+def _build_run_body(run_id: str | None, *, status: str, **values: Any) -> dict[str, Any]:
+    body = {"status": status, "harness": "sdk", "timestamp": now_iso()}
+    if run_id is not None:
+        body["id"] = run_id
+    for key, value in values.items():
+        if value is not None:
+            body[key] = value.copy() if isinstance(value, (dict, list)) else value
+    return body
+
+
 def log_run(
     run_id: str | None = None,
     *,
@@ -120,58 +110,14 @@ def log_run(
             git_commit = detected_sha
         if git_dirty is None and detected_dirty is not None:
             git_dirty = detected_dirty
-
-    body: dict[str, Any] = {
-        "status": status,
-        "harness": "cli",
-        "timestamp": now_iso(),
-    }
-    if run_id is not None:
-        body["id"] = run_id
-    eff_branch = branch_id or branch
-    if eff_branch:
-        body["branch_id"] = eff_branch
-    if metrics is not None:
-        body["metrics"] = dict(metrics)
-    if params is not None:
-        body["params"] = dict(params)
-    if title is not None:
-        body["title"] = title
-    if plain_name is not None:
-        body["plain_name"] = plain_name
-    if notes is not None:
-        body["notes"] = notes
-    if caveats is not None:
-        body["caveats"] = list(caveats)
-    if seed is not None:
-        body["seed"] = seed
-    if group is not None:
-        body["group"] = group
-    if external_url is not None:
-        body["external_url"] = external_url
-    if command is not None:
-        body["command"] = command
-    if git_commit is not None:
-        body["git_commit"] = git_commit
-    if git_dirty is not None:
-        body["git_dirty"] = git_dirty
-    if parents is not None:
-        body["parents"] = list(parents)
-    if stage is not None:
-        body["stage"] = stage
-    if is_baseline is not None:
-        body["is_baseline"] = is_baseline
-    if hypothesis is not None:
-        body["hypothesis"] = hypothesis
-    if pivot_badge is not None:
-        body["pivot_badge"] = pivot_badge
-    if session_id is not None:
-        body["session_id"] = session_id
-    if expected_rev is not None:
-        body["expected_rev"] = expected_rev
-
-    res = store.log_run(body)
-    return {k: v for k, v in res.items() if k != "data"}
+    body = _build_run_body(
+        run_id, status=status, metrics=metrics, params=params, branch_id=branch_id or branch,
+        title=title, plain_name=plain_name, notes=notes, caveats=caveats, seed=seed,
+        group=group, external_url=external_url, command=command, git_commit=git_commit,
+        git_dirty=git_dirty, parents=parents, stage=stage, is_baseline=is_baseline,
+        hypothesis=hypothesis, pivot_badge=pivot_badge, session_id=session_id, expected_rev=expected_rev,
+    )
+    return store.log_run(body, include_data=False)
 
 
 def invalidate_run(
@@ -186,16 +132,15 @@ def invalidate_run(
 ) -> dict[str, Any]:
     """Move a run into the Graveyard and return any affected beliefs."""
     store = CockpitStore(_resolve_cockpit_dir(dir))
-    res = store.invalidate_node({
+    return store.invalidate_node({
         "id": run_id,
         "reason": reason,
         "myth": myth,
         "truth": truth,
         "session_id": session_id,
         "expected_rev": expected_rev,
-        "harness": "cli",
-    })
-    return {k: v for k, v in res.items() if k != "data"}
+        "harness": "sdk",
+    }, include_data=False)
 
 
 class RunContext:
@@ -243,35 +188,20 @@ class RunContext:
         self.git_dirty: bool | None = None
         self.last_result: dict[str, Any] | None = None
 
+        self._store: CockpitStore | None = None
+
+    def _get_store(self) -> CockpitStore:
+        if self._store is None:
+            self._store = CockpitStore(_resolve_cockpit_dir(self.dir))
+        return self._store
+
     def __enter__(self) -> "RunContext":
-        data_dir = _resolve_cockpit_dir(self.dir)
+        data_dir = self._get_store().base_dir
         if self.auto_git:
             self.git_commit, self.git_dirty = detect_git_info(
                 data_dir.parent if data_dir.name == ".experiments" else data_dir
             )
-        res = log_run(
-            self.run_id,
-            metrics=self.metrics or None,
-            params=self.params or None,
-            branch_id=self.branch_id,
-            status="running",
-            title=self.title,
-            plain_name=self.plain_name,
-            seed=self.seed,
-            group=self.group,
-            external_url=self.external_url,
-            command=self.command or None,
-            git_commit=self.git_commit,
-            git_dirty=self.git_dirty,
-            parents=self.parents,
-            stage=self.stage,
-            hypothesis=self.hypothesis,
-            dir=self.dir,
-            session_id=self.session_id,
-            auto_git=False,
-        )
-        self.run_id = res["node"]["id"]
-        self.last_result = res
+        self.flush()
         return self
 
     def log(self, metrics: dict[str, Any] | None = None, *, flush: bool = False, **kwargs: Any) -> "RunContext":
@@ -307,7 +237,7 @@ class RunContext:
         return self
 
     def flush(self, *, status: str = "running") -> dict[str, Any]:
-        res = log_run(
+        body = _build_run_body(
             self.run_id,
             metrics=self.metrics or None,
             params=self.params or None,
@@ -326,10 +256,9 @@ class RunContext:
             parents=self.parents,
             stage=self.stage,
             hypothesis=self.hypothesis,
-            dir=self.dir,
             session_id=self.session_id,
-            auto_git=False,
         )
+        res = self._get_store().log_run(body, include_data=False)
         self.run_id = res["node"]["id"]
         self.last_result = res
         return res

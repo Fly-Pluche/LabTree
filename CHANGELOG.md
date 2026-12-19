@@ -2,6 +2,35 @@
 
 All notable changes to **LabTree** are documented in this file.
 
+## [0.4.0] — 2026-12-19
+
+### Added
+- **Single-Port Multi-Project Hub & Local Registry**:
+  - Manage projects across repositories via `labtree projects list | register | unregister` backed by a cross-process `flock`-protected local registry (`~/.labtree/registry.json`).
+  - `labtree open` serves a unified multi-project Hub (`--hub` by default, `--no-hub` for single-project mode) with keyboard-accessible project switcher and `/p/<slug>/...` scoped UI/API routes.
+  - Added per-project isolated adapter loading (`labtree/hub.py`), Host-header DNS-rebinding protection, scoped `X-LabTree-Request` CSRF enforcement, and `X-LabTree-Project-Uid` stale-slug conflict protection.
+- **Local Report Hierarchy & Sandboxed HTTP Serving**:
+  - Attach structured local reports (`role: "primary" | "secondary"`) to Overview, branches, and nodes via CLI (`--report`, `--reports-json`), REST, or MCP (`reports`).
+  - Sandboxed `O_NOFOLLOW` `dir_fd` report server at `/reports/<rel_path>` and `/p/<slug>/reports/<rel_path>` preserving relative assets, isolating `.html`/`.htm`/`.svg` under `Content-Security-Policy: sandbox` (without `allow-same-origin`), and scoping `Origin: null` CORS strictly to report-bundle passive assets.
+- **Freshness, Comparability & Handoff Audit Engine (`labtree/handoff_audit.py`, `labtree/web/js/handoff.js`)**:
+  - Deterministic Overview-vs-branch truth-sync conflict detection, latest-vs-recommended comparison banner, strict node comparability badges & 2-run comparability gating, smart cohort picker, 6-step reasoning chain, and actionable handoff / missing-gap feedback.
+  - Default `read_only_ui: true` mode hides manual mutation controls to keep agent-driven cockpits clean, with per-project topbar **Read-Only / Edit** toggle and `?edit=1` unlock.
+- **Human-First Anti-Bloat Discipline & 20-Check `labtree doctor`**:
+  - Added `branch_bloat`, `cohort_consistency`, `metric_readability`, `label_hygiene`, `text_integrity`, `branch_completeness`, `overview_completeness`, `north_star_freshness`, and `freshness_conflicts` checks, plus `detail_level: full | lite` mode.
+  - Added `smart_short_label` hygiene (no broken brackets or mid-word chops), `max_branch_nodes` auto-ingest cap (default `12`), and support for up to 3 configured `secondary_metrics`.
+- **Zero-Manual Cockpit Automation & Adapter Hot-Reload**:
+  - New `labtree cockpit update` CLI command, `POST /api/cockpit/update`, MCP `labtree_event(action="update_cockpit")`, and compact `labtree_branch(action="list" | "get")` retrieval.
+  - Auto-synthesized branch comparison tables (suppressing winners on incomparable nodes), auto-branch creation and `north_star.active_node_id` tracking on `log_run`, shell `$` currency-expansion corruption detection (`scan_shell_corruption`), and automatic hot-reload of `adapters/*.py` and `project.json` without restarting the server.
+- **Modular Backend & Vanilla Frontend Architecture**:
+  - Decomposed backend into cohesive modules: `storage.py`, `projector.py`, `hub.py`, `registry.py`, `handoff_audit.py`, `doctor.py`, `exporter.py`, `ingest.py`, `init.py`, `paths.py`, `memory_diagnostics.py`, and `memory_renderers.py`.
+  - Split monolithic `labtree/web/app.js` and `styles.css` into 5 CSS modules (`web/css/*.css`) and 12 vanilla JS modules (`web/js/*.js`, `web/js/views/*.js`) while preserving `/static/styles.css` & `/static/app.js` virtual bundles and single-file offline HTML export.
+- **Upgraded Write-Path Hooks & Skill**:
+  - Added ask-before-initialization discipline and zero-touch bootstrap detection in `writepath_hook.py` / `skills/labtree-cockpit/`, plus `shlex.quote` command escaping in hook installers.
+
+### Fixed
+- **Security**: Eliminated remote shell quoting/injection risk in `SshReadOnlyAdapter.pull_live` by hex-encoding probe config (`hex_...`, decoded via builtin `bytes.fromhex` with zero extra imports); extended Memory Defense secret redaction to `live_cache.json`, transient refresh errors, `external_hints`, `labtree init`, and `doctor` hygiene scans; hardened `/reports/*` CORS/CORP headers so non-report repo files and mismatching-`Referer` `Origin: null` requests cannot receive `Access-Control-Allow-Origin: null`; validated `finding.report_path` against path traversal.
+- **Reliability**: Fixed `AutoIngestWorker` freezing adapter remote/local mode and 60s remote poll floor across hot-reloads; fixed adapter hot-reload recovery after failed `project.json` target module switches and eliminated lock/module churn on unchanged Hub read polls; aligned Hub `/api/export` with bundled UI rendering; rendered offline `finding.report_path` chips as safe static badges; guarded Playwright browser E2E tests for zero-dependency CI matrices.
+
 ## [0.3.0] — 2026-12-14
 
 ### Added

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import shutil
 import stat
 from pathlib import Path
@@ -24,9 +25,10 @@ def _has_labtree_hook(entries: list[Any], command_str: str) -> bool:
         if not isinstance(group, dict):
             continue
         for item in group.get("hooks") or []:
-            if isinstance(item, dict) and HOOK_FILENAME in str(item.get("command") or ""):
-                return True
-            if isinstance(item, dict) and str(item.get("command") or "") == command_str:
+            if not isinstance(item, dict):
+                continue
+            cmd = str(item.get("command") or "")
+            if HOOK_FILENAME in cmd or "writepath_hook.py" in cmd or cmd == command_str:
                 return True
     return False
 
@@ -40,7 +42,7 @@ def install_codex_hook(codex_home: Path, *, dry_run: bool = False) -> dict[str, 
     hooks_dir = codex_home / "hooks"
     dest_script = hooks_dir / HOOK_FILENAME
     hooks_json_path = codex_home / "hooks.json"
-    command_str = f"python3 {dest_script}"
+    command_str = f"python3 {shlex.quote(str(dest_script))}"
 
     existing: dict[str, Any] = {}
     if hooks_json_path.is_file():
@@ -91,6 +93,7 @@ def install_codex_hook(codex_home: Path, *, dry_run: bool = False) -> dict[str, 
         "dry_run": dry_run,
         "hook_script": str(dest_script),
         "hooks_json": str(hooks_json_path),
+        "config_file": str(hooks_json_path),
         "added_events": added_events,
     }
 

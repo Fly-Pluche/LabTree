@@ -8,7 +8,6 @@ Security invariants:
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
@@ -16,16 +15,18 @@ import subprocess
 import time
 from typing import Any
 
-from .local_json import LocalJsonAdapter
+from ..adapter import GenericAdapter
+from ..paths import read_ledger_hints, utc_now_iso
 
 SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,127}$")
 
-# Fixed read-only remote probe. Accepts config via argv[1] JSON, reads only declared dirs & /proc/<pid>.
+# Fixed read-only remote probe. Accepts config via argv[1] (hex_-encoded UTF-8 JSON or raw JSON), reads only declared dirs & /proc/<pid>.
 READONLY_SSH_PROBE = r'''
 import json, sys, time
 from pathlib import Path
 
-cfg = json.loads(sys.argv[1]) if len(sys.argv) > 1 else {}
+raw_cfg = sys.argv[1] if len(sys.argv) > 1 else ""
+cfg = json.loads(bytes.fromhex(raw_cfg[4:]).decode("utf-8") if raw_cfg.startswith("hex_") else raw_cfg) if raw_cfg else {}
 runs_root = Path(cfg["remote_runs_dir"]) if cfg.get("remote_runs_dir") else None
 queues_root = Path(cfg["remote_queues_dir"]) if cfg.get("remote_queues_dir") else None
 summary_name = str(cfg.get("summary_filename") or "summary.json")
@@ -94,11 +95,7 @@ print(json.dumps(out, ensure_ascii=False))
 '''
 
 
-def _utc_iso() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-class SshReadOnlyAdapter(LocalJsonAdapter):
+class SshReadOnlyAdapter(GenericAdapter):
     """Declarative strictly read-only SSH probe adapter configured via `project.json`.
 
     Required/optional `project.json` keys:
@@ -110,6 +107,11 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
     - `timeout_sec`: SSH connect timeout (default `8`)
     """
 
+    is_remote = True
+
+    def read_external_hints(self, state: dict[str, Any]) -> list[dict[str, Any]]:
+        return read_ledger_hints(self.base_dir, self.config)
+
     def pull_live(self, state: dict[str, Any]) -> dict[str, Any]:
         t0 = time.monotonic()
         meta = self.get_meta()
@@ -117,7 +119,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
         if not host:
             return {
                 "ok": False,
-                "fetched_at": _utc_iso(),
+                "fetched_at": utc_now_iso(),
                 "duration_ms": 0,
                 "host": meta.get("remote_label") or "ssh",
                 "error": "Missing ssh_host in project.json",
@@ -129,7 +131,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
         if not SAFE_HOST_RE.match(host):
             return {
                 "ok": False,
-                "fetched_at": _utc_iso(),
+                "fetched_at": utc_now_iso(),
                 "duration_ms": 0,
                 "host": host,
                 "error": f"Invalid ssh_host name: {host!r}",
@@ -147,6 +149,10 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
             "queue_status_filename": str(self.config.get("queue_status_filename") or "queue-status.json"),
         }
 
+        # Encode probe_cfg as pure [a-z0-9_] hex so remote login shells (sh/bash/zsh/csh/fish)
+        # cannot split on spaces, strip quotes, or expand shell metacharacters.
+        encoded_cfg = "hex_" + json.dumps(probe_cfg, ensure_ascii=False).encode("utf-8").hex()
+
         try:
             proc = subprocess.run(
                 [
@@ -157,7 +163,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                     host,
                     "python3",
                     "-",
-                    json.dumps(probe_cfg, ensure_ascii=False),
+                    encoded_cfg,
                 ],
                 input=READONLY_SSH_PROBE,
                 text=True,
@@ -168,7 +174,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
         except Exception as exc:
             return {
                 "ok": False,
-                "fetched_at": _utc_iso(),
+                "fetched_at": utc_now_iso(),
                 "duration_ms": int((time.monotonic() - t0) * 1000),
                 "host": host,
                 "error": f"SSH read-only connection failed: {exc}",
@@ -183,7 +189,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
             err_msg = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[:240]
             return {
                 "ok": False,
-                "fetched_at": _utc_iso(),
+                "fetched_at": utc_now_iso(),
                 "duration_ms": duration_ms,
                 "host": host,
                 "error": f"SSH read-only probe failed: {err_msg}",
@@ -198,7 +204,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
         except json.JSONDecodeError as exc:
             return {
                 "ok": False,
-                "fetched_at": _utc_iso(),
+                "fetched_at": utc_now_iso(),
                 "duration_ms": duration_ms,
                 "host": host,
                 "error": f"Remote probe returned invalid JSON: {exc}",
@@ -257,7 +263,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "confidence": "live",
                 "confidence_label": f"Remote live ({host})",
                 "live_detail": str(summary.get("detail") or f"{host}:{info.get('path')}"),
-                "remote_updated_at": str(summary.get("updated_at") or info.get("mtime") or raw.get("now_utc") or _utc_iso()),
+                "remote_updated_at": str(summary.get("updated_at") or info.get("mtime") or raw.get("now_utc") or utc_now_iso()),
             }
             if mapped_id in known_ids:
                 node_updates[mapped_id] = entry
@@ -308,7 +314,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
                 "progress_done": qs.get("progress_done"),
                 "progress_total": qs.get("progress_total"),
                 "detail": str(qs.get("detail") or ""),
-                "updated_at": str(qs.get("updated_at") or qinfo.get("mtime") or _utc_iso()),
+                "updated_at": str(qs.get("updated_at") or qinfo.get("mtime") or utc_now_iso()),
                 "linked_node_ids": qs.get("linked_node_ids") if isinstance(qs.get("linked_node_ids"), list) else [],
                 "registered": is_registered,
             }
@@ -326,7 +332,7 @@ class SshReadOnlyAdapter(LocalJsonAdapter):
 
         return {
             "ok": True,
-            "fetched_at": raw.get("now_utc") or _utc_iso(),
+            "fetched_at": raw.get("now_utc") or utc_now_iso(),
             "duration_ms": duration_ms,
             "host": host,
             "error": None,

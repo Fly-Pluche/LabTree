@@ -1,0 +1,152 @@
+:root {
+  --bg: #0b0f17;
+  --bg-elev: #111827;
+  --card: #151e2f;
+  --card-hover: #1a253b;
+  --card-active: #1d2b45;
+  --surface-3: #1e293b;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --text: #f1f5f9;
+  --text-2: #94a3b8;
+  --text-3: #64748b;
+
+  --sky: #38bdf8;
+  --sky-bg: rgba(56, 189, 248, 0.11);
+  --sky-border: rgba(56, 189, 248, 0.38);
+
+  --amber: #f59e0b;
+  --amber-bg: rgba(245, 158, 11, 0.11);
+  --amber-border: rgba(245, 158, 11, 0.36);
+
+  --emerald: #34d399;
+  --emerald-bg: rgba(52, 211, 153, 0.10);
+  --emerald-border: rgba(52, 211, 153, 0.30);
+
+  --indigo: #818cf8;
+  --indigo-bg: rgba(129, 140, 248, 0.11);
+  --indigo-border: rgba(129, 140, 248, 0.36);
+
+  --slate: #94a3b8;
+  --slate-bg: rgba(148, 163, 184, 0.10);
+  --slate-border: rgba(148, 163, 184, 0.28);
+
+  --rose: #fb7185;
+  --rose-bg: rgba(251, 113, 133, 0.10);
+  --rose-border: rgba(251, 113, 133, 0.34);
+
+  --tree-line: rgba(148, 163, 184, 0.44);
+  --tree-line-p0: rgba(245, 158, 11, 0.78);
+  --tree-line-run: rgba(56, 189, 248, 0.76);
+
+  --topbar-bg: rgba(11, 15, 23, 0.90);
+  --nav-bg: #0f1624;
+  --nav-active: #1d2a40;
+  --nav-active-text: #f8fafc;
+  --text-strong: #f8fafc;
+  --text-body: #cbd5e1;
+  --surface-sub: rgba(11, 15, 23, 0.48);
+  --surface-sub-strong: rgba(11, 15, 23, 0.68);
+  --drawer-bg: #0f1624;
+  --drawer-head-bg: rgba(17, 24, 39, 0.94);
+  --input-bg: #0b101b;
+  --log-bg: #090d14;
+  --tooltip-bg: rgba(15, 23, 42, 0.96);
+  --toast-bg: #1e293b;
+  --hero-bg: linear-gradient(135deg, rgba(21, 30, 47, 0.92), rgba(15, 23, 38, 0.96));
+  --card-run-bg: linear-gradient(180deg, rgba(22, 33, 52, 0.98), rgba(17, 24, 39, 0.98));
+  --card-soft-bg: rgba(17, 24, 39, 0.72);
+  --scatter-grid: rgba(148, 163, 184, 0.10);
+  --scatter-grid-x: rgba(148, 163, 184, 0.08);
+  --scatter-label: #e2e8f0;
+  --scatter-stroke: #0b0f17;
+  --pill-run-text: #7dd3fc;
+  --pill-queue-text: #fcd34d;
+  --pill-done-text: #6ee7b7;
+  --pill-plan-text: #c7d2fe;
+  --pill-pause-text: #cbd5e1;
+  --pill-fail-text: #fda4af;
+  --pill-p0-text: #fde68a;
+
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --radius: 12px;
+  --radius-sm: 7px;
+  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.24);
+  --shadow-drawer: -14px 0 40px rgba(0, 0, 0, 0.58);
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f6fa;
+  --bg-elev: #ffffff;
+  --card: #f8fafc;
+  --card-hover: #f1f5f9;
+  --card-active: #e2e8f0;
+  --surface-3: #e2e8f0;
+  --border: rgba(15, 23, 42, 0.10);
+  --border-strong: rgba(15, 23, 42, 0.20);
+  --text: #0f172a;
+  --text-2: #475569;
+  --text-3: #64748b;
+
+  --sky: #0284c7;
+  --sky-bg: rgba(2, 132, 199, 0.10);
+  --sky-border: rgba(2, 132, 199, 0.34);
+
+  --amber: #d97706;
+  --amber-bg: rgba(217, 119, 6, 0.10);
+  --amber-border: rgba(217, 119, 6, 0.32);
+
+  --emerald: #059669;
+  --emerald-bg: rgba(5, 150, 105, 0.10);
+  --emerald-border: rgba(5, 150, 105, 0.30);
+
+  --indigo: #4f46e5;
+  --indigo-bg: rgba(79, 70, 229, 0.09);
+  --indigo-border: rgba(79, 70, 229, 0.30);
+
+  --slate: #475569;
+  --slate-bg: rgba(71, 85, 105, 0.09);
+  --slate-border: rgba(71, 85, 105, 0.24);
+
+  --rose: #e11d48;
+  --rose-bg: rgba(225, 29, 72, 0.08);
+  --rose-border: rgba(225, 29, 72, 0.28);
+
+  --tree-line: rgba(100, 116, 139, 0.48);
+  --tree-line-p0: rgba(217, 119, 6, 0.78);
+  --tree-line-run: rgba(2, 132, 199, 0.76);
+
+  --topbar-bg: rgba(255, 255, 255, 0.90);
+  --nav-bg: #eef2f7;
+  --nav-active: #ffffff;
+  --nav-active-text: #0f172a;
+  --text-strong: #0f172a;
+  --text-body: #334155;
+  --surface-sub: rgba(241, 245, 249, 0.85);
+  --surface-sub-strong: #f8fafc;
+  --drawer-bg: #ffffff;
+  --drawer-head-bg: #f8fafc;
+  --input-bg: #ffffff;
+  --log-bg: #f1f5f9;
+  --tooltip-bg: rgba(255, 255, 255, 0.98);
+  --toast-bg: #0f172a;
+  --hero-bg: linear-gradient(135deg, #ffffff, #f8fafc);
+  --card-run-bg: linear-gradient(180deg, #f0f9ff, #ffffff);
+  --card-soft-bg: rgba(255, 255, 255, 0.84);
+  --scatter-grid: rgba(15, 23, 42, 0.08);
+  --scatter-grid-x: rgba(15, 23, 42, 0.06);
+  --scatter-label: #0f172a;
+  --scatter-stroke: #ffffff;
+  --pill-run-text: #0369a1;
+  --pill-queue-text: #b45309;
+  --pill-done-text: #047857;
+  --pill-plan-text: #4338ca;
+  --pill-pause-text: #334155;
+  --pill-fail-text: #be123c;
+  --pill-p0-text: #b45309;
+
+  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.06);
+  --shadow-drawer: -12px 0 36px rgba(15, 23, 42, 0.14);
+}
+

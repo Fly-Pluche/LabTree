@@ -13,13 +13,18 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/css/tokens.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/tables.css" />
+  <link rel="stylesheet" href="/static/css/tree.css" />
+  <link rel="stylesheet" href="/static/css/views.css" />
 </head>
-<body>
+<body class="is-readonly-ui">
 
 <header class="topbar">
   <div class="brand-wrap">
-    <span class="brand-dot"></span>
+    <span class="brand-dot" id="brand-dot"></span>
+    <div class="hub-switcher-wrap" id="hub-project-switcher" style="display:none;"></div>
     <span class="brand-title" id="app-title">Experiment Cockpit</span>
     <span class="static-badge" id="static-pill" style="display:none;">Snapshot</span>
   </div>
@@ -52,6 +57,7 @@
       <span id="refresh-icon">🔄</span>
       <span id="refresh-label">Sync</span>
     </button>
+    <button class="btn btn-ghost btn-ro-toggle" id="btn-toggle-edit-mode" data-toggle-edit-mode="1" type="button" aria-pressed="false" title="Unlock edit controls">🔒 Read-Only</button>
     <button class="btn btn-primary" id="btn-top-new-branch" type="button" title="New experiment branch (n)">+ New</button>
 
     <div class="tools-menu-wrap" id="tools-menu-wrap">
@@ -100,6 +106,7 @@
   </div>
 </header>
 
+<div id="project-status" role="status" hidden></div>
 <main class="page">
   <div id="global-error-slot"></div>
 
@@ -148,6 +155,22 @@
             <button type="button" class="btn btn-sm btn-ghost" id="btn-scatter-grave">Show Graveyard</button>
           </div>
         </div>
+        <div class="scatter-focus-bar" hidden>
+          <button type="button" class="cohort-pill" id="btn-scatter-pareto-only"></button>
+          <div id="scatter-picker-wrap">
+            <button type="button" class="cohort-pill" id="btn-scatter-picker" aria-controls="scatter-picker-popover" aria-expanded="false"></button>
+            <div id="scatter-picker-popover" hidden>
+              <input type="search" id="scatter-picker-search" autocomplete="off">
+              <div class="picker-actions">
+                <button type="button" class="btn btn-sm btn-ghost" data-picker-act="all"></button>
+                <button type="button" class="btn btn-sm btn-ghost" data-picker-act="frontier"></button>
+                <button type="button" class="btn btn-sm btn-ghost" data-picker-act="clear"></button>
+              </div>
+              <div class="scatter-picker-list"></div>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-scatter-reset" hidden></button>
+        </div>
         <div class="scatter-body">
           <svg class="scatter-svg" id="scatter-svg" viewBox="0 0 560 320" preserveAspectRatio="xMidYMid meet"></svg>
           <div class="scatter-legend">
@@ -157,7 +180,7 @@
               <span class="legend-item"><span style="color:var(--rose)">✕</span> Graveyard</span>
               <span class="legend-item"><span class="legend-dash"></span> Pareto / Baseline</span>
             </div>
-            <span class="mono" id="scatter-count"></span>
+            <span><span class="mono" id="scatter-count"></span> <span id="scatter-hidden-slot"></span></span>
           </div>
         </div>
       </div>
@@ -204,7 +227,7 @@
 
 <!-- Right Slide-Over Drawer -->
 <div class="drawer-backdrop" id="drawer-backdrop"></div>
-<aside class="drawer" id="drawer" aria-hidden="true">
+<aside class="drawer" id="drawer" aria-hidden="true" inert>
   <div class="drawer-head">
     <div style="min-width:0;flex:1;">
       <div class="drawer-title-row" id="drawer-title-row"></div>
@@ -270,6 +293,17 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="/static/app.js"></script>
+<script src="/static/js/state.js"></script>
+<script src="/static/js/i18n.js"></script>
+<script src="/static/js/format.js"></script>
+<script src="/static/js/handoff.js"></script>
+<script src="/static/js/svg-diagrams.js"></script>
+<script src="/static/js/overlays.js"></script>
+<script src="/static/js/views/overview.js"></script>
+<script src="/static/js/views/tree.js"></script>
+<script src="/static/js/views/compare.js"></script>
+<script src="/static/js/views/ops.js"></script>
+<script src="/static/js/drawers.js"></script>
+<script src="/static/js/main.js"></script>
 </body>
 </html>

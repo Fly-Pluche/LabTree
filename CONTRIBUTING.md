@@ -35,7 +35,7 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 Syntax-check the vanilla frontend JS (if Node is installed):
 
 ```bash
-node --check labtree/web/app.js
+for f in labtree/web/js/*.js labtree/web/js/views/*.js; do node --check "$f"; done
 ```
 
 Optional real-browser E2E tests (runs automatically if Playwright is installed, skipped gracefully otherwise):

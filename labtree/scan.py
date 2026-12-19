@@ -7,8 +7,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Any
+
+from .paths import read_ledger_events
 
 SKIP_DIRS = frozenset({
     ".git",
@@ -59,28 +62,19 @@ def _scan_external_ledger(repo: Path) -> dict[str, Any]:
     ledger_file = repo / ".experiment-ledger" / "events.jsonl"
     if not ledger_file.is_file():
         return {"exists": False, "path": None, "event_count": 0, "recent_summaries": []}
-    lines: list[str] = []
-    try:
-        lines = [ln.strip() for ln in ledger_file.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
-    except OSError:
-        pass
+    count, events = read_ledger_events(ledger_file, limit=8, nonblank=True)
     recent: list[dict[str, str]] = []
-    for raw in lines[-8:]:
-        try:
-            ev = json.loads(raw)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(ev, dict):
-            recent.append({
-                "id": str(ev.get("id") or ""),
-                "kind": str(ev.get("kind") or ""),
-                "summary": str(ev.get("summary") or "")[:140],
-                "at": str(ev.get("at") or ev.get("recorded_at") or ""),
-            })
+    for ev in events:
+        recent.append({
+            "id": str(ev.get("id") or ""),
+            "kind": str(ev.get("kind") or ""),
+            "summary": str(ev.get("summary") or "")[:140],
+            "at": str(ev.get("at") or ev.get("recorded_at") or ""),
+        })
     return {
         "exists": True,
         "path": str(ledger_file),
-        "event_count": len(lines),
+        "event_count": count,
         "recent_summaries": recent,
     }
 
@@ -133,12 +127,12 @@ def scan_repo(repo_path: Path, *, max_depth: int = 4, max_items: int = 25) -> di
             if low_name in RESULT_FILENAMES or (
                 low_name.endswith(".json") and any(tok in low_name for tok in ("summary", "result", "metric", "score", "eval"))
             ):
+                num_keys, preview = _read_json_preview(fpath)
+                for k in num_keys:
+                    detected_metric_keys[k] = detected_metric_keys.get(k, 0) + 1
+                parent_bucket = str(cur_path.parent.relative_to(repo)) if cur_path != repo and cur_path.parent != repo else rel_dir
+                runs_dirs[parent_bucket] = runs_dirs.get(parent_bucket, 0) + 1
                 if len(result_files) < max_items:
-                    num_keys, preview = _read_json_preview(fpath)
-                    for k in num_keys:
-                        detected_metric_keys[k] = detected_metric_keys.get(k, 0) + 1
-                    parent_bucket = str(cur_path.parent.relative_to(repo)) if cur_path != repo and cur_path.parent != repo else rel_dir
-                    runs_dirs[parent_bucket] = runs_dirs.get(parent_bucket, 0) + 1
                     result_files.append({
                         "path": rel_file,
                         "numeric_keys": num_keys,
@@ -179,26 +173,28 @@ def scan_repo(repo_path: Path, *, max_depth: int = 4, max_items: int = 25) -> di
     sorted_metrics = sorted(detected_metric_keys.items(), key=lambda kv: (-kv[1], kv[0]))
 
     suggested_adapter = "local_json" if sorted_runs_dirs else ("ssh_readonly" if ssh_hosts else "generic")
-    suggested_cmd = f"labtree init --dir {repo} --project {repo.name} --adapter {suggested_adapter}"
+    suggested_cmd = f"labtree init --dir {shlex.quote(str(repo))} --project {shlex.quote(repo.name)} --adapter {suggested_adapter}"
     if suggested_adapter == "local_json" and sorted_runs_dirs:
         top_runs = sorted_runs_dirs[0][0]
         if top_runs != ".":
-            suggested_cmd += f" --runs-dir ../{top_runs}"
+            suggested_cmd += f" --runs-dir {shlex.quote('../' + top_runs)}"
     elif suggested_adapter == "ssh_readonly" and ssh_hosts:
         suggested_cmd += f" --ssh-host {sorted(ssh_hosts)[0]}"
 
     metric_names = {k for k, _ in sorted_metrics}
     if sorted_metrics and not ({"passed", "total"} <= metric_names or {"clean_pass", "total"} <= metric_names):
         top_key = sorted_metrics[0][0]
-        suggested_cmd += f" --metric-kind scalar --metric-key {top_key}"
+        suggested_cmd += f" --metric-kind scalar --metric-key {shlex.quote(top_key)}"
         if any(tok in top_key.lower() for tok in ("loss", "err", "mse", "mae", "perplexity", "ppl", "latency", "wer", "cer")):
             suggested_cmd += " --lower-is-better"
 
     suggested_imports: list[str] = []
     if tabular_files:
-        suggested_imports.append(f"labtree import {tabular_files[0]} --dir {repo}")
+        suggested_imports.append(f"labtree import {shlex.quote(tabular_files[0])} --dir {shlex.quote(str(repo))}")
     if hydra_dirs:
-        suggested_imports.append(f"labtree import {Path(hydra_dirs[0]).parent if Path(hydra_dirs[0]).name.isdigit() else hydra_dirs[0]} --dir {repo}")
+        hydra = Path(hydra_dirs[0])
+        source = hydra.parent if hydra.name.isdigit() else hydra
+        suggested_imports.append(f"labtree import {shlex.quote(str(source))} --dir {shlex.quote(str(repo))}")
 
     return {
         "repo": str(repo),

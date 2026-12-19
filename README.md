@@ -33,14 +33,14 @@
 - **被证伪放弃的死胡同**记录着宝贵的踩坑结论；
 - **已作废的旧口径数字**（数据泄露、坏容器、双轮拼凑）如果不显式隔离，很快就会误导新会话做出错误对比。
 
-| 维度 | MLflow / W&B / TensorBoard | 手写 Markdown 记录 | **🌳 LabTree v0.3** |
+| 维度 | MLflow / W&B / TensorBoard | 手写 Markdown 记录 | **🌳 LabTree v0.4** |
 | :--- | :--- | :--- | :--- |
-| **发散假设与变轨因果** | 扁平 Run 列表 + 曲线 | 线性大段文字，迅速失真 | **横向发散分支树**（目的 / 改动 / 核心结论 / 判定门槛） |
+| **发散假设与变轨因果** | 扁平 Run 列表 + 曲线 | 线性大段文字，迅速失真 | **横向发散分支树**（目的 / 改动 / 6 步推理链 / 判定门槛） |
 | **暂停与未开始的构想** | 只能记已跑过的 Run | 散落在聊天记录与 TODO 里 | **一等公民状态**（`running` / `planned` / `paused` / `abandoned`） |
-| **任意指标与多种子对比** | 重型后端 + 繁琐查询 | 手工抄表 | **标量（`val_loss` 越低越好）+ 比率指标、2-Run 并排 Diff、多种子 `mean ± std`** |
+| **可比性护栏与多种子对比** | 重型后端 + 繁琐查询 | 手工抄表，混口径易误比 | **严格口径可比性审计、智能 Cohort 选择、2-Run 并排 Diff、多种子 `mean ± std`** |
 | **旧口径陷阱隔离** | 混在排行榜里易误比 | 沉在旧 Commit 里反复踩坑 | **作废墓地解惑卡**（「旧假象 vs 真相」+ 自动扫描受影响信念） |
-| **多 Agent 科研记忆** | 无会话交接协议 | 疯狂新增 `.md` 污染仓库 | **Python SDK + CLI + 7 工具 `labtree mcp` + `labtree setup` Hook** |
-| **安装与运行成本** | 数据库、账号、前端构建 | 无 | **0 外部依赖**（Python 3.10+ 标准库 + 原生 SPA，macOS / Linux 开箱即用） |
+| **多项目与多 Agent 协作** | 无会话交接协议 | 疯狂新增 `.md` 污染仓库 | **单端口多项目 Hub + 沙箱报告预览 + SDK/CLI/7 工具 MCP + 防灌水 20 项 `doctor`** |
+| **安装与运行成本** | 数据库、账号、前端构建 | 无 | **0 外部依赖**（Python 3.10+ 标准库 + 模块化原生 SPA，macOS / Linux 开箱即用） |
 
 ---
 
@@ -112,14 +112,21 @@ labtree node invalidate --id LEAKED_NORM --reason "归一化泄露了验证集�
 # 一键批量纳管所有未登记的本地/远端发现实验
 labtree node adopt --all
 
-# 启动本地可视化看板（默认 127.0.0.1:8765）
-labtree open
+# 原子更新顶层总览 / North-Star / 术语词典并挂载本地里程碑报告
+labtree cockpit update --headline "M6 交付汇总" --report "完整评测报告=reports/m6/report.html"
+
+# 20 项结构、防灌水、同口径与安全体检
+labtree doctor
+
+# 管理单端口多项目 Hub 注册表并启动统一看板（默认 127.0.0.1:8765）
+labtree projects list
+labtree open --watch
 ```
 
-#### ③ 浏览器内直接录入与对比
-- 在任意分支抽屉内展开 **`+ Log Run`** 直接录入运行指标、超参与 W&B/MLflow 外部链接；
-- 在节点抽屉内点击 **`🪦 移入墓地`** 填写旧假象/真相并即时提示受影响信念；
-- 在 **指标对比** 页勾选任意 2 行开启 **并排 Run Diff**（对比指标、超参差异与失败模式），点击 **聚合多种子** 查看 `mean ± std (n=k)`，并支持散点图 Y 轴 **`0–100%` / `自适应`** 切换；
+#### ③ 浏览器内多项目 Hub、接手审计与只读保护
+- **单端口多项目 Hub**：默认在 `127.0.0.1:8765` 统一托管多个已注册实验仓库（`/p/<slug>/...` 隔离路由），顶部支持键盘快速切换项目，本地 HTML/PDF/MD 报告通过沙箱 HTTP 安全预览（`/p/<slug>/reports/<path>`）；
+- **接手审计与严格可比性护栏**：总览页自动检测 Overview 与最新分支之间的**真值同步冲突**与「最新 vs 推荐」分歧，提供可执行的下一步交接动作与缺漏补录清单；对比页提供**严格口径可比性校验**、智能 Cohort 筛选、**2-Run 并排 Diff**、**多种子 `mean ± std (n=k)`** 与散点 Y 轴自适应切换；
+- **默认只读看板（`read_only_ui: true`）**：默认隐藏手工增删改表单，保持 Agent 驱动看板整洁；需要临时手工编辑时，点击顶部 **🔒 Read-Only / ✏️ Edit** 或访问 `?edit=1` 即可解锁分支 `+ Log Run` 与节点 `🪦 移入墓地`；
 - 按 **`m`** 随时打开全局 **记忆与体检抽屉**（Beliefs / Recall / Reflect）。
 
 ---
@@ -144,10 +151,10 @@ labtree open
 
 <img src="docs/architecture.svg" alt="LabTree 架构图" width="100%" />
 
-- **零依赖核心引擎 (`labtree/`)**：纯 Python 3.10+ 标准库实现（`http.server` / `fcntl` / `json` / `subprocess` / `csv` / `pathlib`）。
-- **单一诊断真源 (`labtree/memory.py`)**：覆盖维度、预检避坑、健康清理与零 LLM 反思包全部由后端统一计算并通过 `/api/state` 与 `labtree reflect` 共享，彻底消除前后端逻辑漂移。
-- **并发原子持久化 (`CockpitStore`)**：跨进程 `flock` + 乐观锁 CAS `expected_rev` + `mkstemp → fsync → os.replace` 原子写入；活跃会话自动分流至 `.experiments/runtime.json`。
-- **单文件离线导出**：`labtree export --out report.html` 一键导出自包含离线交互 HTML（内置服务端简报与诊断快照）。
+- **零依赖模块化核心 (`labtree/`)**：纯 Python 3.10+ 标准库拆分实现（`storage.py` 原子持久化、`projector.py` 实时投影、`hub.py` / `registry.py` 多项目托管与报告沙箱、`handoff_audit.py` 接手与可比性审计、`doctor.py` 20 项防灌水体检、`ingest.py` 后台自动同步），支持 `adapters/*.py` 与 `project.json` 免重启热重载。
+- **模块化原生 SPA (`labtree/web/`)**：拆分为 5 个 CSS 模块与 12 个原生 JS 模块（零构建工具），保留 `/static/{styles.css,app.js}` 虚拟打包兼容；`labtree export --out report.html` 一键内联导出自包含离线交互 HTML。
+- **单一诊断真源 (`labtree/memory.py` & `memory_diagnostics.py`)**：覆盖维度、预检避坑、防灌水与同口径健康清理、Shell `$` 展开损坏扫描与零 LLM 反思包均由后端统一计算并通过 `/api/state`、`labtree reflect`、`labtree doctor` 与离线导出共享。
+- **并发原子持久化 (`StateStorage` / `CockpitStore`)**：跨进程 `flock` + 乐观锁 CAS `expected_rev` + `mkstemp → fsync → os.replace` 原子写入；易变会话自动分流至 `.experiments/runtime.json`。
 
 ---
 
@@ -160,11 +167,11 @@ labtree open
 | MCP 工具 | 职责 |
 | :--- | :--- |
 | **`labtree_context`** | 统一读取研究上下文：`brief` / `recall`（BM25+DAG+墓地警告）/ `branches` / `beliefs` |
-| **`labtree_branch`** | 实验分支树 CRUD：`list` / `create` / `update` / `add_finding` / `delete` |
-| **`labtree_run`** | 运行节点生命周期：`log` / `update` / `invalidate`（含受影响信念检查）/ `adopt` / `adopt_all` |
+| **`labtree_branch`** | 实验分支树 CRUD：`list`（紧凑摘要）/ `get`（单分支详情）/ `create` / `update` / `add_finding` / `delete` |
+| **`labtree_run`** | 精选运行节点生命周期（单分支 ≤12 活跃节点、同口径、可读短标题）：`log` / `update` / `invalidate`（含受影响信念检查）/ `adopt` / `adopt_all` |
 | **`labtree_claim`** | 多会话防撞车协调：`claim` / `handoff` / `release` / `list` |
-| **`labtree_event`** | 研究记忆与演化信念：`retain` / `belief_upsert` / `belief_delete` / `belief_list`（自动脱敏） |
-| **`labtree_reflect`** | 零 LLM 科研体检（墓地污染、信念冲突、预检陷阱、健康清理、覆盖维度） |
+| **`labtree_event`** | 研究记忆、演化信念与顶层看板：`retain` / `belief_upsert` / `belief_delete` / `belief_list` / `update_cockpit`（自动脱敏） |
+| **`labtree_reflect`** | 零 LLM 科研体检（墓地污染、信念冲突、P0 完备度、North-Star 漂移、Shell `$` 损坏、预检陷阱、覆盖维度） |
 | **`labtree_sync`** | 只读拉取与健康检查：`pull` / `doctor` |
 
 同时暴露 3 个只读资源：`labtree://brief`、`labtree://reflect`、`labtree://state`。
@@ -214,11 +221,12 @@ labtree setup --mcp
 
 ## 🛡️ 安全与并发保障
 
-1. **严格本机回环**：`labtree open` 拒绝绑定 `0.0.0.0` 或外部地址；写接口严格校验本机 `Origin`。
-2. **100% 远端只读红线**：`SshReadOnlyAdapter` 禁用 `shell=True`，严格校验主机名（禁止 `-` 开头并传 `--` 分隔符），且 `READONLY_SSH_PROBE` 受 AST 安全测试严格审计。
-3. **跨进程并发零丢更新**：跨进程 `flock` + 乐观锁 `expected_rev`（冲突返回 HTTP `409` / CLI 退出码 `2`）。
-4. **写入脱敏防线（Memory Defense）**：所有持久化、日志、导出与 Hook 均自动脱敏 API Key、Token、私钥与 URL 凭据。
-5. **外部链接校验**：`external_url` 仅允许 `http://` / `https://`，防止脚本注入。详见 [SECURITY.md](SECURITY.md)。
+1. **严格本机回环与抗 DNS 重绑定**：`labtree open` 拒绝绑定 `0.0.0.0` 或外部地址；所有请求严格校验回环 `Host` 头，写接口校验本机 `Origin` 与 `/p/<slug>/` 作用域 `X-LabTree-Request` + `X-LabTree-Project-Uid`。
+2. **本地报告沙箱隔离**：`/reports/<path>` 与 `/p/<slug>/reports/<path>` 使用 `O_NOFOLLOW` + `dir_fd` 逐段防穿越/防软链逃逸；HTML/SVG 强制 `Content-Security-Policy: sandbox`（禁用 `allow-same-origin`），并严格限制 `Origin: null` CORS 与 `Cross-Origin-Resource-Policy: same-origin`。
+3. **100% 远端只读红线**：`SshReadOnlyAdapter` 禁用 `shell=True`，严格校验主机名（禁止 `-` 开头并传 `--` 分隔符），探针配置采用纯十六进制编码（彻底杜绝远端 Shell 拆分与注入），且 `READONLY_SSH_PROBE` 受 AST 安全测试严格审计。
+4. **跨进程并发零丢更新**：跨进程 `flock` + 乐观锁 `expected_rev`（冲突返回 HTTP `409` / CLI 退出码 `2`）。
+5. **写入脱敏防线（Memory Defense）**：所有持久化（`state.json`、`runtime.json`、`live_cache.json`、`session_events.jsonl`、`init`）、外部账本提示、离线导出与 Hook 均自动脱敏 API Key、Token、私钥与 URL 凭据。
+6. **外部链接与报告路径校验**：`external_url` 仅允许 `http://` / `https://`，报告路径禁止目录穿越与非法方案。详见 [SECURITY.md](SECURITY.md)。
 
 ---
 
@@ -226,7 +234,7 @@ labtree setup --mcp
 
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
-node --check labtree/web/app.js
+for f in labtree/web/js/*.js labtree/web/js/views/*.js; do node --check "$f"; done
 ```
 
 ---
