@@ -56,27 +56,31 @@ EXP_SCRIPT_RE = re.compile(
 
 LABTREE_SYNC_CMD_RE = re.compile(
     r"^(?:init|log|import|pull|refresh|retain)\b|^branch (?:create|update|add-finding|delete)\b"
-    r"|^node (?:create|update|invalidate|adopt)\b|^session (?:claim|handoff|release)\b"
+    r"|^node (?:create|update|invalidate|adopt)\b|^session handoff\b|^directive (?:add|resolve)\b"
     r"|^belief (?:upsert|delete)\b|^cockpit update\b",
     re.IGNORECASE,
 )
 MCP_SYNC_TOOL_RE = re.compile(
     r"(?:^|__)labtree_(?P<tool>branch|run|claim|event|sync|"
     r"retain|belief_upsert|belief_delete|cockpit_update|branch_create|branch_update|"
-    r"branch_add_finding|node_adopt|session_claim|session_handoff|pull)$",
+    r"branch_add_finding|node_adopt|session_handoff|pull)$",
     re.IGNORECASE,
 )
 MCP_WRITES = {
     "branch": {"create", "update", "add_finding", "delete"},
     "run": {"", "log", "update", "invalidate", "adopt", "adopt_all"},
-    "claim": {"", "claim", "release", "handoff"},
-    "event": {"", "retain", "belief_upsert", "belief_delete", "update_cockpit"},
+    "claim": {"handoff"},
+    "event": {"", "retain", "belief_upsert", "belief_delete", "update_cockpit", "directive_add", "directive_resolve"},
     "sync": {"", "pull"},
 }
 ARTIFACT_RESULT_RE = re.compile(r"(?:^|/)(?:summary|metrics|queue-status)\.json$", re.IGNORECASE)
 
 
-def _is_sync_command(cmd: str) -> bool:
+def _same_project(directory, cwd, exp_dir):
+    return not directory or (Path(cwd) / Path(directory).expanduser()).resolve() in (exp_dir, exp_dir.parent)
+
+
+def _is_sync_command(cmd: str, *, cwd=None, exp_dir=None) -> bool:
     try:
         lexer = shlex.shlex(cmd, posix=True, punctuation_chars=";&|")
         lexer.whitespace_split = True
@@ -87,19 +91,51 @@ def _is_sync_command(cmd: str) -> bool:
         if Path(word).name != "labtree":
             continue
         args = []
+        directory = None
         tokens = iter(words[i + 1:])
         for token in tokens:
             if token in (";", "&", "&&", "|", "||"):
                 break
             if token == "--dir":
-                next(tokens, None)
-            elif token != "--json" and not token.startswith("--dir="):
+                directory = next(tokens, None)
+            elif token.startswith("--dir="):
+                directory = token[6:]
+            elif token != "--json":
                 args.append(token)
+        if exp_dir and not _same_project(directory, cwd, exp_dir):
+            continue
         if "--dry-run" in args or "--help" in args or "-h" in args:
             continue
         if LABTREE_SYNC_CMD_RE.match(" ".join(args[:2])):
             return True
-    return bool(re.search(r"/api/(?:branch|node|run|session|refresh|retain|belief|cockpit|north-star)\b", cmd))
+    return bool(re.search(r"/api/(?:branch|node|run|session/handoff|refresh|retain|belief|cockpit|north-star)\b", cmd))
+
+
+def _has_session_sync_event(exp_dir: Path, sid: str, start_offset: int) -> bool:
+    limit = 512 * 1024
+    try:
+        with (exp_dir / "session_events.jsonl").open("rb") as f:
+            size = f.seek(0, 2)
+            f.seek(start_offset if start_offset <= size else 0)
+            data = f.read(limit + 1)
+    except FileNotFoundError:
+        return False
+    if len(data) > limit:
+        return False
+    actors = (sid, f"Agent:{sid}", f"Agent:{sid[:16]}")
+    for line in data.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("session_id") not in actors:
+            continue
+        action = str(event.get("action"))
+        if action in ("memory.retain", "session.handoff") or action.startswith(
+            ("branch.", "node.", "run.", "belief.", "cockpit.", "directive.")
+        ):
+            return True
+    return False
 
 
 def _failed(result: Any) -> bool:
@@ -442,11 +478,21 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
         if isinstance(n, dict) and (n.get("is_graveyard") or n.get("status") == "invalidated")
     ]
 
-    short_sid = f"Agent:{session_id[:8]}" if session_id else "Agent:session"
+    short_sid = f"Agent:{session_id[:16]}" if session_id else "Agent:session"
     lines = [
-        f"[LabTree Research Memory · {proj}] rev={rev} live={live.get('fetched_at') or 'none'}",
-        f"P0: {p0}",
+        f"[LabTree Research Memory · {proj}] rev={rev} live={live.get('fetched_at') or 'none'}"[:180],
+        f"P0: {p0[:300]}",
     ]
+    directives = [d for d in state.get("directives", []) if d.get("status") == "open"]
+    if directives:
+        lines.append(f"Human Directives ({len(directives)} open):")
+        for d in reversed(directives[-3:]):
+            lines.append(f"- [{d['kind']}] {d.get('target_id') or 'project'}: {' '.join(d['text'].split())}"[:90])
+        if len(directives) > 3:
+            lines.append(f"(+{len(directives)-3} more — labtree directive list)")
+    if grave_nodes:
+        g_ids = ", ".join(str(n.get("id"))[:64] for n in grave_nodes[:4])
+        lines.append(f"Graveyard (DO NOT cite as valid): {g_ids}")
     if ns.get("latest_pivot"):
         lines.append(f"Latest Pivot: {str(ns['latest_pivot'])[:160]}")
     if beliefs:
@@ -456,9 +502,6 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
                 lines.append(
                     f"- {bel.get('id')} [{bel.get('status')}|proof={bel.get('proof_count', 0)}] {str(bel.get('claim') or '')[:100]}"
                 )
-    if grave_nodes:
-        g_ids = ", ".join(str(n.get("id")) for n in grave_nodes[:4])
-        lines.append(f"Graveyard (DO NOT cite as valid): {g_ids}")
     lines.append("Branches:")
     for b in branches[:8]:
         if not isinstance(b, dict):
@@ -484,7 +527,7 @@ def _build_compact_brief(exp_dir: Path, session_id: str) -> str:
         f"(or LabTree MCP tools `labtree_run` / `labtree_event` / `labtree_branch`; zero new .md files; remote SSH strictly read-only)."
     )
     text = "\n".join(lines)
-    return text[:1580] + ("..." if len(text) > 1580 else "")
+    return text[:1577] + "..." if len(text) > 1580 else text
 
 
 def _extract_command_text(tool_input: Any) -> str:
@@ -540,6 +583,7 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
     tool_name = str(data.get("tool_name") or "").strip()
     tool_low = tool_name.lower()
     tool_input = data.get("tool_input")
+    cwd = data.get("cwd") or os.getcwd()
 
     if any(_failed(result) for result in (data, data.get("tool_response"), data.get("tool_result"))):
         return _emit({})
@@ -548,32 +592,27 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
     with _tracker_lock(tpath):
         tracker = _load_tracker(tpath)
         turns = tracker.setdefault("turns", {})
-        state_obj = _read_json_safe(exp_dir / "state.json") or {}
-        cur_rev = int(state_obj.get("rev") or 1)
-
-        trec = turns.setdefault(turn_id, {
-            "start_rev": cur_rev,
-            "synced": False,
-            "reminded": False,
-            "actions": [],
-            "updated_ts": time.time(),
-        })
+        if turn_id not in turns:
+            try:
+                offset = (exp_dir / "session_events.jsonl").stat().st_size
+            except FileNotFoundError:
+                offset = 0
+            turns[turn_id] = dict(start_events_offset=offset, synced=False, reminded=False, actions=[])
+        trec = turns[turn_id]
         trec["updated_ts"] = time.time()
-
-        if cur_rev > int(trec.get("start_rev") or cur_rev):
-            trec["synced"] = True
 
         changed = False
         match = MCP_SYNC_TOOL_RE.search(tool_low)
         if match:
             action = str(tool_input.get("action") or "").strip().lower() if isinstance(tool_input, dict) else ""
-            if action in MCP_WRITES.get(match["tool"], {""}):
+            directory = tool_input.get("dir") if isinstance(tool_input, dict) else None
+            if action in MCP_WRITES.get(match["tool"], {""}) and _same_project(directory, cwd, exp_dir):
                 trec["synced"] = True
                 changed = True
         elif tool_low in SHELL_TOOLS or "bash" in tool_low or "shell" in tool_low or "exec" in tool_low:
             cmd = _extract_command_text(tool_input)
             if cmd:
-                if _is_sync_command(cmd):
+                if _is_sync_command(cmd, cwd=cwd, exp_dir=exp_dir):
                     trec["synced"] = True
                     changed = True
                 elif not _is_pure_readonly_cmd(cmd):
@@ -627,10 +666,9 @@ def _handle_stop(data: dict[str, Any], exp_dir: Path) -> int:
         if not actions:
             return _emit({})
 
-        # Check if state.json rev advanced out-of-band (e.g., via UI or another command).
         state_obj = _read_json_safe(exp_dir / "state.json") or {}
         cur_rev = int(state_obj.get("rev") or 1)
-        if cur_rev > int(trec.get("start_rev") or cur_rev):
+        if _has_session_sync_event(exp_dir, sid, trec["start_events_offset"]):
             trec["synced"] = True
             _save_tracker(tpath, tracker)
             return _emit({})
@@ -639,7 +677,7 @@ def _handle_stop(data: dict[str, Any], exp_dir: Path) -> int:
         trec["updated_ts"] = time.time()
         _save_tracker(tpath, tracker)
 
-    short_sid = f"Agent:{sid[:8]}" if sid and sid != "default" else "Agent:session"
+    short_sid = f"Agent:{sid[:16]}" if sid and sid != "default" else "Agent:session"
     actions_preview = "; ".join(actions[:3])
     reason = (
         f"[LabTree Write-Path Reminder] Detected experiment activity ({actions_preview}), "
@@ -758,7 +796,7 @@ def _handle_bootstrap_stop(data: dict[str, Any], repo_dir: Path) -> int:
         "ASK THE USER FIRST whether to initialize `.experiments/` and connect this repo to the LabTree Hub "
         "(http://127.0.0.1:8765) before running `labtree init`. Never silently create `.experiments/` without user confirmation.\n"
         f'Only after confirmation, run `labtree init --dir "{repo_dir}" --adapter local_json`. '
-        'This auto-registers the repo with the Hub (`read_only_ui: true`, `detail_level: "full"`). '
+        'This auto-registers the repo with the Hub (`read_only_ui: true`, `detail_level: "lite"`). '
         "Log these runs and track all subsequent work automatically with zero manual user commands and zero .md files."
     )
     return _emit({"decision": "block", "reason": reason})

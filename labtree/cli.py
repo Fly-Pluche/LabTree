@@ -10,6 +10,7 @@ from typing import Any
 
 from . import __version__
 from .adapter import BUILTIN_ADAPTERS
+from .handoff_audit import paired_diff_from_payload
 from .hooks.setup import mcp_config_snippets, setup_claude_code, setup_codex
 from .importers import import_runs
 from .init import _init_project, _run_demo, _serve_and_optionally_open
@@ -23,13 +24,16 @@ from .schema import (
     BELIEF_STATUSES,
     BRANCH_PRIORITY_VALUES,
     BRANCH_STATUSES,
+    DIRECTIVE_KINDS,
+    DIRECTIVE_STATUSES,
+    DIRECTIVE_TARGET_KINDS,
     MEMORY_EVENT_KINDS,
     NODE_STATUSES,
     PRIORITY_VALUES,
     SESSION_HARNESSES,
     VIEW_KINDS,
 )
-from .sdk import detect_git_info
+from .sdk import detect_git_fingerprint
 from .server import DEFAULT_HOST, DEFAULT_PORT
 from .store import (
     CockpitStore,
@@ -274,7 +278,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init = sub.add_parser("init", parents=[sub_common], help="Initialize a new .experiments/ cockpit (zero .md files)")
     p_init.add_argument("--project", default=None, help="Short project name")
     p_init.add_argument("--title", default=None, help="Cockpit title shown in UI topbar")
-    p_init.add_argument("--detail-level", default="full", choices=("full", "lite"),
+    p_init.add_argument("--detail-level", default="lite", choices=("full", "lite"),
                         help="Doctor completeness checks (lite checks run links only)")
     p_init.add_argument(
         "--adapter",
@@ -357,6 +361,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_log_common.add_argument("--session-id", default=None, help="Operator session ID")
     run_log_common.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
 
+    run_log_common.add_argument("--tier", choices=("milestone", "raw"))
+    run_log_common.add_argument("--dataset-path")
+    run_log_common.add_argument("--item-results-path")
+    run_log_common.add_argument("--expected-branch-rev", type=int)
+    run_log_common.add_argument("--parent-ids", nargs="*")
+
     p_log = sub.add_parser("log", parents=[sub_common, run_log_common], help="Log or update an experiment run directly from the CLI")
     p_log.add_argument("run_id", nargs="?", default=None, help="Run ID (auto-generated if omitted)")
 
@@ -364,6 +374,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp = sub.add_parser("import", parents=[sub_common], help="Batch-import runs from CSV, JSONL, summary.json globs, or Hydra multirun/")
     p_imp.add_argument("source", help="Path to CSV/TSV/JSONL file, directory, Hydra multirun/, or glob pattern")
     p_imp.add_argument("-b", "--branch", "--branch-id", dest="branch_id", default=None, help="Attach imported runs to branch ID")
+    p_imp.add_argument("--tier", choices=("milestone", "raw"))
     p_imp.add_argument("--id-col", default=None, help="Column/field name for run ID")
     p_imp.add_argument("--metric-cols", default=None, help="Comma-separated metric column names")
     p_imp.add_argument("--param-cols", default=None, help="Comma-separated param column names")
@@ -499,6 +510,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_s_release.add_argument("--reason", default="", help="Release note")
     p_s_release.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
 
+    diff = sub.add_parser("diff", parents=[sub_common], help="Compare paired item results")
+    diff.add_argument("node_a")
+    diff.add_argument("node_b")
+    directives = sub.add_parser("directive", parents=[sub_common], help="Manage human directives")
+    actions = directives.add_subparsers(dest="directive_cmd", required=True)
+    add = actions.add_parser("add", parents=[sub_common])
+    listing = actions.add_parser("list", parents=[sub_common])
+    resolve = actions.add_parser("resolve", parents=[sub_common])
+    for cmd in (add, listing):
+        cmd.add_argument("--target-kind", choices=sorted(DIRECTIVE_TARGET_KINDS))
+        cmd.add_argument("--target-id")
+    for cmd in (add, resolve):
+        cmd.add_argument("--id", required=cmd is resolve)
+        cmd.add_argument("--expected-rev", type=int)
+        cmd.add_argument("--expected-branch-rev", type=int)
+        cmd.add_argument("--session-id")
+    add.add_argument("--text", required=True)
+    add.add_argument("--author")
+    add.add_argument("--kind", choices=sorted(DIRECTIVE_KINDS))
+    listing.add_argument("--status", choices=sorted(DIRECTIVE_STATUSES))
+    resolve.add_argument("--resolution-note")
+
     # branch ...
     p_br = sub.add_parser("branch", parents=[sub_common], help="Experiment branch tree CRUD")
     br_sub = p_br.add_subparsers(dest="branch_cmd", required=True)
@@ -575,6 +608,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_b_find.add_argument("--from-file", default=None, help="Load finding JSON object from file or '-' (stdin; safe against shell $ expansion)")
     p_b_find.add_argument("--session-id", default=None, help="Operator session ID")
     p_b_find.add_argument("--expected-rev", type=int, default=None, help="Optimistic CAS rev")
+
+    for cmd in (p_b_create, p_b_update, p_b_find):
+        cmd.add_argument("--parent-ids", nargs="*")
+        cmd.add_argument("--expected-branch-rev", type=int)
 
     p_b_del = br_sub.add_parser("delete", parents=[sub_common], help="Delete a branch")
     p_b_del.add_argument("--id", required=True, help="Branch ID")
@@ -659,12 +696,6 @@ def build_parser() -> argparse.ArgumentParser:
 def _execute_log_run(args: argparse.Namespace, store: CockpitStore, as_json: bool) -> int:
     metrics = _parse_kv_pairs(getattr(args, "metrics", None), flag_name="-m/--metric")
     params = _parse_kv_pairs(getattr(args, "params", None), flag_name="-p/--param")
-    git_commit = getattr(args, "git_commit", None)
-    git_dirty = None
-    if git_commit is None and not getattr(args, "no_auto_git", False):
-        repo_dir = store.base_dir.parent if store.base_dir.name == ".experiments" else store.base_dir
-        git_commit, git_dirty = detect_git_info(repo_dir)
-
     body: dict[str, Any] = {}
     if getattr(args, "from_file", None):
         body.update(_load_json_file_or_stdin(args.from_file))
@@ -690,6 +721,7 @@ def _execute_log_run(args: argparse.Namespace, store: CockpitStore, as_json: boo
         "title", "plain_name", "short_label", "notes", "seed", "group", "external_url",
         "parents", "stage", "stage_label", "cohort", "control_id", "pivot_badge",
         "hypothesis", "config_diff", "caveats", "artifacts", "session_id",
+        "tier", "dataset_path", "item_results_path", "parent_ids", "expected_branch_rev",
     ):
         val = getattr(args, field, None)
         if val is not None:
@@ -708,10 +740,10 @@ def _execute_log_run(args: argparse.Namespace, store: CockpitStore, as_json: boo
         body["command"] = command
     if getattr(args, "baseline", None):
         body["is_baseline"] = True
-    if git_commit and "git_commit" not in body:
-        body["git_commit"] = git_commit
-    if git_dirty is not None and "git_dirty" not in body:
-        body["git_dirty"] = git_dirty
+    if args.git_commit:
+        body.setdefault("git_commit", args.git_commit)
+    if not args.no_auto_git and not body.get("git_commit"):
+        body = {**detect_git_fingerprint(store._repo_root()), **body}
 
     _apply_report_args(args, body)
     res = store.log_run(body, include_data=False)
@@ -827,7 +859,7 @@ def _cmd_branch(args: argparse.Namespace, store: CockpitStore) -> int:
             "id", "title", "subtitle", "parent_id", "status", "priority", "view_kind",
             "purpose", "takeaway", "rationale", "changes", "findings", "decision_gate",
             "node_ids", "highlight_node_id", "highlight_note", "period", "axes",
-            "execution_notes", "session_id", "expected_rev",
+            "execution_notes", "session_id", "expected_rev", "parent_ids", "expected_branch_rev",
         ):
             val = getattr(args, field, None)
             if val is not None:
@@ -880,7 +912,7 @@ def _cmd_branch(args: argparse.Namespace, store: CockpitStore) -> int:
             "period",
             "axes",
             "execution_notes",
-            "owner_session_id",
+            "owner_session_id", "parent_ids", "expected_branch_rev",
             "session_id",
             "expected_rev",
         ):
@@ -923,13 +955,11 @@ def _cmd_branch(args: argparse.Namespace, store: CockpitStore) -> int:
             finding_val = args.finding
         else:
             raise ValidationError("Pass --finding, --headline/--detail, or --from-file")
-        res = store.add_branch_finding(
-            args.id,
-            finding_val,
-            expected_rev=args.expected_rev,
-            session_id=args.session_id,
-            include_data=as_json,
-        )
+        body = dict(id=args.id, append_finding=finding_val, session_id=args.session_id,
+                    expected_rev=args.expected_rev, expected_branch_rev=args.expected_branch_rev)
+        if args.parent_ids is not None:
+            body["parent_ids"] = args.parent_ids
+        res = store.update_branch(body, include_data=as_json)
         if as_json:
             _print_json(res)
         else:
@@ -1266,6 +1296,22 @@ def _cmd_ops(args: argparse.Namespace, store: CockpitStore) -> int:
     if args.command == "log":
         return _execute_log_run(args, store, as_json)
 
+    if args.command == "diff":
+        _print_json(paired_diff_from_payload(store.get_merged_payload(), store._repo_root(), args.node_a, args.node_b))
+        return 0
+
+    if args.command == "directive":
+        if args.directive_cmd == "list":
+            res = store.list_directives(args.status, args.target_kind, args.target_id)
+        else:
+            keys = ("id", "kind", "target_kind", "target_id", "text", "author", "resolution_note",
+                    "session_id", "expected_rev", "expected_branch_rev")
+            body = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
+            write = store.add_directive if args.directive_cmd == "add" else store.resolve_directive
+            res = write(dict(body, harness="cli"), include_data=False)
+        _print_json(res)
+        return 0
+
     if args.command == "import":
         m_cols = [c.strip() for c in args.metric_cols.split(",") if c.strip()] if args.metric_cols else None
         p_cols = [c.strip() for c in args.param_cols.split(",") if c.strip()] if args.param_cols else None
@@ -1273,6 +1319,7 @@ def _cmd_ops(args: argparse.Namespace, store: CockpitStore) -> int:
             store,
             args.source,
             branch_id=args.branch_id,
+            tier=args.tier,
             id_col=args.id_col,
             metric_cols=m_cols,
             param_cols=p_cols,

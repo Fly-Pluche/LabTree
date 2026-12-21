@@ -14,6 +14,7 @@ from pathlib import Path
 
 from labtree.adapters.demo import DemoAdapter
 from labtree.hooks.setup import setup_codex
+from labtree.hooks.writepath_hook import _has_session_sync_event
 from labtree.store import CockpitStore, atomic_write_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -185,6 +186,54 @@ class TestBundledCodexHook(unittest.TestCase):
         stop = _run_hook({**base, "hook_event_name": "Stop", "last_assistant_message": "labtree branch list"})
         self.assertEqual(stop["decision"], "block")
 
+    def test_sync_requires_current_project_session_and_write(self):
+        sid = "12345678abcdefgh-987"
+        exp = self.repo / ".experiments"
+        events = exp / "session_events.jsonl"
+        for idx, (actor, action, tool, args) in enumerate([
+            ("Agent:12345678other123", "run.log", "Bash", {"command": "ls"}),
+            (sid, "session.heartbeat", "labtree_claim", {"action": "claim"}),
+            (sid, "session.release", "Bash", {"command": "labtree --dir ../other log x"}),
+            (sid, "session.claim", "labtree_run", {"dir": "../other", "action": "log"}),
+            ("Agent:" + sid[:16], "memory.retain", "Bash", {"command": "ls"}),
+        ]):
+            with self.subTest(action=action):
+                base = dict(cwd=str(self.repo), session_id=sid, turn_id=str(idx))
+                post = dict(base, hook_event_name="PostToolUse")
+                events.write_text(json.dumps(dict(action="run.log", session_id=sid)) + "\n")
+                _run_hook(dict(post, tool_name="Bash", tool_input={"command": "python train.py"}))
+                state = json.loads((exp / "state.json").read_text())
+                state["rev"] = state.get("rev", 1) + 1
+                atomic_write_json(exp / "state.json", state)
+                with events.open("a") as f:
+                    print(json.dumps(dict(action=action, session_id=actor)), file=f)
+                _run_hook(dict(post, tool_name=tool, tool_input=args))
+                stop = _run_hook(dict(base, hook_event_name="Stop"))
+                if action == "memory.retain":
+                    self.assertEqual(stop, {})
+                else:
+                    self.assertIn("Agent:" + sid[:16], stop["reason"])
+
+    def test_rotated_and_oversize_event_log(self):
+        exp = self.repo / ".experiments"
+        log = exp / "session_events.jsonl"
+        event = json.dumps(dict(session_id="Agent:actor", action="branch.update")) + "\n"
+        log.write_text(event)
+        self.assertTrue(_has_session_sync_event(exp, "actor", 1024))
+        self.assertFalse(_has_session_sync_event(exp, "actor", len(event)))
+        log.write_text(event + " " * (512 * 1024))
+        self.assertFalse(_has_session_sync_event(exp, "actor", 0))
+
+    def test_session_start_open_directives(self):
+        store = CockpitStore(self.repo / ".experiments")
+        for i in range(4):
+            store.add_directive(dict(kind="note", target_kind="project", text=f"decision{i}" + "x"*180))
+        ctx = _run_hook(dict(cwd=str(self.repo), hook_event_name="SessionStart"))["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(ctx), 1580)
+        for item in ("Human Directives (4 open)", "decision3", "+1 more", "Graveyard"):
+            self.assertIn(item, ctx)
+        self.assertNotIn("decision0", ctx)
+
     def test_hook_parity_and_standalone_install(self) -> None:
         self.assertEqual(HOOK_SCRIPT.read_bytes(), SKILL_SCRIPT.read_bytes())
         self.assertTrue(os.access(SKILL_SCRIPT, os.X_OK))
@@ -239,7 +288,7 @@ class TestBundledCodexHook(unittest.TestCase):
         self.assertIn("http://127.0.0.1:8765", reason)
         self.assertIn(f'labtree init --dir "{base["cwd"]}" --adapter local_json', reason)
         self.assertIn("read_only_ui: true", reason)
-        self.assertIn('detail_level: "full"', reason)
+        self.assertIn('detail_level: "lite"', reason)
         self.assertEqual(_run_hook(stop), {})
         self.assertEqual(_run_hook({**stop, "stop_hook_active": True}), {})
         self.assertFalse((Path(base["cwd"]) / ".experiments").exists())

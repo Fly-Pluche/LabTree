@@ -28,6 +28,34 @@ class TestLabTreeMCPServer(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_directives_and_branch_revisions(self):
+        srv = LabTreeMCPServer(self.tmp)
+        self.assertEqual(len(srv.tools), 7)
+
+        def call(tool, action, **kw):
+            r = srv.call_tool("labtree_" + tool, dict(action=action, **kw))
+            self.assertFalse(r["isError"], r)
+            return r["structuredContent"]
+
+        for bid in ("left", "right"):
+            call("branch", "create", id=bid, title=bid)
+        parents = ["left", "right"]
+        call("branch", "create", id="child", title="child", parent_ids=parents)
+        branch = call("branch", "list", id="child", verbose=False)["branches"][0]
+        self.assertEqual(branch["parent_ids"], parents)
+        d = call("event", "directive_add", target_kind="branch", target_id="child", text="wait",
+                 kind="park", author="tester", expected_branch_rev=branch["branch_rev"])["directive"]
+        self.assertEqual(call("event", "directive_list", status="open")["directives"], [d])
+        call("event", "directive_resolve", id=d["id"], resolution_note="ready", expected_branch_rev=2)
+        self.assertFalse(call("event", "directive_list", status="open")["directives"])
+        self.assertTrue(srv.call_tool("labtree_branch", dict(action="add_finding", id="child",
+                            finding="stale", expected_branch_rev=1))["isError"])
+        (self.tmp / "items").write_text("[]")
+        n = call("run", "log", id="sweep", branch_id="child", tier="raw", expected_branch_rev=3,
+                 dataset_path="items", item_results_path="items")["node"]
+        self.assertEqual(n["tier"], "raw")
+        self.assertEqual(n["dataset_hash"], n["item_results_hash"])
+
     def test_mcp_protocol_tools_resources_cas_and_dir_override(self) -> None:
         srv = LabTreeMCPServer(self.tmp)
 

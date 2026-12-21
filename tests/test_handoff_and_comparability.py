@@ -268,6 +268,17 @@ class HandoffAndComparabilityBackendTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_physical_comparability(self):
+        a, b = _make_scenario_asr_state()["nodes"][:2]
+        a.update(dataset_hash="abc", git_commit="same", git_diff_status="clean")
+        b.update(dataset_hash="def", git_commit="same", git_diff_status="ok", git_diff_hash="diff", fact_mutated=True)
+        comp = compute_handoff_audit({}, [a, b], _make_asr_project_cfg())["comparability"]
+        result = compare_two_nodes(a, b, comp)
+        self.assertFalse(result["comparable"])
+        self.assertIn("数据集物理指纹不同", [r["zh"] for r in result["blockers"]])
+        self.assertEqual(len(result["cautions"]), 2)
+        self.assertTrue(comp[b["id"]]["fact_mutated"])
+
     def test_freshness_conflicts_comparability_and_brief_on_asr_scenario(self) -> None:
         (self.exp_dir / "project.json").write_text(json.dumps(_make_asr_project_cfg()), encoding="utf-8")
         (self.exp_dir / "state.json").write_text(json.dumps(_make_scenario_asr_state()), encoding="utf-8")
