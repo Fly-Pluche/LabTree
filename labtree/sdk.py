@@ -156,7 +156,7 @@ def log_run(
     data_dir = _resolve_cockpit_dir(dir)
     store = CockpitStore(data_dir)
 
-    fingerprint = detect_git_fingerprint(store._repo_root()) if auto_git else {}
+    fingerprint = detect_git_fingerprint(store._repo_root()) if auto_git and not git_commit else {}
     body = _build_run_body(
         run_id, tier=tier, dataset_path=dataset_path, item_results_path=item_results_path,
         expected_branch_rev=expected_branch_rev, parent_ids=parent_ids, status=status, metrics=metrics, params=params, branch_id=branch_id or branch,
@@ -255,7 +255,7 @@ class RunContext:
         return self._store
 
     def __enter__(self) -> "RunContext":
-        if self.auto_git:
+        if self.auto_git and not self.git_commit:
             self.fingerprint = detect_git_fingerprint(self._get_store()._repo_root())
             self.git_commit = self.fingerprint["git_commit"]
             self.git_dirty = self.fingerprint["git_dirty"]

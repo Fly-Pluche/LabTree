@@ -111,6 +111,13 @@ def _is_sync_command(cmd: str, *, cwd=None, exp_dir=None) -> bool:
     return bool(re.search(r"/api/(?:branch|node|run|session/handoff|refresh|retain|belief|cockpit|north-star)\b", cmd))
 
 
+def _events_file_size(exp_dir: Path) -> int:
+    try:
+        return (exp_dir / "session_events.jsonl").stat().st_size
+    except FileNotFoundError:
+        return 0
+
+
 def _has_session_sync_event(exp_dir: Path, sid: str, start_offset: int) -> bool:
     limit = 512 * 1024
     try:
@@ -131,8 +138,8 @@ def _has_session_sync_event(exp_dir: Path, sid: str, start_offset: int) -> bool:
         if not isinstance(event, dict) or event.get("session_id") not in actors:
             continue
         action = str(event.get("action"))
-        if action in ("memory.retain", "session.handoff") or action.startswith(
-            ("branch.", "node.", "run.", "belief.", "cockpit.", "directive.")
+        if action == "session.handoff" or action.startswith(
+            ("branch.", "node.", "run.", "belief.", "cockpit.", "directive.", "memory.")
         ):
             return True
     return False
@@ -568,6 +575,11 @@ def _emit(payload: dict[str, Any]) -> int:
 
 def _handle_session_start(data: dict[str, Any], exp_dir: Path) -> int:
     sid = str(data.get("session_id") or "")
+    tpath = _tracker_path(sid or "default", exp_dir)
+    with _tracker_lock(tpath):
+        tracker = _load_tracker(tpath)
+        tracker["last_events_offset"] = _events_file_size(exp_dir)
+        _save_tracker(tpath, tracker)
     brief = _build_compact_brief(exp_dir, sid)
     return _emit({
         "hookSpecificOutput": {
@@ -575,6 +587,20 @@ def _handle_session_start(data: dict[str, Any], exp_dir: Path) -> int:
             "additionalContext": brief,
         }
     })
+
+
+def _handle_pre_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
+    sid = str(data.get("session_id") or "default")
+    turn_id = str(data.get("turn_id") or "turn_0")
+    tpath = _tracker_path(sid, exp_dir)
+    with _tracker_lock(tpath):
+        tracker = _load_tracker(tpath)
+        turns = tracker.setdefault("turns", {})
+        if turn_id not in turns:
+            turns[turn_id] = dict(start_events_offset=_events_file_size(exp_dir), updated_ts=time.time(),
+                                  synced=False, reminded=False, actions=[])
+            _save_tracker(tpath, tracker)
+    return _emit({})
 
 
 def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
@@ -593,10 +619,9 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
         tracker = _load_tracker(tpath)
         turns = tracker.setdefault("turns", {})
         if turn_id not in turns:
-            try:
-                offset = (exp_dir / "session_events.jsonl").stat().st_size
-            except FileNotFoundError:
-                offset = 0
+            offset = tracker.get("last_events_offset")
+            if not isinstance(offset, int):
+                offset = _events_file_size(exp_dir)
             turns[turn_id] = dict(start_events_offset=offset, synced=False, reminded=False, actions=[])
         trec = turns[turn_id]
         trec["updated_ts"] = time.time()
@@ -644,39 +669,30 @@ def _handle_post_tool_use(data: dict[str, Any], exp_dir: Path) -> int:
 
 
 def _handle_stop(data: dict[str, Any], exp_dir: Path) -> int:
-    # Hard anti-loop guard #1: host sets stop_hook_active=True on continuation after a Stop block.
-    if bool(data.get("stop_hook_active")):
-        return _emit({})
-
     sid = str(data.get("session_id") or "default")
     turn_id = str(data.get("turn_id") or "turn_0")
     tpath = _tracker_path(sid, exp_dir)
     with _tracker_lock(tpath):
         tracker = _load_tracker(tpath)
         turns = tracker.get("turns") if isinstance(tracker.get("turns"), dict) else {}
-        trec = turns.get(turn_id)
-        if not isinstance(trec, dict):
-            return _emit({})
-
-        # Hard anti-loop guard #2: remind at most once per (session_id, turn_id).
-        if trec.get("reminded") or trec.get("synced"):
-            return _emit({})
-
-        actions = trec.get("actions") if isinstance(trec.get("actions"), list) else []
-        if not actions:
-            return _emit({})
-
-        state_obj = _read_json_safe(exp_dir / "state.json") or {}
-        cur_rev = int(state_obj.get("rev") or 1)
-        if _has_session_sync_event(exp_dir, sid, trec["start_events_offset"]):
-            trec["synced"] = True
-            _save_tracker(tpath, tracker)
-            return _emit({})
-
-        trec["reminded"] = True
-        trec["updated_ts"] = time.time()
+        trec = turns.get(turn_id, {})
+        actions = trec.get("actions", [])
+        # Remind only once, never on continuation after a Stop block.
+        remind = actions and not (data.get("stop_hook_active") or trec.get("reminded") or trec.get("synced"))
+        if remind:
+            if _has_session_sync_event(exp_dir, sid, trec.get("start_events_offset", 0)):
+                trec["synced"] = True
+                remind = False
+            else:
+                trec["reminded"] = True
+                trec["updated_ts"] = time.time()
+        tracker["last_events_offset"] = _events_file_size(exp_dir)
         _save_tracker(tpath, tracker)
 
+    if not remind:
+        return _emit({})
+    state_obj = _read_json_safe(exp_dir / "state.json") or {}
+    cur_rev = int(state_obj.get("rev") or 1)
     short_sid = f"Agent:{sid[:16]}" if sid and sid != "default" else "Agent:session"
     actions_preview = "; ".join(actions[:3])
     reason = (
@@ -836,6 +852,8 @@ def main() -> int:
 
     if event == "SessionStart":
         return _handle_session_start(data, exp_dir)
+    if event == "PreToolUse":
+        return _handle_pre_tool_use(data, exp_dir)
     if event == "PostToolUse":
         return _handle_post_tool_use(data, exp_dir)
     if event == "Stop":

@@ -1569,9 +1569,21 @@
     ui.selectedBranchId = null;
     ui.drawerMode = "branch_delete";
 
-    const directKids = getBranches().filter((b) => b.parent_id === branchId);
-    const allDesc = collectBranchDescendants(branchId);
-    const parentObj = target.parent_id ? bMap.get(target.parent_id) : null;
+    const branches = getBranches();
+    const branchParents = (b) => [...new Set(b.parent_ids?.length ? b.parent_ids : (b.parent_id ? [b.parent_id] : []))];
+    const directKids = branches.filter((b) => branchParents(b).includes(branchId));
+    const cascadeRemoved = new Set([branchId]);
+    let previousSize;
+    do {
+      previousSize = cascadeRemoved.size;
+      for (const b of branches) {
+        if (cascadeRemoved.has(b.id)) continue;
+        const parents = branchParents(b);
+        if (parents.length && parents.every((id) => cascadeRemoved.has(id))) cascadeRemoved.add(b.id);
+      }
+    } while (cascadeRemoved.size !== previousSize);
+    const cascadeCount = cascadeRemoved.size - 1;
+    const preservedKids = directKids.filter((b) => !cascadeRemoved.has(b.id));
     const st = normBranchStatus(target.status);
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
     let formExpectedRev = getRev();
@@ -1595,15 +1607,15 @@
 
       <form id="branch-delete-form" class="d-section">
         ${directKids.length > 0 ? `
-          <div class="d-sec-title">${L(`该分支下有 ${directKids.length} 个直接子分支（共 ${allDesc.size} 个后代）`, `Has ${directKids.length} direct child(ren) (${allDesc.size} descendant(s) total)`)}</div>
+          <div class="d-sec-title">${L(`该分支下有 ${directKids.length} 个直接子分支`, `${directKids.length} direct child branch(es)`)}</div>
           <label class="radio-option">
             <input type="radio" name="del_mode" value="reparent" checked />
             <div>
               <div style="font-weight:600;color:var(--text);">${L("仅删此分支，子分支安全上挂（推荐）", "Delete this branch only & reparent children (Recommended)")}</div>
               <div style="font-size:11.5px;color:var(--text-2);">
                 ${L(
-                  `将「${directKids.map((k) => esc(k.title)).join("、")}」自动上挂到「${esc(parentObj ? parentObj.title : "顶层根分支")}」，不丢失子树。`,
-                  `Automatically re-attach "${directKids.map((k) => esc(k.title)).join(", ")}" to "${esc(parentObj ? parentObj.title : "top-level root")}" without losing subtrees.`
+                  "子分支保留其他父分支，并继承此分支的父分支。没有父分支时成为根分支。",
+                  "Children keep their other parents and inherit this branch’s parents. Children without parents become roots."
                 )}
               </div>
             </div>
@@ -1611,12 +1623,16 @@
           <label class="radio-option">
             <input type="radio" name="del_mode" value="cascade" />
             <div>
-              <div style="font-weight:600;color:var(--pill-fail-text);">${L("连同子分支一起级联删除", "Cascade delete with all child branches")}</div>
+              <div style="font-weight:600;color:var(--pill-fail-text);">${L("级联删除", "Cascade delete")}</div>
               <div style="font-size:11.5px;color:var(--text-2);">
                 ${L(
-                  `一并从看板移除此分支及全部 ${allDesc.size} 个子分支（共删除 ${allDesc.size + 1} 条）。`,
-                  `Remove this branch and all ${allDesc.size} descendant(s) (${allDesc.size + 1} total).`
+                  `移除此分支及 ${cascadeCount} 个后代分支（共删除 ${cascadeRemoved.size} 条）。`,
+                  `Remove this branch and ${cascadeCount} descendant(s) (${cascadeRemoved.size} total).`
                 )}
+                ${preservedKids.map((kid) => {
+                  const remaining = branchParents(kid).filter((id) => !cascadeRemoved.has(id)).map(esc).join(", ");
+                  return `<div>${L(`保留 ${esc(kid.id)}，仍有父分支 ${remaining}。`, `Keep ${esc(kid.id)} (remaining parent(s): ${remaining}).`)}</div>`;
+                }).join("")}
               </div>
             </div>
           </label>

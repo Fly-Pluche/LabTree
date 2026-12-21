@@ -771,12 +771,14 @@
         champBadge = `<span class="pill pill-queued" title="${esc(noteTxt)}">⚠ ${L("需核条件", "Caution")}</span>`;
       } else if (st === "incomparable") {
         champBadge = `<span class="pill pill-failed" title="${esc(noteTxt)}">⛔ ${L("不可直接比", "Incomparable")}</span>`;
+      } else if (st === "baseline_only") {
+        champBadge = `<span class="pill pill-muted">${L("仅基线", "Baseline Only")}</span>`;
       } else {
         champBadge = `<span class="pill pill-muted">${L("暂无基线", "No Baseline")}</span>`;
       }
       const isBaseBest = base && base.id === champ.id;
-      champSub = isBaseBest
-        ? L("当前仍为基线领先", "Baseline currently leads")
+      champSub = isBaseBest || st === "incomparable"
+        ? noteTxt
         : (base ? `${L("基线", "Baseline")}: ${base.metric_text}${champ.delta_text ? ` (${champ.delta_text})` : ""}` : noteTxt);
     }
 

@@ -76,6 +76,15 @@ class AntiBloatHygieneTests(unittest.TestCase):
         self.assertEqual(checks["metric_readability"]["status"], "warn")
         self.assertEqual(checks["label_hygiene"]["status"], "warn")
 
+    def test_withdrawn_milestone_is_excluded_from_bloat(self) -> None:
+        store = CockpitStore(self.exp_dir)
+        store.log_run({"branch_id": "b", "id": "old", "status": "withdrawn"})
+        for i in range(12):
+            result = store.log_run({"branch_id": "b", "id": f"run{i}"}, include_data=False)
+        checks = {c["name"]: c for c in store.diagnose()["checks"]}
+        self.assertEqual(checks["branch_bloat"]["status"], "ok")
+        self.assertNotIn("active milestones", str(result.get("warnings")))
+
     def test_raw_tier_is_excluded_from_bloat_and_ingest_cap(self) -> None:
         store = CockpitStore(self.exp_dir)
         store.create_branch({"id": "b", "title": "Sweep"})

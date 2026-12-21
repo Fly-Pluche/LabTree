@@ -75,6 +75,43 @@ def test_summary_and_directive_budget(tmp_path):
             assert "Human Directives (5 open)" in text and "request4" in text and "+2 more" in text
 
 
+@pytest.mark.parametrize("base, challengers, winner, status, delta", [
+    (90, [], "base", "baseline_only", None),
+    (90, [("B", 80)], "B", "incomparable", None),
+    (80, [("B", 95), ("A", 85)], "A", "verified_comparable", "+5"),
+    (90, [("B", 95), ("A", 85)], "base", "verified_comparable", None),
+])
+def test_summary_baseline_comparability(tmp_path, base, challengers, winner, status, delta):
+    exp = tmp_path / ".experiments"
+    exp.mkdir()
+    (exp / "project.json").write_text(json.dumps(dict(adapter="local_json",
+        primary_metric=dict(kind="scalar", key="score", higher_is_better=True))))
+    store = CockpitStore(exp)
+    for name in ("A", "B"):
+        (tmp_path / name).write_text(name)
+    for name, score in [("base", base), *challengers]:
+        store.log_run(dict(id=name, is_baseline=name == "base", metrics={"score": score},
+                           dataset_path="A" if name == "base" else name, sample_size=100,
+                           cohort="test", eval_method="exact"), include_data=False)
+    champ = store.get_merged_payload()["executive_summary"]["champion"]
+    assert champ["comparability_status"] == status
+    assert champ["id"] == winner and champ["delta_text"] == delta
+    if status == "incomparable":
+        assert "dataset" in champ["comparability_note"]["en"]
+
+
+def test_graveyard_ids_take_priority_over_directives(tmp_path):
+    exp = tmp_path / ".experiments"
+    exp.mkdir()
+    store = CockpitStore(exp)
+    ids = [ch * 44 for ch in "abc"]
+    for nid in ids:
+        store.log_run(dict(id=nid, status="invalidated"), include_data=False)
+    store.add_directive(dict(text="pending"))
+    for text in (store.recall("", max_chars=256)["rendered"], store.brief(256)):
+        assert len(text) <= 256 and all(nid in text for nid in ids)
+
+
 def test_cli_and_http(tmp_path, monkeypatch):
     def cli(*args):
         rc, out, err = _run_cli(["--dir", str(tmp_path), "--json", *args])

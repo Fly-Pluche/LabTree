@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import pytest
 
+import labtree
 from labtree import sdk
 from labtree.importers import import_runs
 from labtree.paths import hash_repo_data_file, open_repo_data_file
@@ -65,6 +66,35 @@ def test_context_and_seal(store, tmp_path):
                 method({"id": "r", **bad})
 
 
+def test_restore_sealed_metrics_is_audited(store):
+    store.log_run({"id": "r", "metrics": {"score": 1}})
+    for score in (2, 1):
+        node = store.update_node({"id": "r", "metrics": {"score": score}})["node"]
+    assert node["fact_mutated"] is True and node["fact_mutation_count"] == 2
+    assert node["fact_snapshot"]["metrics"] == {"score": 1}
+    events = map(json.loads, store.events_path.read_text().splitlines())
+    assert [e["fact_mutated_keys"]["score"] for e in events if "fact_mutated_keys" in e] == [
+        {"before": "1", "after": "2"}, {"before": "2", "after": "1"}]
+
+
+def test_claim_ghost_seals_completed_metrics(store):
+    node = store.update_node({"action": "claim_ghost", "ghost_id": "g1", "node_id": "G1",
+                              "status": "completed", "metrics": {"score": 0.8}})["node"]
+    assert node["fact_sealed"] is True and node["fact_snapshot"]["metrics"] == {"score": 0.8}
+    store.live_path.write_text(json.dumps({"node_updates": {"G1": {"metrics": {"score": 9}}}}))
+    assert store.get_merged_payload()["nodes"][0]["metrics"]["score"] == 0.8
+    assert store.update_node({"id": "G1", "metrics": {"score": 1}})["node"]["fact_mutated"] is True
+
+
+@pytest.mark.parametrize("overflow", [{}, {"overflow_tier": "raw"}])
+def test_withdrawn_frees_adoption_slot(store, overflow):
+    store.log_run({"id": "old", "branch_id": "b", "status": "withdrawn"})
+    store.live_path.write_text(json.dumps({"discovered_nodes": [{"id": "new", "metrics": {"score": 1}}]}))
+    result = store.adopt_all_discovered({"branch_id": "b", "max_branch_nodes": 1, **overflow})
+    assert result["adopted_ids"] == ["new"]
+    assert store.read_state()["nodes"][-1]["tier"] == "milestone"
+
+
 def test_adopt_and_import(store, tmp_path):
     (tmp_path / "items").write_bytes(b"abc")
     n = store.update_node({"action": "adopt_discovered", "id": "r", "status": "done",
@@ -105,6 +135,21 @@ def test_dag(store):
         store.add_branch_finding("f", "stale", expected_branch_rev=2)
 
 
+def test_merge_recall_shows_parallel_parents(store):
+    branch(store, "A")
+    branch(store, "B")
+    branch(store, "C", "A", "B")
+    text = store.recall("", branch_id="C")["rendered"]
+    assert "(A + B) -> C" in text and "A -> B" not in text
+
+
+def test_public_cycle_keyword():
+    branches = [{"id": "A"}, {"id": "B"}, {"id": "C", "parent_ids": ["A", "B"]}]
+    assert not labtree.would_create_cycle(branches, branch_id="C", new_parent_id="A")
+    assert not labtree.would_create_cycle(branches, branch_id="C", new_parent_id=["A", "B"])
+    assert labtree.would_create_cycle(branches, branch_id="B", new_parent_id=["A", "C"])
+
+
 def test_cas(store):
     branch(store, "a")
     branch(store, "b")
@@ -129,6 +174,22 @@ def test_cas(store):
     store.update_node({"id": "r", "metrics": {"acc": 0}})
     assert [b["branch_rev"] for b in store.read_state()["branches"]] == [v + 2 for v in before]
     assert store.reflect()["fact_mutated_nodes"][0]["id"] == "r"
+
+
+@pytest.mark.parametrize("resolve", [False, True])
+def test_directive_conflict_returns_committed_state(store, resolve):
+    branch(store, "a")
+    target = dict(target_kind="branch", target_id="a")
+    saved = store.add_directive(dict(target, text="keep open"))["directive"]
+    secret = "sk-1234567890abcdef123456"
+    with pytest.raises(ConflictError) as exc:
+        if resolve:
+            store.resolve_directive(dict(id=saved["id"], resolution_note=secret, expected_branch_rev=1))
+        else:
+            store.add_directive(dict(target, text=secret, expected_branch_rev=1))
+    data = exc.value.to_dict()["data"]
+    assert data["state"]["directives"] == data["open_directives"] == [saved]
+    assert secret not in json.dumps(data)
 
 
 def test_directive(store):
@@ -170,6 +231,21 @@ def test_git_fingerprint(tmp_path, status, script, expected):
         assert run.call_args.args[0] == ["git", "status", "--porcelain", "--", ":(exclude).experiments"]
     assert fp["git_diff_status"] == expected and fp["git_dirty"] == bool(status)
     assert fp["git_diff_hash"] == (hashlib.sha256(b"patch\n").hexdigest()[:12] if expected == "ok" else None)
+
+
+def test_explicit_commit_skips_local_fingerprint(store, tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "untracked").write_text("dirty")
+    with patch.object(sdk, "detect_git_fingerprint", wraps=sdk.detect_git_fingerprint) as detect:
+        sdk.log_run("r", dir=store.base_dir, git_commit="deadbeef", metrics={"score": 1})
+        ctx = sdk.run("ctx", dir=store.base_dir)
+        ctx.git_commit = "deadbeef"
+        with ctx:
+            ctx.log(score=1)
+        detect.assert_not_called()
+    for node in store.read_state()["nodes"]:
+        assert node["git_commit"] == "deadbeef"
+        assert node.get("git_dirty") is node["git_diff_hash"] is node["git_diff_status"] is None
 
 
 def test_auto_branch_and_doctor(store):

@@ -195,24 +195,39 @@ class TestBundledCodexHook(unittest.TestCase):
             (sid, "session.heartbeat", "labtree_claim", {"action": "claim"}),
             (sid, "session.release", "Bash", {"command": "labtree --dir ../other log x"}),
             (sid, "session.claim", "labtree_run", {"dir": "../other", "action": "log"}),
-            ("Agent:" + sid[:16], "memory.retain", "Bash", {"command": "ls"}),
+            ("Agent:" + sid[:16], "memory.action", "Bash", {"command": "ls"}),
         ]):
             with self.subTest(action=action):
                 base = dict(cwd=str(self.repo), session_id=sid, turn_id=str(idx))
                 post = dict(base, hook_event_name="PostToolUse")
                 events.write_text(json.dumps(dict(action="run.log", session_id=sid)) + "\n")
+                _run_hook(dict(base, hook_event_name="SessionStart"))
                 _run_hook(dict(post, tool_name="Bash", tool_input={"command": "python train.py"}))
-                state = json.loads((exp / "state.json").read_text())
-                state["rev"] = state.get("rev", 1) + 1
-                atomic_write_json(exp / "state.json", state)
-                with events.open("a") as f:
-                    print(json.dumps(dict(action=action, session_id=actor)), file=f)
+                if action == "memory.action":
+                    CockpitStore(exp).retain_memory(dict(summary="trained", kind="action", session_id=actor))
+                else:
+                    with events.open("a") as f:
+                        print(json.dumps(dict(action=action, session_id=actor)), file=f)
                 _run_hook(dict(post, tool_name=tool, tool_input=args))
                 stop = _run_hook(dict(base, hook_event_name="Stop"))
-                if action == "memory.retain":
+                if action == "memory.action":
                     self.assertEqual(stop, {})
                 else:
                     self.assertIn("Agent:" + sid[:16], stop["reason"])
+
+    def test_first_tool_sync_is_scoped_to_turn(self):
+        store = CockpitStore(self.repo / ".experiments")
+        for event in ("SessionStart", "PreToolUse"):
+            with self.subTest(event=event):
+                base = dict(cwd=str(self.repo), session_id=event, turn_id="1", tool_name="Bash",
+                            tool_input={"command": "python train.py"})
+                _run_hook(dict(base, hook_event_name=event))
+                store.log_run(dict(id=event, session_id=event, metrics={"score": 1}))
+                _run_hook(dict(base, hook_event_name="PostToolUse"))
+                self.assertEqual(_run_hook(dict(base, hook_event_name="Stop")), {})
+                base.update(turn_id="2", tool_input={"command": "python eval.py"})
+                _run_hook(dict(base, hook_event_name="PostToolUse"))
+                self.assertEqual(_run_hook(dict(base, hook_event_name="Stop"))["decision"], "block")
 
     def test_rotated_and_oversize_event_log(self):
         exp = self.repo / ".experiments"

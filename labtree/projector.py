@@ -560,20 +560,40 @@ class PayloadProjector:
             if (c["status"] in ("completed", "done") and c["tier"] != "raw" and not c["is_small_sample"]
                     and c["has_score"] and math.isfinite(c["score"])):
                 candidates.append(n)
-        choose = max if primary["higher_is_better"] else min
-        best = choose(candidates, key=lambda n: comp_map[n["id"]]["score"], default=None)
-        champion = summary(best) if best else None
-        if champion:
-            status, note, delta = "no_baseline", {"en": "No baseline", "zh": "暂无基线"}, None
-            if baseline:
-                cmp = compare_two_nodes(best, baseline, comp_map)
-                status = "verified_comparable" if cmp["verdict"] == "comparable" else cmp["verdict"]
-                reasons = cmp["blockers"] or cmp["cautions"]
-                note = reasons[0] if reasons else {"en": "Comparable with baseline", "zh": "与基线可比"}
-                base_score = comp_map[baseline["id"]]["score"]
-                if cmp["comparable"] and base_score is not None:
-                    unit = " pp" if primary["kind"] == "ratio" or primary["unit"] == "%" else primary["unit"]
-                    delta = f"{champion['score'] - base_score:+.4g}{unit}"
+        def choose(runs):
+            pick = max if primary["higher_is_better"] else min
+            return pick(runs, key=lambda n: comp_map[n["id"]]["score"])
+
+        champion = None
+        if candidates:
+            delta = None
+            if not baseline:
+                best = choose(candidates)
+                status, note = "no_baseline", {"en": "No baseline", "zh": "暂无基线"}
+            else:
+                challengers = [n for n in candidates if n["id"] != baseline["id"]]
+                comparisons = {n["id"]: compare_two_nodes(n, baseline, comp_map) for n in challengers}
+                comparable = [n for n in challengers if comparisons[n["id"]]["comparable"]]
+                if not challengers:
+                    best, status = baseline, "baseline_only"
+                    note = {"en": "Baseline only (no completed challengers yet)", "zh": "当前仅有基线（尚无已完赛对比实验）"}
+                elif not comparable:
+                    best, status = choose(challengers), "incomparable"
+                    note = comparisons[best["id"]]["blockers"][0]
+                else:
+                    challenger = choose(comparable)
+                    best = choose([challenger, baseline]) if baseline in candidates else challenger
+                    cautions = comparisons[challenger["id"]]["cautions"]
+                    status = "caution" if cautions else "verified_comparable"
+                    if best is baseline:
+                        note = {"en": "Baseline leads among comparable runs", "zh": "在同口径可比实验中基线领先"}
+                    else:
+                        note = cautions[0] if cautions else {"en": "Comparable with baseline", "zh": "与基线可比"}
+                        base_score = comp_map[baseline["id"]]["score"]
+                        if base_score is not None:
+                            unit = " pp" if primary["kind"] == "ratio" or primary["unit"] == "%" else primary["unit"]
+                            delta = f"{comp_map[best['id']]['score'] - base_score:+.4g}{unit}"
+            champion = summary(best)
             champion.update(comparability_status=status, comparability_note=note, delta_text=delta)
 
         running = [n for n in eligible if comp_map[n["id"]]["status"] == "running"]

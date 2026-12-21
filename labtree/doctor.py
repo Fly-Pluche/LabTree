@@ -5,7 +5,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
-from .handoff_audit import compute_handoff_audit
+from .handoff_audit import compute_handoff_audit, is_excluded_node
 from .memory_diagnostics import compute_branch_completeness, compute_north_star_drift
 from .redact import scan_secrets, scan_shell_corruption
 from .schema import _parent_chain_reaches
@@ -253,8 +253,7 @@ def diagnose(store: CockpitStore) -> dict[str, Any]:
             for nid in (b.get("node_ids") or [])
             if str(nid) in node_by_id
             and node_by_id[str(nid)].get("tier") != "raw"
-            and not node_by_id[str(nid)].get("is_graveyard")
-            and node_by_id[str(nid)].get("status") != "invalidated"
+            and not is_excluded_node(node_by_id[str(nid)])
         ]
         sweep_ns = [
             nd for nd in active_ns

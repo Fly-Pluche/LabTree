@@ -838,10 +838,10 @@ def branch_parents(branch: dict[str, Any]) -> list[str]:
 
 
 def would_create_cycle(
-    branches: list[dict[str, Any]], branch_id: str, new_parents: str | list[str] | None,
+    branches: list[dict[str, Any]], branch_id: str, new_parent_id: str | list[str] | None,
 ) -> bool:
     by_id = {str(b["id"]): b for b in branches if isinstance(b, dict) and b.get("id")}
-    return _parent_chain_reaches(by_id, branch_id, new_parents)
+    return _parent_chain_reaches(by_id, branch_id, new_parent_id)
 
 
 def _parent_chain_reaches(

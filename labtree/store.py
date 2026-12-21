@@ -19,6 +19,7 @@ from .exporter import (
     resolve_html_path as _resolve_html_path,
     resolve_static_roots as _resolve_static_roots,
 )
+from .handoff_audit import is_excluded_node
 from .memory_renderers import render_brief_from_state
 from .paths import hash_repo_data_file
 from .projector import PayloadProjector
@@ -285,12 +286,12 @@ def _sync_node_facts_unlocked(target, state, body, *, repo_root, stamp, session_
                 "item_results_hash": target["item_results_hash"],
             }
             target.update(fact_sealed=True, fact_mutated=False)
-    elif metrics != before and metrics != target["fact_snapshot"]["metrics"]:
+    elif metrics != before:
         target["fact_mutated"] = True
         target["fact_mutation_count"] += 1
         return {"fact_mutated_keys": {
-            k: {"before": str(before.get(k))[:120], "after": str(v)[:120]}
-            for k, v in metrics.items() if k not in before or before[k] != v
+            k: {"before": str(before.get(k))[:120], "after": str(metrics.get(k))[:120]}
+            for k in sorted(set(before) | set(metrics)) if before.get(k) != metrics.get(k)
         }}
     return {}
 
@@ -1118,6 +1119,8 @@ class CockpitStore(StateStorage, PayloadProjector):
             "needs_causality": not (parents or pivot_badge or hypothesis),
             "local_status_updated_at": stamp,
         }
+        extra = _sync_node_facts_unlocked(new_node, state, body, repo_root=self._repo_root(), stamp=stamp,
+                                          session_id=session_id, harness=harness, action="node.claim_ghost")
         nodes.append(new_node)
 
         branch_id = str(body.get("branch_id") or "").strip()
@@ -1141,6 +1144,7 @@ class CockpitStore(StateStorage, PayloadProjector):
             action="node.claim_ghost",
             target_id=clean_id,
             summary=f"Claimed ghost queue as node: {clean_id}",
+            event_extra=extra or None,
         )
         return {"rev": event_entry["rev"], "node": new_node}
 
@@ -1756,8 +1760,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                     by_id[str(x)]
                     for x in nids
                     if str(x) in by_id
-                    and not by_id[str(x)].get("is_graveyard")
-                    and by_id[str(x)].get("status") != "invalidated"
+                    and not is_excluded_node(by_id[str(x)])
                 ]
                 milestones = sum(n["tier"] != "raw" for n in active_in_branch)
                 if milestones > 12:
@@ -2282,8 +2285,8 @@ class CockpitStore(StateStorage, PayloadProjector):
             # Count the actual deduplicated batch and existing milestones under the same lock.
             if cap and default_branch_id and body.get("tier") != "raw":
                 members = set(branches_by_id[default_branch_id]["node_ids"])
-                active = sum(n["id"] in members and n["tier"] != "raw" and not n.get("is_graveyard")
-                             and n.get("status") != "invalidated" for n in nodes)
+                active = sum(n["id"] in members and n["tier"] != "raw" and not is_excluded_node(n)
+                             for n in nodes)
                 if active > cap:
                     if body.get("overflow_tier") != "raw":
                         return {"rev": state["rev"], "adopted_ids": [], "count": 0,
@@ -2593,15 +2596,12 @@ class CockpitStore(StateStorage, PayloadProjector):
                     }, stamp)
                 except ValueError as exc:
                     raise ValidationError(str(exc)) from exc
-                items.append(directive)
             else:
                 if existing is None:
                     raise NotFoundError(f"Directive not found: {did}")
                 if existing["status"] == "resolved":
                     raise ValidationError("Directive already resolved")
                 directive = existing
-                directive.update(status="resolved", resolved_at=stamp,
-                                 resolution_note=strip_surrogates(body.get("resolution_note")).strip())
 
             kind, tid = directive["target_kind"], directive["target_id"]
             branch = None
@@ -2612,12 +2612,18 @@ class CockpitStore(StateStorage, PayloadProjector):
             elif kind == "node":
                 if not any(n["id"] == tid for n in state["nodes"]):
                     raise ValidationError(f"Node not found: {tid}")
-                _bump_node_branches(state, {tid})
             elif tid and tid != state["project"]:
                 raise ValidationError(f"Project not found: {tid}")
             self._check_branch_rev_unlocked(state, body, branch)
+            if action == "directive.add":
+                items.append(directive)
+            else:
+                directive.update(status="resolved", resolved_at=stamp,
+                                 resolution_note=strip_surrogates(body.get("resolution_note")).strip())
             if branch:
                 branch["branch_rev"] += 1
+            elif kind == "node":
+                _bump_node_branches(state, {tid})
             event = self._commit_unlocked(
                 state, session_id=body.get("session_id"), harness=body.get("harness"),
                 action=action, target_id=directive["id"], summary=f"{directive['kind']} on {kind} {tid}",

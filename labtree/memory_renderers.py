@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .schema import finding_to_text
+from .schema import branch_parents, finding_to_text
 
 _BELIEF_ICON = {
     "supported": "✓",
@@ -135,12 +135,14 @@ def _pack_semantic_blocks(
         warnings = grave[:1]
         for line in grave[1:]:
             short = line.split(" (", 1)[0]
-            if _cur_len(directives[:1] + warnings + [short]) <= max_chars:
+            if _cur_len(warnings + [short]) <= max_chars:
                 warnings.append(short)
-        notices = directives[:1]
-        for line in directives[1:]:
-            if _cur_len(notices + [line] + warnings) <= max_chars:
-                notices.append(line)
+        notices = []
+        if _cur_len(directives[:1] + warnings) <= max_chars:
+            notices = directives[:1]
+            for line in directives[1:]:
+                if _cur_len(notices + [line] + warnings) <= max_chars:
+                    notices.append(line)
         # Keep the identity block first, followed by the reserved notices.
         head = []
         kept = notices + warnings
@@ -430,9 +432,15 @@ def render_recall_text(
         lines.append(f"Latest Pivot: {ns['latest_pivot']}")
 
     if target_bid and (graph_ancestors or graph_children):
-        anc_str = " -> ".join(graph_ancestors + [target_bid]) if graph_ancestors else target_bid
+        lineage = graph_ancestors + [target_bid]
+        by_id = {b["id"]: b for b in branches if isinstance(b, dict) and b.get("id")}
+        parents = {bid: branch_parents(by_id.get(bid, {})) for bid in lineage}
         ch_str = f" | children={', '.join(graph_children)}" if graph_children else ""
-        lines.append(f"DAG Path: {anc_str}{ch_str}")
+        if any(len(ids) > 1 for ids in parents.values()):
+            edges = [f"({' + '.join(ids)}) -> {bid}" for bid, ids in parents.items() if ids]
+            lines.append(f"DAG Parents: {'; '.join(edges)}{ch_str}")
+        else:
+            lines.append(f"DAG Path: {' -> '.join(lineage)}{ch_str}")
 
     if result["beliefs"]:
         lines.append("Beliefs (Evolving Observations):")
