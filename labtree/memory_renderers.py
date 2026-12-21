@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .schema import finding_to_text
+from .schema import branch_parents, finding_to_text
 
 _BELIEF_ICON = {
     "supported": "✓",
@@ -71,6 +71,15 @@ def _safe_prose_clip(text: str, limit: int) -> str:
     return f"{window.rstrip()}…"
 
 
+def _directive_lines(items: list[dict[str, Any]]) -> list[str]:
+    lines = [f"Human Directives ({len(items)} open):"]
+    for d in reversed(items[-3:]):
+        lines.append(f"- [{d['kind']}] {d.get('target_id') or 'project'}: {' '.join(d['text'].split())}"[:90])
+    if len(items) > 3:
+        lines.append(f"(+{len(items)-3} more — labtree directive list)")
+    return lines
+
+
 def _pack_semantic_blocks(
     required_blocks: list[list[str]],
     optional_blocks: list[tuple[str, list[str]]],
@@ -120,24 +129,35 @@ def _pack_semantic_blocks(
         out_lines = shrunk
 
     if _cur_len(out_lines) > max_chars:
-        # Drop whole lines from the tail cleanly rather than slicing mid-number
+        # Compact invalidations to IDs and reserve safety lines before trimming other blocks.
+        grave = next((b for b in required_blocks if b[0].startswith("Graveyard")), [])
+        directives = next((b for b in required_blocks if b[0].startswith("Human Directives")), [])
+        warnings = grave[:1]
+        for line in grave[1:]:
+            short = line.split(" (", 1)[0]
+            if _cur_len(warnings + [short]) <= max_chars:
+                warnings.append(short)
+        notices = []
+        if _cur_len(directives[:1] + warnings) <= max_chars:
+            notices = directives[:1]
+            for line in directives[1:]:
+                if _cur_len(notices + [line] + warnings) <= max_chars:
+                    notices.append(line)
+        # Keep the identity block first, followed by the reserved notices.
+        head = []
+        kept = notices + warnings
         pointer = "... (see LabTree UI for full details)"
-        kept: list[str] = []
-        for ln in out_lines:
-            cand = kept + [ln]
-            if _cur_len(cand) + len("\n") + len(pointer) <= max_chars:
-                kept.append(ln)
-            else:
-                break
-        if kept:
-            if len(kept) < len(out_lines):
-                kept.append(pointer)
-            return "\n".join(kept)
-        # Pathologically tiny max_chars fallback: never leave a half-cut number/operator at the end
-        raw = "\n".join(out_lines)
-        if len(raw) <= max_chars:
-            return raw
-        return _safe_prose_clip(raw, max_chars)[:max_chars]
+        offset = 0
+        for block in required_blocks:
+            lines = out_lines[offset:offset + len(block)]
+            offset += len(block)
+            if block is directives or block is grave:
+                continue
+            for line in lines:
+                if _cur_len(head + kept + [line, pointer]) > max_chars:
+                    return "\n".join(head + kept + [pointer])[:max_chars]
+                (head if block is required_blocks[0] else kept).append(line)
+        return "\n".join(head + kept)[:max_chars]
 
     # Pack optional blocks strictly by whole lines (reserve room for omission notice if needed)
     omitted_sections: list[str] = []
@@ -221,6 +241,8 @@ def render_brief_from_state(payload: dict[str, Any], max_chars: int = 1600) -> s
     if ns.get("baseline_id"):
         head_blk.append(f"Baseline: {ns['baseline_id']} | Active: {ns.get('active_node_id') or '-'}")
     required_blocks.append(head_blk)
+    if payload.get("open_directives"):
+        required_blocks.append(_directive_lines(payload["open_directives"]))
 
     # Block 2: Confirmed Recommendation (with scope boundary) & Latest != Recommended
     rec_blk: list[str] = []
@@ -384,6 +406,18 @@ def render_recall_text(
         + (f" | q={q_clean!r}" if q_clean else "")
         + (f" | branch={target_bid}" if target_bid else ""),
     ]
+    required = [lines]
+    if result.get("open_directives"):
+        required.append(_directive_lines(result["open_directives"]))
+    warnings = []
+    if result["graveyard_warnings"]:
+        warnings.append("Graveyard Warnings (DO NOT compare against invalidated runs):")
+        for nd in result["graveyard_warnings"]:
+            ovt = nd.get("old_vs_truth") if isinstance(nd.get("old_vs_truth"), dict) else {}
+            reason = ovt.get("truth") or nd.get("graveyard_reason") or "Invalidated"
+            warnings.append(f"- [INVALIDATED] {nd.get('id')} ({nd.get('plain_name') or nd.get('title')}): {str(reason)[:150]}")
+        required.append(warnings)
+    lines = []
     if ns.get("p0_question"):
         lines.append(f"P0: {ns['p0_question']}")
     ch = (state.get("overview") or {}).get("charter") if isinstance(state.get("overview"), dict) else None
@@ -398,9 +432,15 @@ def render_recall_text(
         lines.append(f"Latest Pivot: {ns['latest_pivot']}")
 
     if target_bid and (graph_ancestors or graph_children):
-        anc_str = " -> ".join(graph_ancestors + [target_bid]) if graph_ancestors else target_bid
+        lineage = graph_ancestors + [target_bid]
+        by_id = {b["id"]: b for b in branches if isinstance(b, dict) and b.get("id")}
+        parents = {bid: branch_parents(by_id.get(bid, {})) for bid in lineage}
         ch_str = f" | children={', '.join(graph_children)}" if graph_children else ""
-        lines.append(f"DAG Path: {anc_str}{ch_str}")
+        if any(len(ids) > 1 for ids in parents.values()):
+            edges = [f"({' + '.join(ids)}) -> {bid}" for bid, ids in parents.items() if ids]
+            lines.append(f"DAG Parents: {'; '.join(edges)}{ch_str}")
+        else:
+            lines.append(f"DAG Path: {' -> '.join(lineage)}{ch_str}")
 
     if result["beliefs"]:
         lines.append("Beliefs (Evolving Observations):")
@@ -411,13 +451,6 @@ def render_recall_text(
             proof = int(b.get("proof_count") or 0)
             ev_str = f"proof={proof}, +{sup_n}/-{con_n}"
             lines.append(f"- [{ic} {b.get('status')} | {ev_str}] ({b.get('id')}) {str(b.get('claim') or '')[:160]}")
-
-    if result["graveyard_warnings"]:
-        lines.append("Graveyard Warnings (DO NOT compare against invalidated runs):")
-        for nd in result["graveyard_warnings"]:
-            ovt = nd.get("old_vs_truth") if isinstance(nd.get("old_vs_truth"), dict) else {}
-            reason = ovt.get("truth") or nd.get("graveyard_reason") or "Invalidated"
-            lines.append(f"- [INVALIDATED] {nd.get('id')} ({nd.get('plain_name') or nd.get('title')}): {str(reason)[:150]}")
 
     if result["branches"]:
         lines.append("Relevant Branches:")
@@ -472,11 +505,7 @@ def render_recall_text(
     if discovered:
         lines.append("Unadopted Runs: " + ", ".join(str(d.get("id")) for d in discovered[:5]))
 
-    rendered = "\n".join(lines)
-    budget = max(256, int(max_chars))
-    if len(rendered) > budget:
-        rendered = rendered[: budget - 16].rstrip() + "\n... (truncated)"
-    return rendered
+    return _pack_semantic_blocks(required, [("recall", lines)], max_chars)
 
 
 def render_reflect_text(result: dict[str, Any], max_chars: int = 3200) -> str:

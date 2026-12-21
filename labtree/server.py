@@ -16,6 +16,7 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .exporter import BUNDLED_WEB_DIR, export_static_html, read_static_asset, render_index_html, resolve_html_path
+from .handoff_audit import paired_diff_from_payload
 from .hub import (
     CockpitHub,
     ForbiddenReportError,
@@ -204,6 +205,8 @@ class CockpitHandler(BaseHTTPRequestHandler):
         "/api/node/adopt-all": "adopt_all_discovered",
         "/api/belief/upsert": "upsert_belief",
         "/api/belief/delete": "delete_belief",
+        "/api/directives": "add_directive",
+        "/api/directives/resolve": "resolve_directive",
         "/api/retain": "retain_memory",
         "/api/charter": "update_charter",
         "/api/charter/update": "update_charter",
@@ -380,6 +383,16 @@ class CockpitHandler(BaseHTTPRequestHandler):
                 payload = store.get_merged_payload()
                 payload["adapter_meta"] = enrich_meta(payload.get("adapter_meta"), store, slug)
                 self._send_json(HTTPStatus.OK, payload)
+                return
+
+            if path == "/api/directives":
+                filters = {k: query[k][0] for k in ("status", "target_kind", "target_id") if k in query}
+                self._send_json(HTTPStatus.OK, store.list_directives(**filters))
+                return
+
+            if path == "/api/diff/paired":
+                self._send_json(HTTPStatus.OK, paired_diff_from_payload(
+                    store.get_merged_payload(), store._repo_root(), query.get("a", [""])[0], query.get("b", [""])[0]))
                 return
 
             if path == "/api/sessions":

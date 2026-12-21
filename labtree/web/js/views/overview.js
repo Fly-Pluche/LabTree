@@ -127,7 +127,7 @@
               <button type="button" class="btn btn-sm btn-ghost" id="btn-charter-more">
                 ${showAll ? L("▴ 收紧摘要", "▴ Compact") : L("▾ 展开全部要点", "▾ Show All Items")}
               </button>` : ""}
-            ${LT.canEditUi() ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-edit-charter">✏️ ${L("编辑立项前置", "Edit Charter")}</button>` : ""}
+            ${(!LT.isHumanMode() && LT.canEditUi()) ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-edit-charter">✏️ ${L("编辑立项前置", "Edit Charter")}</button>` : ""}
             <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-charter">
               ${ui.charterCollapsed ? L("▾ 展开", "▾ Show") : L("▴ 收起", "▴ Hide")}
             </button>
@@ -189,14 +189,15 @@
     const sections = Array.isArray(ov.sections) ? ov.sections : [];
     const handoff = Array.isArray(ov.engineering_handoff) ? ov.engineering_handoff : [];
 
+    const humanMode = LT.isHumanMode && LT.isHumanMode();
     const frOv = LT.getFreshnessAudit ? LT.getFreshnessAudit() : null;
     const staleSources = new Set(Array.isArray(frOv && frOv.overview_stale_sources) ? frOv.overview_stale_sources : []);
-    const summaryIsStale = staleSources.has("overview.summary");
-    const heroConflictChip = (frOv && frOv.status === "conflict")
+    const summaryIsStale = !humanMode && staleSources.has("overview.summary");
+    const heroConflictChip = humanMode ? "" : ((frOv && frOv.status === "conflict")
       ? `<a href="#truth-sync-banner" class="pill pill-failed" style="text-decoration:none;">🚨 ${L(`${frOv.blocker_group_count || frOv.conflict_group_count || frOv.blocker_count} 项状态待核`, `${frOv.blocker_group_count || frOv.blocker_count} status conflict(s)`)} ↓</a>`
       : (frOv && frOv.status === "needs_review"
         ? `<a href="#truth-sync-banner" class="pill pill-queued" style="text-decoration:none;">⚠️ ${L("有后续新证据待核对", "New evidence to review")} ↓</a>`
-        : "");
+        : ""));
 
     const heroHtml = `
       <div class="ov-hero">
@@ -211,10 +212,10 @@
           <div class="ov-quick-actions">
             <button type="button" class="btn btn-primary" data-ov-jump="tree">🌳 ${L("进入实验分支树 →", "Open Branch Tree →")}</button>
             <button type="button" class="btn btn-ghost" data-ov-jump="compare">📊 ${L("看全量指标对比", "Compare Runs")}</button>
-            <button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ ${L("集群拓扑 & 墓地", "Ops & Graveyard")}</button>
+            ${!humanMode ? `<button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ ${L("集群拓扑 & 墓地", "Ops & Graveyard")}</button>` : ""}
             ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">📖 ${L(`术语词典 (${glossary.length} 词)`, `Glossary (${glossary.length})`)}</button>` : ""}
-            <button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 ${L("预览交接简报", "Handoff Brief")}</button>
-            ${(!ov.charter && LT.canEditUi()) ? `<button type="button" class="btn btn-ghost" id="btn-edit-charter">📌 ${L("补充立项前置", "Add Project Charter")}</button>` : ""}
+            ${!humanMode ? `<button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 ${L("预览交接简报", "Handoff Brief")}</button>` : ""}
+            ${(!humanMode && !ov.charter && LT.canEditUi()) ? `<button type="button" class="btn btn-ghost" id="btn-edit-charter">📌 ${L("补充立项前置", "Add Project Charter")}</button>` : ""}
           </div>
         </div>
         ${champ ? (() => {
@@ -407,7 +408,7 @@
         </div>
       </details>`;
 
-    const hasFolds = Boolean(foldedSectionsHtml || datasetHtml || handoffHtml || glossaryPreviewHtml || optPulseFoldHtml);
+    const hasFolds = Boolean(foldedSectionsHtml || datasetHtml || (!humanMode && (handoffHtml || glossaryPreviewHtml || optPulseFoldHtml)));
     const foldBarHtml = hasFolds ? `
       <div class="ov-fold-bar">
         <span>📑 ${L("深度技术明细默认折叠以保持首屏清爽 · 悬停任意带蓝色虚线的术语即可查看白话释义", "Deep technical details are collapsed by default · Hover dotted terms anywhere for instant definitions")}</span>
@@ -416,10 +417,11 @@
         </button>
       </div>` : "";
 
-    const handoffActionHtml = LT.renderHandoffActionPanel ? LT.renderHandoffActionPanel({ compact: false }) : "";
-    const freshnessBannerHtml = LT.renderFreshnessBanner ? LT.renderFreshnessBanner({ compact: false }) : "";
-    const missingGapsHtml = LT.renderMissingGapsPanel ? LT.renderMissingGapsPanel({ compact: false }) : "";
-    container.innerHTML = `<div class="ov-wrap">${heroHtml}${handoffActionHtml}${freshnessBannerHtml}${charterHtml}${missingGapsHtml}${reportsHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${handoffHtml}${glossaryPreviewHtml}${optPulseFoldHtml}</div>`;
+    const handoffActionHtml = (!humanMode && LT.renderHandoffActionPanel) ? LT.renderHandoffActionPanel({ compact: false }) : "";
+    const freshnessBannerHtml = (!humanMode && LT.renderFreshnessBanner) ? LT.renderFreshnessBanner({ compact: false }) : "";
+    const missingGapsHtml = (!humanMode && LT.renderMissingGapsPanel) ? LT.renderMissingGapsPanel({ compact: false }) : "";
+    const harnessTailHtml = humanMode ? "" : `${handoffHtml}${glossaryPreviewHtml}${optPulseFoldHtml}`;
+    container.innerHTML = `<div class="ov-wrap">${heroHtml}${handoffActionHtml}${freshnessBannerHtml}${charterHtml}${missingGapsHtml}${reportsHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${harnessTailHtml}</div>`;
     if (LT.wireHandoffInteractions) LT.wireHandoffInteractions(container);
     const details = container.querySelector("#ov-report-archive");
     if (details) {

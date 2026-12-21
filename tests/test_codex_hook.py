@@ -12,8 +12,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from labtree import sdk
 from labtree.adapters.demo import DemoAdapter
 from labtree.hooks.setup import setup_codex
+from labtree.hooks.writepath_hook import _has_session_sync_event
 from labtree.store import CockpitStore, atomic_write_json
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -185,6 +187,79 @@ class TestBundledCodexHook(unittest.TestCase):
         stop = _run_hook({**base, "hook_event_name": "Stop", "last_assistant_message": "labtree branch list"})
         self.assertEqual(stop["decision"], "block")
 
+    def test_sync_requires_current_project_session_and_write(self):
+        sid = "12345678abcdefgh-987"
+        exp = self.repo / ".experiments"
+        events = exp / "session_events.jsonl"
+        for idx, (actor, action, tool, args) in enumerate([
+            ("Agent:12345678other123", "run.log", "Bash", {"command": "ls"}),
+            (sid, "session.heartbeat", "labtree_claim", {"action": "claim"}),
+            (sid, "session.release", "Bash", {"command": "labtree --dir ../other log x"}),
+            (sid, "session.claim", "labtree_run", {"dir": "../other", "action": "log"}),
+            ("Agent:" + sid[:16], "memory.action", "Bash", {"command": "ls"}),
+        ]):
+            with self.subTest(action=action):
+                base = dict(cwd=str(self.repo), session_id=sid, turn_id=str(idx))
+                post = dict(base, hook_event_name="PostToolUse")
+                events.write_text(json.dumps(dict(action="run.log", session_id=sid)) + "\n")
+                _run_hook(dict(base, hook_event_name="SessionStart"))
+                _run_hook(dict(post, tool_name="Bash", tool_input={"command": "python train.py"}))
+                if action == "memory.action":
+                    CockpitStore(exp).retain_memory(dict(summary="trained", kind="action", session_id=actor))
+                else:
+                    with events.open("a") as f:
+                        print(json.dumps(dict(action=action, session_id=actor)), file=f)
+                _run_hook(dict(post, tool_name=tool, tool_input=args))
+                stop = _run_hook(dict(base, hook_event_name="Stop"))
+                if action == "memory.action":
+                    self.assertEqual(stop, {})
+                else:
+                    self.assertIn("Agent:" + sid[:16], stop["reason"])
+
+    def test_first_tool_sync_is_scoped_to_turn(self):
+        store = CockpitStore(self.repo / ".experiments")
+        for event in ("SessionStart", "PreToolUse"):
+            with self.subTest(event=event):
+                base = dict(cwd=str(self.repo), session_id=event, turn_id="1", tool_name="Bash",
+                            tool_input={"command": "python train.py"})
+                _run_hook(dict(base, hook_event_name=event))
+                store.log_run(dict(id=event, session_id=event, metrics={"score": 1}))
+                _run_hook(dict(base, hook_event_name="PostToolUse"))
+                self.assertEqual(_run_hook(dict(base, hook_event_name="Stop")), {})
+                base.update(turn_id="2", tool_input={"command": "python eval.py"})
+                _run_hook(dict(base, hook_event_name="PostToolUse"))
+                self.assertEqual(_run_hook(dict(base, hook_event_name="Stop"))["decision"], "block")
+
+    def test_delayed_sdk_write_between_turns_does_not_sync_next_turn(self):
+        base = dict(cwd=str(self.repo), session_id="delayed", turn_id="1")
+        _run_hook(dict(base, hook_event_name="SessionStart"))
+        self.assertEqual(_run_hook(dict(base, hook_event_name="Stop")), {})
+        sdk.log_run("late", dir=self.repo / ".experiments", session_id="delayed", auto_git=False, metrics={"score": 1})
+        base.update(turn_id="2", tool_name="Bash", tool_input={"command": "python eval.py"})
+        _run_hook(dict(base, hook_event_name="PreToolUse"))
+        _run_hook(dict(base, hook_event_name="PostToolUse"))
+        self.assertEqual(_run_hook(dict(base, hook_event_name="Stop"))["decision"], "block")
+
+    def test_rotated_and_oversize_event_log(self):
+        exp = self.repo / ".experiments"
+        log = exp / "session_events.jsonl"
+        event = json.dumps(dict(session_id="Agent:actor", action="branch.update")) + "\n"
+        log.write_text(event)
+        self.assertTrue(_has_session_sync_event(exp, "actor", 1024))
+        self.assertFalse(_has_session_sync_event(exp, "actor", len(event)))
+        log.write_text(event + " " * (512 * 1024))
+        self.assertFalse(_has_session_sync_event(exp, "actor", 0))
+
+    def test_session_start_open_directives(self):
+        store = CockpitStore(self.repo / ".experiments")
+        for i in range(4):
+            store.add_directive(dict(kind="note", target_kind="project", text=f"decision{i}" + "x"*180))
+        ctx = _run_hook(dict(cwd=str(self.repo), hook_event_name="SessionStart"))["hookSpecificOutput"]["additionalContext"]
+        self.assertLessEqual(len(ctx), 1580)
+        for item in ("Human Directives (4 open)", "decision3", "+1 more", "Graveyard"):
+            self.assertIn(item, ctx)
+        self.assertNotIn("decision0", ctx)
+
     def test_hook_parity_and_standalone_install(self) -> None:
         self.assertEqual(HOOK_SCRIPT.read_bytes(), SKILL_SCRIPT.read_bytes())
         self.assertTrue(os.access(SKILL_SCRIPT, os.X_OK))
@@ -194,6 +269,7 @@ class TestBundledCodexHook(unittest.TestCase):
         spec.loader.exec_module(mod)
         home = self.tmp / "home with spaces"
         res = mod.install_codex_hook(home)
+        self.assertEqual(set(res["added_events"]), {"SessionStart", "PreToolUse", "PostToolUse", "Stop"})
         self.assertEqual(res["hooks_json"], str((home / "hooks.json").resolve()))
         self.assertEqual(setup_codex(home)["added_events"], [])
         self.assertEqual(Path(res["hook_script"]).read_bytes(), HOOK_SCRIPT.read_bytes())
@@ -209,7 +285,7 @@ class TestBundledCodexHook(unittest.TestCase):
 
         res1 = setup_codex(fake_codex)
         self.assertTrue(res1["ok"])
-        self.assertEqual(set(res1["added_events"]), {"SessionStart", "PostToolUse", "Stop"})
+        self.assertEqual(set(res1["added_events"]), {"SessionStart", "PreToolUse", "PostToolUse", "Stop"})
         self.assertTrue((fake_codex / "hooks" / "labtree_writepath_hook.py").is_file())
 
         # Second run is idempotent (no duplicate hook entries)
@@ -217,6 +293,7 @@ class TestBundledCodexHook(unittest.TestCase):
         self.assertEqual(res2["added_events"], [])
         cfg = json.loads((fake_codex / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(len(cfg["hooks"]["SessionStart"]), 2)  # original + labtree
+        self.assertEqual(len(cfg["hooks"]["PreToolUse"]), 1)
         self.assertEqual(len(cfg["hooks"]["PostToolUse"]), 1)
         self.assertEqual(len(cfg["hooks"]["Stop"]), 1)
 
@@ -239,7 +316,7 @@ class TestBundledCodexHook(unittest.TestCase):
         self.assertIn("http://127.0.0.1:8765", reason)
         self.assertIn(f'labtree init --dir "{base["cwd"]}" --adapter local_json', reason)
         self.assertIn("read_only_ui: true", reason)
-        self.assertIn('detail_level: "full"', reason)
+        self.assertIn('detail_level: "lite"', reason)
         self.assertEqual(_run_hook(stop), {})
         self.assertEqual(_run_hook({**stop, "stop_hook_active": True}), {})
         self.assertFalse((Path(base["cwd"]) / ".experiments").exists())

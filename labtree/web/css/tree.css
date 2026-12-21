@@ -1079,3 +1079,225 @@ a.report-chip:hover { border-color: var(--sky); }
   border: 1px solid var(--amber-border); border-radius: 6px; padding: 4px 8px;
   line-height: 1.4; overflow-wrap: anywhere;
 }
+
+/* ============================================================
+   HUMAN DECISION VIEW (Executive Strip, Minimal Cards, Merge DAG)
+   ============================================================ */
+.exec-strip {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: var(--shadow-card);
+}
+.exec-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.exec-head-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+.exec-question {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--text-strong);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.exec-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.exec-card {
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.exec-card.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.14s, background 0.14s;
+}
+.exec-card.is-clickable:hover {
+  border-color: var(--sky-border);
+  background: var(--card-hover);
+}
+.exec-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.exec-card-k {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-2);
+}
+.exec-main-val {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: var(--text-strong);
+  line-height: 1.35;
+}
+.exec-big-num {
+  font-size: 16px;
+  font-weight: 750;
+  color: var(--text-strong);
+}
+.exec-champ-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.exec-sub {
+  font-size: 11px;
+  color: var(--text-2);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.exec-empty {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.4;
+}
+.exec-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.exec-dir-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text);
+}
+.exec-dir-txt {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.exec-dir-done {
+  flex-shrink: 0;
+  border: 1px solid var(--emerald-border);
+  background: var(--emerald-bg);
+  color: var(--pill-done-text);
+  border-radius: 5px;
+  padding: 1px 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.exec-dir-done:hover { filter: brightness(1.08); }
+.exec-dir-more {
+  margin-top: 2px;
+  font-size: 10.8px;
+  color: var(--text-2);
+}
+.exec-dir-more > summary {
+  cursor: pointer;
+  color: var(--pill-run-text);
+  font-weight: 600;
+}
+
+.tree-forest.is-human-forest {
+  gap: 14px;
+}
+.tree-forest.is-human-forest .branch-card.is-human {
+  width: clamp(272px, 22vw, 326px);
+  padding: 10px 12px;
+  gap: 7px;
+  border-radius: 11px;
+}
+.human-summary {
+  font-size: 11.8px;
+  color: var(--text-body);
+  line-height: 1.44;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.human-dir-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+}
+.hdir-btn {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--surface-sub);
+  color: var(--text-2);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 10.8px;
+  font-weight: 550;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+.hdir-btn:hover {
+  color: var(--text-strong);
+  background: var(--card-hover);
+  border-color: var(--sky-border);
+}
+
+.merge-parent-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+.merge-parent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--indigo-border);
+  background: var(--indigo-bg);
+  color: var(--pill-plan-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.merge-parent-chip:hover { filter: brightness(1.08); }
+
+@media (max-width: 960px) {
+  .exec-grid { grid-template-columns: 1fr; }
+}

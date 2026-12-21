@@ -5,9 +5,20 @@
   const { $, HL_COLOR_META, L, NODE_STATUS_META, activeCaveats, annotateGlossaryTerms, applyTextHighlights, effectiveDenom, esc, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtScalarNumber, fmtSecondaryVal, formatConfigDiff, getBaselineNode, getComparisonMatrices, getMeta, getMethodologyWarnings, getNodeMap, getNodes, getOutcomeBadge, hlColorOf, isGraveNode, isNum, isPartialNode, isSmallSampleNode, nodeStatusLabel, plainName, primaryScore, renderComparisonTable, renderSignalPill, ui } = LT;
 
   /* ---------- TAB 2: 指标对比（Master Matrices + Cohort Filter + Scatter & Scorecard） ---------- */
+  let pairedDiffSeq = 0;
+
+  function getVisibleNodes() {
+    const all = getNodes();
+    if (LT.isHumanMode && LT.isHumanMode() && !ui.showRawRuns) {
+      const milestones = all.filter((n) => n && n.tier !== "raw");
+      if (milestones.length > 0) return milestones;
+    }
+    return all;
+  }
+
   function getCohortEntries() {
     const counts = new Map();
-    for (const n of getNodes()) {
+    for (const n of getVisibleNodes()) {
       const c = typeof n.cohort === "string" ? n.cohort.trim() : "";
       if (!c) continue;
       counts.set(c, (counts.get(c) || 0) + 1);
@@ -36,7 +47,7 @@
         membership.get(id).push(b);
       }
     }
-    for (const n of getNodes()) {
+    for (const n of getVisibleNodes()) {
       if (isGraveNode(n)) continue;
       const c = stats.get(String(n.cohort || "").trim());
       if (!c) continue;
@@ -67,8 +78,13 @@
   }
 
   function filterNodesByCohort(nodes) {
-    if (!ui.compareCohorts.length) return nodes;
-    return nodes.filter(n => ui.compareCohorts.includes(String(n.cohort || "").trim()));
+    let list = nodes;
+    if (LT.isHumanMode && LT.isHumanMode() && !ui.showRawRuns) {
+      const milestones = list.filter((n) => n && n.tier !== "raw");
+      if (milestones.length > 0) list = milestones;
+    }
+    if (!ui.compareCohorts.length) return list;
+    return list.filter(n => ui.compareCohorts.includes(String(n.cohort || "").trim()));
   }
 
   function resolveCohortBaseline(nodes) {
@@ -167,31 +183,47 @@
   function renderCohortBar() {
     const bar = $("compare-cohort-bar");
     if (!bar) return;
+    const allNodes = getNodes();
+    const visibleNodes = getVisibleNodes();
     const cohorts = getCohortEntries();
-    if (cohorts.length < 2) {
+    const rawCount = allNodes.filter((n) => n && n.tier === "raw").length;
+    const milestoneCount = allNodes.length - rawCount;
+    const showRawToggle = rawCount > 0 && milestoneCount > 0 && LT.isHumanMode && LT.isHumanMode();
+    if (cohorts.length < 2 && !showRawToggle) {
       bar.style.display = "none";
       bar.innerHTML = "";
       return;
     }
     bar.style.display = "flex";
-    const totalN = getNodes().length;
+    const totalN = visibleNodes.length;
     bar.innerHTML = `
-      <span class="cohort-bar-label">🧪 ${L("评测口径切片（同口径对齐）", "Benchmark Cohort")}</span>
-      <button type="button" class="cohort-pill ${ui.compareCohort === "all" ? "active" : ""}" data-cohort="all">
-        <span>${L("全部口径", "All Cohorts")}</span>
-        <span class="cnt mono">${totalN}</span>
-      </button>
-      ${cohorts.map((c) => `
-        <button type="button" class="cohort-pill ${ui.compareCohorts.includes(c.name) ? "active" : ""}" data-cohort="${esc(c.name)}">
-          <span>${ui.cohortMultiMode ? (ui.compareCohorts.includes(c.name) ? "☑ " : "☐ ") : ""}${esc(c.name)}</span>
-          <span class="cnt mono">${c.count}</span>
+      ${cohorts.length >= 2 ? `
+        <span class="cohort-bar-label">🧪 ${L("评测口径切片（同口径对齐）", "Benchmark Cohort")}</span>
+        <button type="button" class="cohort-pill ${ui.compareCohort === "all" ? "active" : ""}" data-cohort="all">
+          <span>${L("全部口径", "All Cohorts")}</span>
+          <span class="cnt mono">${totalN}</span>
         </button>
-      `).join("")}
-      <button type="button" class="cohort-pill ${ui.cohortMultiMode ? "active" : ""}" id="btn-cohort-multi" aria-pressed="${ui.cohortMultiMode}">${L("多选口径", "Multi-Select")}</button>
+        ${cohorts.map((c) => `
+          <button type="button" class="cohort-pill ${ui.compareCohorts.includes(c.name) ? "active" : ""}" data-cohort="${esc(c.name)}">
+            <span>${ui.cohortMultiMode ? (ui.compareCohorts.includes(c.name) ? "☑ " : "☐ ") : ""}${esc(c.name)}</span>
+            <span class="cnt mono">${c.count}</span>
+          </button>
+        `).join("")}
+        <button type="button" class="cohort-pill ${ui.cohortMultiMode ? "active" : ""}" id="btn-cohort-multi" aria-pressed="${ui.cohortMultiMode}">${L("多选口径", "Multi-Select")}</button>
+      ` : ""}
+      ${showRawToggle ? `<button type="button" class="cohort-pill ${ui.showRawRuns ? "active" : ""}" id="btn-toggle-raw-runs" aria-pressed="${Boolean(ui.showRawRuns)}">${ui.showRawRuns ? L(`隐藏过程试验 (${rawCount})`, `Hide Raw (${rawCount})`) : L(`显示过程试验 (+${rawCount})`, `Show Raw (+${rawCount})`)}</button>` : ""}
     `;
     bar.querySelectorAll("button").forEach((btn, i) => {
       btn.setAttribute("aria-pressed", btn.classList.contains("active"));
       btn.onclick = () => {
+        if (btn.id === "btn-toggle-raw-runs") {
+          ui.showRawRuns = !ui.showRawRuns;
+          ensureCohortSelection();
+          renderCohortBar();
+          renderScatter();
+          renderScorecard();
+          return;
+        }
         const name = btn.dataset.cohort;
         if (!name) ui.cohortMultiMode = !ui.cohortMultiMode;
         else {
@@ -453,6 +485,17 @@
       [isScalarPm ? L("评测样本覆盖 (n)", "Eval Coverage (n)") : L("分母 / 样本量 (n)", "Denominator / n"), compA.sample_size != null ? String(compA.sample_size) : L("未登记", "Missing"), compB.sample_size != null ? String(compB.sample_size) : L("未登记", "Missing")],
       [L("预算约束 (budget)", "Budget"), compA.budget || L("未登记", "Missing"), compB.budget || L("未登记", "Missing")],
       [L("评测方式", "Eval Method"), emA.text, emB.text],
+      ...(compA.dataset_hash || compB.dataset_hash ? [[L("数据集指纹", "Dataset Hash"), compA.dataset_hash || "—", compB.dataset_hash || "—"]] : []),
+      ...(compA.git_diff_hash || compB.git_diff_hash || compA.git_diff_status || compB.git_diff_status
+        ? [[L("代码工作区指纹", "Git Diff"),
+            compA.git_diff_hash ? (compA.git_diff_status ? `${compA.git_diff_status} · ${compA.git_diff_hash}` : compA.git_diff_hash) : (compA.git_diff_status || "—"),
+            compB.git_diff_hash ? (compB.git_diff_status ? `${compB.git_diff_status} · ${compB.git_diff_hash}` : compB.git_diff_hash) : (compB.git_diff_status || "—")]]
+        : []),
+      ...(compA.fact_mutated || compB.fact_mutated || compA.fact_sealed || compB.fact_sealed
+        ? [[L("事实封存审计", "Fact Seal"),
+            compA.fact_mutated ? L("封存后曾改写", "Mutated") : (compA.fact_sealed ? L("已封存完整", "Sealed") : L("未封存", "Unsealed")),
+            compB.fact_mutated ? L("封存后曾改写", "Mutated") : (compB.fact_sealed ? L("已封存完整", "Sealed") : L("未封存", "Unsealed"))]]
+        : []),
       [L("配对对照", "Paired Control"), a.control_id || (a.is_baseline ? L("自身为基线", "Baseline") : "—"), b.control_id || (b.is_baseline ? L("自身为基线", "Baseline") : "—")],
       [L("状态", "Status"), nodeStatusLabel(a.status), nodeStatusLabel(b.status)],
     ];
@@ -470,6 +513,7 @@
           </div>
         </div>
         ${diffComparabilityHtml}
+        ${(!ui.staticMode && a.item_results_path && b.item_results_path) ? `<div id="paired-diff-slot" class="paired-diff-box"><span style="color:var(--text-3);font-size:12px;">⏳ ${L("正在加载逐样本配对差异…", "Loading paired item diff…")}</span></div>` : ""}
         <div class="diff-grid">
           <div>
             <div class="diff-sec-label">📊 ${L("指标对比", "Metrics Diff")}</div>
@@ -569,7 +613,48 @@
       $("btn-diff-swap").onclick = () => { ui.diffIds = [ui.diffIds[1], ui.diffIds[0]]; renderCompareDiffPanel(); };
     }
     if ($("btn-diff-clear")) {
-      $("btn-diff-clear").onclick = () => { ui.diffIds = []; renderCompareDiffPanel(); renderScorecard(); };
+      $("btn-diff-clear").onclick = () => { pairedDiffSeq++; ui.diffIds = []; renderCompareDiffPanel(); renderScorecard(); };
+    }
+    const reqSeq = ++pairedDiffSeq;
+    if (!ui.staticMode && a.item_results_path && b.item_results_path) {
+      const epoch = ui.projectEpoch;
+      const pairKey = `${a.id}::${b.id}`;
+      fetch(LT.apiUrl(`/api/diff/paired?a=${encodeURIComponent(a.id)}&b=${encodeURIComponent(b.id)}`), { cache: "no-store" })
+        .then((r) => r.json())
+        .then((pd) => {
+          if (reqSeq !== pairedDiffSeq || epoch !== ui.projectEpoch || `${(ui.diffIds || [])[0]}::${(ui.diffIds || [])[1]}` !== pairKey) return;
+          const pSlot = $("paired-diff-slot");
+          if (!pSlot) return;
+          if (!pd || !pd.ok) {
+            pSlot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">⚠️ ${esc((pd && pd.error) || L("逐样本配对加载失败", "Failed to load paired diff"))}</span>`;
+            return;
+          }
+          const testLbl = pd.test_kind === "mcnemar_exact" ? "McNemar exact" : (pd.test_kind === "mcnemar_chi2_cc" ? "McNemar χ²-cc" : "");
+          const pTxt = isNum(pd.p_value) ? `${testLbl} p=${pd.p_value < 0.001 ? pd.p_value.toExponential(2) : pd.p_value.toFixed(4)}` : "";
+          const deltaTxt = isNum(pd.delta) ? `${pd.delta >= 0 ? "+" : ""}${(pd.delta * 100).toFixed(2)} pp` : "";
+          pSlot.innerHTML = `
+            <div class="paired-diff-head">
+              <b>🔬 ${L("逐样本配对差异 (Paired Item Diff)", "Paired Item Diff")}</b>
+              <span class="pill pill-muted mono">n=${esc(pd.shared_items)}</span>
+              ${pd.comparability_blocked ? `<span class="pill pill-failed">⛔ ${L("不可比·禁判胜", "Incomparable")}</span>` : (deltaTxt ? `<span class="pill ${pd.delta > 0 ? "pill-done" : (pd.delta < 0 ? "pill-failed" : "pill-muted")} mono">${esc(deltaTxt)}</span>` : "")}
+              ${pTxt ? `<span class="pill pill-muted mono">${esc(pTxt)}</span>` : ""}
+              ${pd.file_drifted ? `<span class="pill pill-queued">⚠️ ${L("结果文件已漂移", "File Drifted")}</span>` : ""}
+            </div>
+            <div class="paired-diff-stats mono">
+              <span class="pd-fixed">✅ ${L("B 新增通过", "Fixed (B)")}: +${esc(pd.b_only_pass)}</span>
+              <span class="pd-reg">❌ ${L("B 新增回退", "Regressed")}: -${esc(pd.a_only_pass)}</span>
+              <span>${L("均通过", "Both Pass")}: ${esc(pd.both_pass)}</span>
+              <span>${L("均失败", "Both Fail")}: ${esc(pd.both_fail)}</span>
+            </div>
+            ${(Array.isArray(pd.fixed_ids) && pd.fixed_ids.length) ? `<div class="paired-id-row"><b>+${L("修复", "Fixed")}:</b> ${pd.fixed_ids.slice(0, 8).map((x) => `<span class="code-tag">${esc(x)}</span>`).join(" ")}</div>` : ""}
+            ${(Array.isArray(pd.regressed_ids) && pd.regressed_ids.length) ? `<div class="paired-id-row"><b>-${L("回退", "Regressed")}:</b> ${pd.regressed_ids.slice(0, 8).map((x) => `<span class="code-tag">${esc(x)}</span>`).join(" ")}</div>` : ""}
+          `;
+        })
+        .catch(() => {
+          if (reqSeq !== pairedDiffSeq || epoch !== ui.projectEpoch || `${(ui.diffIds || [])[0]}::${(ui.diffIds || [])[1]}` !== pairKey) return;
+          const pSlot = $("paired-diff-slot");
+          if (pSlot) pSlot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">⚠️ ${L("逐样本配对请求失败，请重试", "Paired item diff request failed")}</span>`;
+        });
     }
   }
 

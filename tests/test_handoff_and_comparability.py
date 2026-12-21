@@ -268,6 +268,17 @@ class HandoffAndComparabilityBackendTests(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_physical_comparability(self):
+        a, b = _make_scenario_asr_state()["nodes"][:2]
+        a.update(dataset_hash="abc", git_commit="same", git_diff_status="clean")
+        b.update(dataset_hash="def", git_commit="same", git_diff_status="ok", git_diff_hash="diff", fact_mutated=True)
+        comp = compute_handoff_audit({}, [a, b], _make_asr_project_cfg())["comparability"]
+        result = compare_two_nodes(a, b, comp)
+        self.assertFalse(result["comparable"])
+        self.assertIn("数据集物理指纹不同", [r["zh"] for r in result["blockers"]])
+        self.assertEqual(len(result["cautions"]), 2)
+        self.assertTrue(comp[b["id"]]["fact_mutated"])
+
     def test_freshness_conflicts_comparability_and_brief_on_asr_scenario(self) -> None:
         (self.exp_dir / "project.json").write_text(json.dumps(_make_asr_project_cfg()), encoding="utf-8")
         (self.exp_dir / "state.json").write_text(json.dumps(_make_scenario_asr_state()), encoding="utf-8")
@@ -593,6 +604,28 @@ class HandoffBrowserE2ETests(unittest.TestCase):
             errors: list[str] = []
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(url, wait_until="networkidle")
+
+            # Default landing is Human Decision View: tree first, hides heavy handoff/ops chrome, reconciles conflicted branch status
+            self.assertEqual(page.locator("body.mode-human").count(), 1)
+            self.assertTrue(page.locator("#view-tree.active").is_visible())
+            self.assertTrue(page.locator("#exec-decision-strip").is_visible())
+            self.assertEqual(page.locator("#truth-sync-banner-compact:visible, #tab-btn-ops:visible").count(), 0)
+            conflict_card_txt = page.locator('.branch-card.is-human[data-branch-id="br_quant"]').inner_text()
+            self.assertNotIn("Planned", conflict_card_txt)
+            self.assertNotIn("未进行", conflict_card_txt)
+
+            # In Human Overview tab, handoff/conflict/gaps/ops/brief noise stay genuinely absent
+            page.locator("#tab-btn-overview").click()
+            self.assertTrue(page.locator("#view-overview.active").is_visible())
+            self.assertEqual(
+                page.locator("#truth-sync-banner, #handoff-action-panel, #handoff-gaps-panel, [data-ov-jump='ops'], #btn-ov-brief").count(),
+                0,
+            )
+
+            # Direct load in Harness Mode (?view=harness) honors default_tab="overview" automatically without manual tab click
+            page.goto(url + "?view=harness", wait_until="networkidle")
+            self.assertEqual(page.locator("body.mode-harness").count(), 1)
+            self.assertTrue(page.locator("#view-overview.active").is_visible())
 
             # Read-only by default, Overview shows Truth-Sync conflict banner, Latest != Recommended, Next Actions & Gaps
             self.assertTrue(page.locator("#truth-sync-banner").is_visible())

@@ -599,48 +599,61 @@
     }, { passive: false });
   }
 
-  function renderBirdKpi(b, nodeMap) {
+  function renderBirdKpi(b, nodeMap, { excludeRaw = false } = {}) {
+    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
+    const linkedNodesAll = ids.map((nid) => nodeMap.get(nid)).filter(Boolean);
+    const branchHasMilestone = linkedNodesAll.some((n) => n.tier !== "raw");
+    const hideRaw = excludeRaw && branchHasMilestone;
     const tbl = b && b.comparison_table;
     if (tbl && Array.isArray(tbl.rows) && tbl.rows.length > 0) {
-      const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
-      const deltaCol = typeof tbl.delta_col === "number"
-        ? tbl.delta_col
-        : cols.findIndex((c) => /Δ|delta|变化|增益|差值|结论/i.test(String(c)));
-      const isBaseRow = (r) => {
-        const c = (r && !Array.isArray(r)) ? (Array.isArray(r.cells) ? r.cells : []) : (Array.isArray(r) ? r : []);
-        const d = (deltaCol > 0 && c[deltaCol] !== undefined) ? String(c[deltaCol]).trim().toLowerCase() : "";
-        return d === "base" || d === "基线" || d === "baseline";
-      };
-      const nonBaseRows = tbl.rows.filter((r) => !isBaseRow(r));
-      const hlRow = tbl.rows.find((r) => r && !Array.isArray(r) && r.highlight)
-        || (nonBaseRows.length ? nonBaseRows[nonBaseRows.length - 1] : tbl.rows[0]);
-      const isObj = hlRow && !Array.isArray(hlRow);
-      const cells = isObj ? (Array.isArray(hlRow.cells) ? hlRow.cells : []) : (Array.isArray(hlRow) ? hlRow : []);
-      const rowTitle = cells[0] ? String(cells[0]) : "";
-      let mainVal = "";
-      for (let i = 1; i < cells.length; i++) {
-        if (i === deltaCol) continue;
-        const v = cells[i] !== undefined && cells[i] !== null ? String(cells[i]).trim() : "";
-        if (v && v !== "—") { mainVal = v; break; }
+      let tableRows = tbl.rows;
+      if (hideRaw) {
+        tableRows = tableRows.filter((r) => {
+          const nid = r && !Array.isArray(r) ? r.node_id : null;
+          if (!nid) return true;
+          const nd = nodeMap.get(nid);
+          return !nd || nd.tier !== "raw";
+        });
       }
-      const deltaVal = (deltaCol > 0 && cells[deltaCol] !== undefined) ? String(cells[deltaCol]).trim() : "";
-      const tone = classifyDeltaTone(deltaVal, isObj ? hlRow.tone : null);
-      const fullTip = [rowTitle, mainVal, deltaVal].filter(Boolean).join(" · ");
-      if (rowTitle || mainVal || deltaVal) {
-        return `
-          <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(fullTip)}">
-            <span class="bird-kpi-metric mono">
-              ${rowTitle ? `<span class="bird-kpi-label">${esc(rowTitle)}</span>` : ""}
-              ${mainVal ? `<span class="bird-kpi-val">${esc(mainVal)}</span>` : ""}
-            </span>
-            ${deltaVal ? `<span class="cmp-delta ${tone} mono">${esc(deltaVal)}</span>` : ""}
-          </div>`;
+      if (tableRows.length > 0) {
+        const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
+        const deltaCol = typeof tbl.delta_col === "number"
+          ? tbl.delta_col
+          : cols.findIndex((c) => /Δ|delta|变化|增益|差值|结论/i.test(String(c)));
+        const isBaseRow = (r) => {
+          const c = (r && !Array.isArray(r)) ? (Array.isArray(r.cells) ? r.cells : []) : (Array.isArray(r) ? r : []);
+          const d = (deltaCol > 0 && c[deltaCol] !== undefined) ? String(c[deltaCol]).trim().toLowerCase() : "";
+          return d === "base" || d === "基线" || d === "baseline";
+        };
+        const nonBaseRows = tableRows.filter((r) => !isBaseRow(r));
+        const hlRow = tableRows.find((r) => r && !Array.isArray(r) && r.highlight)
+          || (nonBaseRows.length ? nonBaseRows[nonBaseRows.length - 1] : tableRows[0]);
+        const isObj = hlRow && !Array.isArray(hlRow);
+        const cells = isObj ? (Array.isArray(hlRow.cells) ? hlRow.cells : []) : (Array.isArray(hlRow) ? hlRow : []);
+        const rowTitle = cells[0] ? String(cells[0]) : "";
+        let mainVal = "";
+        for (let i = 1; i < cells.length; i++) {
+          if (i === deltaCol) continue;
+          const v = cells[i] !== undefined && cells[i] !== null ? String(cells[i]).trim() : "";
+          if (v && v !== "—") { mainVal = v; break; }
+        }
+        const deltaVal = (deltaCol > 0 && cells[deltaCol] !== undefined) ? String(cells[deltaCol]).trim() : "";
+        const tone = classifyDeltaTone(deltaVal, isObj ? hlRow.tone : null);
+        const fullTip = [rowTitle, mainVal, deltaVal].filter(Boolean).join(" · ");
+        if (rowTitle || mainVal || deltaVal) {
+          return `
+            <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(fullTip)}">
+              <span class="bird-kpi-metric mono">
+                ${rowTitle ? `<span class="bird-kpi-label">${esc(rowTitle)}</span>` : ""}
+                ${mainVal ? `<span class="bird-kpi-val">${esc(mainVal)}</span>` : ""}
+              </span>
+              ${deltaVal ? `<span class="cmp-delta ${tone} mono">${esc(deltaVal)}</span>` : ""}
+            </div>`;
+        }
       }
     }
-    const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
-    const scoredNodes = ids
-      .map((nid) => nodeMap.get(nid))
-      .filter((n) => n && fmtPrimaryShort(n) !== "—");
+    const candidateNodes = hideRaw ? linkedNodesAll.filter((n) => n.tier !== "raw") : linkedNodesAll;
+    const scoredNodes = candidateNodes.filter((n) => fmtPrimaryShort(n) !== "—");
     if (scoredNodes.length) {
       const isExcl = (n) => LT.isExcludedNode ? LT.isExcludedNode(n) : isGraveNode(n);
       const validRuns = scoredNodes.filter((n) => !isExcl(n));
@@ -718,7 +731,197 @@
       </div>`;
   }
 
+  function renderMergeParentChips(b, branchMap) {
+    const pids = Array.isArray(b.parent_ids) ? b.parent_ids : [];
+    const extras = pids.slice(1).filter((pid) => pid && pid !== b.parent_id);
+    if (!extras.length) return "";
+    return `<div class="merge-parent-row">${extras.map((pid) => {
+      const pb = branchMap.get(pid);
+      const lbl = pb ? (pb.title || pid) : pid;
+      return `<button type="button" class="merge-parent-chip" data-inspect-branch="${esc(pid)}" title="${L("额外融合父分支：", "Merged parent branch: ")}${esc(lbl)}">⊕ ${L("融合自", "Merged")}: ${esc(lbl.length > 22 ? `${lbl.slice(0, 21)}…` : lbl)}</button>`;
+    }).join("")}</div>`;
+  }
+
+  function renderHumanExecutiveStrip() {
+    const exec = LT.getExecutiveSummary ? LT.getExecutiveSummary() : null;
+    const ns = getNorthStar();
+    const story = getStory();
+    const meta = getMeta();
+    const heroQ = (exec && exec.p0_question) || ns.p0_question || story.hero_question || meta.title || L("实验决策总览", "Research Decision Board");
+    const champ = exec && exec.champion;
+    const candidate = !champ && exec && exec.incomparable_candidate;
+    const cardNode = champ || candidate;
+    const base = exec && exec.baseline;
+    const running = (exec && exec.running) || { node_count: 0, queue_count: 0 };
+    const fullOpenDirs = LT.getOpenDirectives ? [...LT.getOpenDirectives()].reverse() : [];
+    const openDirs = fullOpenDirs.length
+      ? fullOpenDirs
+      : ((exec && Array.isArray(exec.open_directives)) ? exec.open_directives : []);
+    const openDirCount = fullOpenDirs.length
+      || ((exec && typeof exec.open_directives_count === "number") ? exec.open_directives_count : openDirs.length);
+    const graveCnt = (exec && typeof exec.graveyard_count === "number") ? exec.graveyard_count : getNodes().filter(isGraveNode).length;
+
+    let champBadge = "";
+    let champSub = "";
+    if (cardNode) {
+      const st = cardNode.comparability_status || "no_baseline";
+      const noteObj = cardNode.comparability_note || {};
+      const noteTxt = L(noteObj.zh || noteObj.en || "", noteObj.en || "");
+      if (candidate) {
+        champBadge = `<span class="pill pill-failed">⛔ ${L("不可直接比", "Incomparable")}</span>`;
+      } else if (st === "verified_comparable") {
+        champBadge = `<span class="pill pill-done" title="${esc(noteTxt)}">✓ ${L("同口径可信", "Comparable")}</span>`;
+      } else if (st === "caution") {
+        champBadge = `<span class="pill pill-queued" title="${esc(noteTxt)}">⚠ ${L("需核条件", "Caution")}</span>`;
+      } else if (st === "baseline_only") {
+        champBadge = `<span class="pill pill-muted">${L("仅基线", "Baseline Only")}</span>`;
+      } else {
+        champBadge = `<span class="pill pill-muted">${L("暂无基线", "No Baseline")}</span>`;
+      }
+      champSub = champ && base && base.id !== champ.id
+        ? `${L("基线", "Baseline")}: ${base.metric_text}${champ.delta_text ? ` (${champ.delta_text})` : ""}`
+        : noteTxt;
+    }
+
+    const runFirst = running.first_queue || running.first_node;
+    const runTotal = (running.queue_count || 0) + (running.node_count || 0);
+    let runBody = `<div class="exec-empty">${L("当前无运行中实验", "No active runs right now")}</div>`;
+    if (running.first_queue) {
+      const q = running.first_queue;
+      const hasProg = isNum(q.progress_done) && isNum(q.progress_total) && q.progress_total > 0;
+      const pct = hasProg ? Math.min(100, Math.round((q.progress_done / q.progress_total) * 100)) : 0;
+      runBody = `
+        <div class="exec-main-val">${esc(q.current_task || q.queue_id || L("运行中", "Running"))}</div>
+        ${hasProg ? `
+          <div class="hero-live-prog"><div class="slim-track"><div class="slim-fill" style="width:${pct}%;background:var(--sky);"></div></div><span class="mono" style="font-size:11px;color:var(--text-2);">${esc(q.progress_done)}/${esc(q.progress_total)}</span></div>` : ""}`;
+    } else if (running.first_node) {
+      const rn = running.first_node;
+      runBody = `<div class="exec-main-val" data-open-node="${esc(rn.id)}" style="cursor:pointer;">${esc(rn.title || rn.id)} <span class="mono" style="color:var(--pill-run-text);">${esc(rn.metric_text || "")}</span></div>`;
+    }
+
+    const dirKindIcon = { approve: "👍", park: "⏸", reject: "✕", note: "💬" };
+    const renderExecDirRow = (d, fullText = false) => {
+      const txt = String(d.text || "");
+      const body = fullText || txt.length <= 64 ? txt : `${txt.slice(0, 64)}…`;
+      return `
+      <div class="exec-dir-row">
+        <span class="exec-dir-txt" ${fullText ? 'style="white-space:normal;overflow-wrap:anywhere;"' : ""} title="${esc(txt)}">${dirKindIcon[d.kind] || "💬"} <b>${esc(d.target_id || L("全局", "All"))}</b>: ${esc(body)}</span>
+        ${!ui.staticMode ? `<button type="button" class="exec-dir-done" data-resolve-directive="${esc(d.id)}" title="${L("标记已完成", "Mark resolved")}">✓</button>` : ""}
+      </div>`;
+    };
+    const extraOpenDirs = openDirs.slice(2);
+    const hasLongVisible = openDirs.slice(0, 2).some((d) => String(d.text || "").length > 64);
+    const dirRowsHtml = openDirs.length ? `
+      ${openDirs.slice(0, 2).map((d) => renderExecDirRow(d, false)).join("")}
+      ${(extraOpenDirs.length || hasLongVisible) ? `
+        <details class="exec-dir-more">
+          <summary>${extraOpenDirs.length ? L(`展开全部 ${openDirs.length} 条批示`, `Show all ${openDirs.length} directives`) : L("展开批示全文", "Expand full text")}</summary>
+          <div class="exec-dir-list" style="margin-top:4px;">
+            ${openDirs.map((d) => renderExecDirRow(d, true)).join("")}
+          </div>
+        </details>` : ""}
+    ` : `<div class="exec-empty">${L("暂无未处理批示 — 随时给下一轮 Agent 留决策", "No open directives — leave guidance for the next run")}</div>`;
+
+    return `
+      <section class="exec-strip" id="exec-decision-strip">
+        <div class="exec-head">
+          <div class="exec-head-left">
+            <span class="hero-eyebrow">${L("🎯 当前研究决策", "🎯 RESEARCH DECISION")}</span>
+            <h1 class="exec-question">${esc(heroQ)}</h1>
+          </div>
+          ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-primary" data-directive-open="project" data-directive-target="" data-directive-label="${esc(meta.project || L("项目全局", "Project"))}">💬 ${L("下达批示", "+ Directive")}</button>` : ""}
+        </div>
+        <div class="exec-grid">
+          <div class="exec-card ${cardNode ? "is-clickable" : ""}" ${cardNode ? `data-open-node="${esc(cardNode.id)}"` : ""}>
+            <div class="exec-card-top">
+              <span class="exec-card-k">${candidate ? L("候选实验", "Candidate") : L("🏆 当前最优", "🏆 Current Best")}</span>
+              ${champBadge}
+            </div>
+            ${candidate ? `<div class="exec-main-val">${L("尚无可比胜出者", "No comparable winner yet")}</div>` : ""}
+            ${cardNode ? `
+              <div class="exec-main-val"><span class="mono exec-big-num">${esc(cardNode.metric_text)}</span> <span class="exec-champ-name">${esc(cardNode.title)}</span></div>
+              <div class="exec-sub">${esc(champSub)}</div>
+            ` : `<div class="exec-empty">${L("尚无已完成的里程碑实测", "No completed milestone run yet")}</div>`}
+          </div>
+
+          <div class="exec-card">
+            <div class="exec-card-top">
+              <span class="exec-card-k">⚡ ${L("进行中", "In Flight")}</span>
+              <span class="pill ${runTotal > 0 ? "pill-running" : "pill-muted"} mono">${runTotal > 0 ? L(`${runTotal} 项运行中`, `${runTotal} active`) : L("空闲", "Idle")}</span>
+            </div>
+            ${runBody}
+            <div class="exec-sub">${graveCnt > 0 ? L(`🪦 ${graveCnt} 条已作废/撤回（已隔离）`, `🪦 ${graveCnt} invalidated / isolated`) : L("0 条作废记录", "0 invalidated runs")}</div>
+          </div>
+
+          <div class="exec-card">
+            <div class="exec-card-top">
+              <span class="exec-card-k">🧭 ${L("人工批示", "Human Directives")}</span>
+              <span class="pill ${openDirCount > 0 ? "pill-p0" : "pill-muted"} mono">${L(`${openDirCount} 待处理`, `${openDirCount} open`)}</span>
+            </div>
+            <div class="exec-dir-list">${dirRowsHtml}</div>
+          </div>
+        </div>
+      </section>`;
+  }
+
+  function renderHumanBranchCard(b, depth, nodeMap, branchMap, missingParent, isFiltered, childCount, isCollapsed, isSearchHit, isAncestorCtx, rootCount) {
+    const st = normBranchStatus(b.status);
+    const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
+    const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
+    const isNegStatus = ["abandoned", "failed", "withdrawn", "invalidated"].includes(st);
+    const isP0Main = b.priority === "P0" && !isNegStatus;
+    const isIndependentRoot = depth === 0 && !b.parent_id && rootCount > 1;
+    const rawCnt = Number(b.raw_node_count || 0);
+    const openBranchDirs = LT.getBranchDirectives ? LT.getBranchDirectives(b.id).filter((d) => d.status === "open") : [];
+    const reportChips = LT.renderReportChipsHtml(LT.getEntityReports(b), { maxChips: 1, branchId: b.id });
+    const kpiHtml = renderBirdKpi(b, nodeMap, { excludeRaw: true });
+    const statusPillHtml = LT.renderReconciledBranchStatusPill
+      ? LT.renderReconciledBranchStatusPill(b, { short: true })
+      : `<span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>`;
+    const takeaway = getBranchTakeaway(b);
+    const purpose = getBranchPurpose(b);
+    const summaryLine = takeaway ? `💡 ${takeaway}` : (purpose ? `🎯 ${purpose}` : "");
+    const mergeHtml = renderMergeParentChips(b, branchMap);
+    const subtreeBtn = childCount > 0
+      ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ ${childCount} 子分支`, `▾ ${childCount} sub`)}</button>`
+      : "";
+    const quickDirsHtml = !ui.staticMode ? `
+      <div class="human-dir-bar">
+        <button type="button" class="hdir-btn" data-directive-quick="approve" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("批准该方向继续推进", "Approve this branch")}">👍 ${L("批准", "Approve")}</button>
+        <button type="button" class="hdir-btn" data-directive-quick="park" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("暂缓该分支", "Park this branch")}">⏸ ${L("暂缓", "Park")}</button>
+        <button type="button" class="hdir-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("写一条决策批注给 Agent", "Leave a note for Agent")}">💬 ${L("批注", "Note")}</button>
+      </div>` : "";
+
+    return `
+      <article class="branch-card is-human status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
+        ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先", "Ancestor")}</div>` : ""}
+        ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">🌱 ${L("独立并行路线", "Parallel Root")}</div>` : ""}
+        ${missingParent ? `<div class="parent-ref-chip">↖ ${esc(missingParent.title)}</div>` : ""}
+        ${mergeHtml}
+        <div class="bc-top-row">
+          <div class="bc-badges">
+            ${statusPillHtml}
+            ${isP0Main ? `<span class="pill pill-p0">P0</span>` : ""}
+            ${rawCnt > 0 ? `<span class="pill pill-muted mono" title="${L("过程试验默认在人类视图折叠，切至 Harness 视图可查看全量", "Raw sweep trials collapsed in Human View")}">+${rawCnt} ${L("过程试验", "raw")}</span>` : ""}
+            ${openBranchDirs.length > 0 ? `<span class="pill pill-queued mono">💬 ${openBranchDirs.length}</span>` : ""}
+          </div>
+          <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}">${L("摘要", "Summary")}</button>
+        </div>
+        <div class="bc-head-main" data-inspect-branch="${esc(b.id)}">
+          <h2 class="bc-title">${esc(b.title || b.id)}</h2>
+        </div>
+        ${reportChips}
+        ${kpiHtml}
+        ${summaryLine ? `<div class="human-summary">${esc(summaryLine)}</div>` : ""}
+        ${quickDirsHtml}
+        ${subtreeBtn}
+      </article>`;
+  }
+
   function renderBranchCard(b, depth, nodeMap, sessionMap, missingParent, isFiltered, childCount = 0, isCollapsed = false, isSearchHit = false, density = "detailed", isAncestorCtx = false, branchAlertMap = null, rootCount = 1) {
+    if (LT.isHumanMode && LT.isHumanMode()) {
+      return renderHumanBranchCard(b, depth, nodeMap, getBranchMap(), missingParent, isFiltered, childCount, isCollapsed, isSearchHit, isAncestorCtx, rootCount);
+    }
     const st = normBranchStatus(b.status);
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
     const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
@@ -734,6 +937,9 @@
     const isIndependentRoot = depth === 0 && !b.parent_id && rootCount > 1;
     const negReason = b.withdrawal_reason || b.stop_reason || "";
     const brLims = Array.isArray(b.limitations) ? b.limitations : [];
+    const branchMap = getBranchMap();
+    const mergeChipsHtml = renderMergeParentChips(b, branchMap);
+    const rawCnt = Number(b.raw_node_count || 0);
 
     if (isBirdMode) {
       const birdBadges = [];
@@ -746,6 +952,7 @@
         birdBadges.push(`<span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>`);
       }
       if (isP0Main) birdBadges.push(`<span class="pill pill-p0">P0</span>`);
+      if (rawCnt > 0) birdBadges.push(`<span class="pill pill-muted mono">+${rawCnt} raw</span>`);
       if (b.period) birdBadges.push(`<span class="period-chip">${esc(b.period)}</span>`);
 
       const birdActionsHtml = `
@@ -776,6 +983,7 @@
           ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("祖先上下文", "Ancestor")}</div>` : ""}
           ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">🌱 ${L("独立并行路线", "Independent Root")}</div>` : ""}
           ${missingParent ? `<div class="parent-ref-chip">↖ ${esc(missingParent.title)}</div>` : ""}
+          ${mergeChipsHtml}
           <div class="bc-top-row">
             <div class="bc-badges">${birdBadges.join("")}</div>
             ${birdActionsHtml}
@@ -836,6 +1044,9 @@
       badges.push(`<span class="warn-dot-chip ${brAlert.severity === "blocker" ? "is-blocker" : "is-warn"}" title="${esc(brAlert.title)}">${esc(brAlert.label)}</span>`);
     }
 
+    if (rawCnt > 0) {
+      badges.push(`<span class="pill pill-muted mono">+${rawCnt} raw</span>`);
+    }
     const actionsHtml = `
       <div class="bc-actions">
         ${LT.canEditUi() ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
@@ -931,6 +1142,7 @@
         ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
         ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">🌱 ${L("独立并行起点（无上游父分支）", "Independent Parallel Root")}</div>` : ""}
         ${missingParent ? `<div class="parent-ref-chip">↖ ${L("承自：", "From: ")}${esc(missingParent.title)}</div>` : ""}
+        ${mergeChipsHtml}
         <div class="bc-head">
           <div class="bc-top-row">
             <div class="bc-badges">${badges.join("")}</div>
@@ -1292,23 +1504,28 @@
         </details>`;
     })() : "";
 
+    const humanMode = LT.isHumanMode && LT.isHumanMode();
     if (heroSlot) {
-      heroSlot.innerHTML = `
-        <div class="hero-strip">
-          <div class="hero-left">
-            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-              <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
-              ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 ${L("接手必读（背景 / 架构 / 口径 / 术语）→", "Onboarding Brief (Charter / Architecture / Terms) →")}</button>` : ""}
+      if (humanMode) {
+        heroSlot.innerHTML = renderHumanExecutiveStrip();
+      } else {
+        heroSlot.innerHTML = `
+          <div class="hero-strip">
+            <div class="hero-left">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
+                ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 ${L("接手必读（背景 / 架构 / 口径 / 术语）→", "Onboarding Brief (Charter / Architecture / Terms) →")}</button>` : ""}
+              </div>
+              <h1 class="hero-question">${esc(heroQuestion)}</h1>
+              ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
             </div>
-            <h1 class="hero-question">${esc(heroQuestion)}</h1>
-            ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
+            ${liveSpotlightHtml}
           </div>
-          ${liveSpotlightHtml}
-        </div>
-        ${treeFreshnessHtml}
-        ${noOverviewHandoffHtml}
-      `;
-      if (LT.wireHandoffInteractions) LT.wireHandoffInteractions(heroSlot);
+          ${treeFreshnessHtml}
+          ${noOverviewHandoffHtml}
+        `;
+        if (LT.wireHandoffInteractions) LT.wireHandoffInteractions(heroSlot);
+      }
     }
 
     // Branch Filter, Search (persistent DOM input!), Density, Zoom & Action Toolbar
@@ -1345,7 +1562,7 @@
     }
 
     if (ctrlLeft) {
-      ctrlLeft.innerHTML = `
+      ctrlLeft.innerHTML = humanMode ? "" : `
         ${branches.length >= 2 ? `
           <div class="density-seg" title="${L("切换视图密度：鸟瞰一屏看拓扑，紧凑看主结论，完整展开内联表", "Switch density: Bird's-eye, Compact, or Detailed")}">
             <button type="button" data-density="bird" class="${density === "bird" ? "active" : ""}">${L("🔭 鸟瞰", "🔭 Bird")}</button>
@@ -1385,12 +1602,12 @@
     }
 
     if (diagSlot) {
-      diagSlot.innerHTML = renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap);
+      diagSlot.innerHTML = humanMode ? "" : renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap);
     }
 
-    // Active unadopted discovered runs banner
+    // Active unadopted discovered runs banner (Harness Mode only)
     let syncBannerHtml = "";
-    if (discovered.length > 0) {
+    if (!humanMode && discovered.length > 0) {
       const discItems = discovered.slice(0, 6).map((d) => {
         const targetBr = d.suggested_branch_id && branchMap.get(d.suggested_branch_id);
         const prog = fmtPrimaryShort(d);
@@ -1495,19 +1712,22 @@
 
     let treeBodyHtml = "";
     if (!directMatched.length) {
+      const canShowNewHint = !humanMode && LT.canEditUi();
       treeBodyHtml = `
         <div class="panel" style="padding:36px 20px;text-align:center;color:var(--text-3);">
           ${qTrim
             ? L(`未找到匹配「${esc(qTrim)}」的实验分支`, `No branches match "${esc(qTrim)}"`)
             : (branches.length === 0
-              ? L(`当前为空白项目，尚未登记任何实验分支或运行记录${LT.canEditUi() ? " — 点击右上角「+ 新建」记下首条假设" : " — 可展开上方接手指南查看待补录信息"}`, `Blank project — no branches or runs recorded yet${LT.canEditUi() ? " — click + New to add your first hypothesis" : ""}`)
-              : L(`当前筛选条件下暂无实验分支${LT.canEditUi() ? " — 点击右上角「+ 新建」记下新假设" : ""}`, `No branches match this filter${LT.canEditUi() ? " — click + New to add a hypothesis" : ""}`))}
+              ? (humanMode
+                ? L("当前为空白项目，尚未登记任何实验分支或运行记录 — 可切至 Harness 视图查看完整调试面板", "Blank project — no branches or runs recorded yet")
+                : L(`当前为空白项目，尚未登记任何实验分支或运行记录${canShowNewHint ? " — 点击右上角「+ 新建」记下首条假设" : " — 可展开上方接手指南查看待补录信息"}`, `Blank project — no branches or runs recorded yet${canShowNewHint ? " — click + New to add your first hypothesis" : ""}`))
+              : L(`当前筛选条件下暂无实验分支${canShowNewHint ? " — 点击右上角「+ 新建」记下新假设" : ""}`, `No branches match this filter${canShowNewHint ? " — click + New to add a hypothesis" : ""}`))}
         </div>`;
     } else {
       treeBodyHtml = `
         <div class="tree-viewport">
           <div class="tree-zoom-sizer">
-            <div class="tree-forest ${density === "bird" ? "is-bird" : (density === "compact" ? "is-compact" : "")}">
+            <div class="tree-forest ${humanMode ? "is-human-forest" : (density === "bird" ? "is-bird" : (density === "compact" ? "is-compact" : ""))}">
               ${roots.map((r) => renderTreeNode(r, 0)).join("")}
             </div>
           </div>
@@ -1516,7 +1736,9 @@
 
     const filterCountNote = ((ui.branchFilter !== "all" || ui.axisFilter) && !qTrim && ancestorCtxIds.size > 0)
       ? `<span class="mono" style="color:var(--pill-run-text);">${L(`命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）`, `${directMatched.length} matched (+${ancestorCtxIds.size} ancestor context)`)}</span>`
-      : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect details") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & runs inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`;
+      : (humanMode
+        ? `<span>${L("👤 人类决策视图：仅保留核心指标与结论 · 按 v 切至 Harness 完整视图", "👤 Human Decision View: key metrics & takeaways only · press v for Harness View")}</span>`
+        : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect details") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & runs inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`);
 
     const legendStripHtml = `
       <div class="tree-legend-strip">
@@ -1531,7 +1753,15 @@
 
     const ghosts = (ui.payload && ui.payload.ghost_queues) || [];
     const graveCount = getNodes().filter(isGraveNode).length;
-    const footHtml = `
+    const footHtml = humanMode ? `
+      <div class="story-foot">
+        <span>${L("点击任意分支查看摘要与主报告 · 按 ", "Click any branch for concise summary & reports · press ")}<kbd class="kbd-key" style="padding:0 4px;font-size:10px;">v</kbd>${L(" 切换 Harness 调试视图", " for Harness View")}</span>
+        <span>·</span>
+        <button type="button" class="foot-link" data-jump-tab="compare">${esc(meta.tab_labels.compare)} →</button>
+        <span>·</span>
+        <button type="button" class="foot-link" data-switch-harness="1">🤖 ${L("切换至 Harness 完整视图", "Switch to Harness View")} →</button>
+      </div>
+    ` : `
       <div class="story-foot">
         <span>${LT.canEditUi()
           ? L(`点击分支卡片查看详情与记录实验 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> 开记忆体检 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch card to inspect or log runs · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> for Memory & Reflect · <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)
@@ -1650,6 +1880,38 @@
       });
     }
 
+    container.querySelectorAll("[data-directive-quick]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const kind = btn.dataset.directiveQuick;
+        const tid = btn.dataset.directiveTarget || "";
+        const title = btn.dataset.directiveTitle || tid;
+        const msg = kind === "approve"
+          ? L(`批准推进：${title}`, `Approved to proceed: ${title}`)
+          : L(`暂缓搁置：${title}`, `Parked for now: ${title}`);
+        await LT.submitDirective({ kind, target_kind: "branch", target_id: tid, text: msg });
+      });
+    });
+    container.querySelectorAll("[data-directive-open]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        LT.openDirectiveModal({
+          kind: "note",
+          target_kind: btn.dataset.directiveOpen || "project",
+          target_id: btn.dataset.directiveTarget || "",
+          target_label: btn.dataset.directiveLabel || "",
+        });
+      });
+    });
+    container.querySelectorAll("[data-resolve-directive]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await LT.resolveDirectiveById(btn.dataset.resolveDirective);
+      });
+    });
+    container.querySelectorAll("[data-switch-harness]").forEach((btn) => {
+      btn.addEventListener("click", () => LT.applyViewMode("harness", { toast: true }));
+    });
     container.querySelectorAll("[data-toggle-subtree]").forEach((btn) => {
       btn.addEventListener("click", (e) => {
         e.stopPropagation();

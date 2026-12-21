@@ -19,6 +19,9 @@ from .schema import (
     BELIEF_STATUSES,
     BRANCH_PRIORITY_VALUES,
     BRANCH_STATUSES,
+    DIRECTIVE_KINDS,
+    DIRECTIVE_STATUSES,
+    DIRECTIVE_TARGET_KINDS,
     MEMORY_EVENT_KINDS,
     NODE_STATUSES,
     PRIORITY_VALUES,
@@ -48,7 +51,7 @@ _FINDING_SCHEMA: dict[str, Any] = {"oneOf": [{"type": "string"}, {"type": "objec
 
 
 def _dir_prop() -> dict[str, Any]:
-    return {"type": "string", "description": "Optional repo or .experiments/ dir."}
+    return {"type": "string"}
 
 
 def build_tool_definitions() -> list[dict[str, Any]]:
@@ -74,7 +77,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_branch",
-            "description": "Branch CRUD: list (compact), get (single full), create, update, add_finding, delete.",
+            "description": "List compact branches, get full details or edit branches.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -85,6 +88,8 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "id": {"type": "string"},
                     "title": {"type": "string"},
                     "parent_id": {"type": ["string", "null"]},
+                    "parent_ids": {"type": "array", "items": {"type": "string"}},
+                    "expected_branch_rev": {"type": "integer"},
                     "status": {"type": "string", "enum": sorted(BRANCH_STATUSES | {"done"})},
                     "priority": {"type": "string", "enum": sorted(BRANCH_PRIORITY_VALUES)},
                     "takeaway": {"type": ["string", "null"]},
@@ -93,7 +98,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "verbose": {"type": "boolean"},
                     "extra": {
                         "type": "object",
-                        "description": "Optional/milestone fields: purpose, rationale, changes, findings, decision_gate, axes, comparison_table, extra_tables, step_plan, preflight, protocol, period, view_kind, mode, reports.",
+                        "description": "Milestone fields, tables, protocol and reports.",
                     },
                     "session_id": {"type": "string"},
                     "expected_rev": {"type": "integer"},
@@ -102,7 +107,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_run",
-            "description": "Curated run CRUD (milestones/champions only, <=12 active/branch, same cohort, human labels): log, update, invalidate (Graveyard), adopt.",
+            "description": "Run CRUD (milestones or raw sweeps): log, update, invalidate (Graveyard), adopt.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -115,6 +120,11 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "title": {"type": "string"},
                     "status": {"type": "string", "enum": sorted(NODE_STATUSES)},
                     "metrics": {"type": "object"},
+                    "tier": {"type": "string", "enum": ["milestone", "raw"]},
+                    "dataset_path": {"type": "string"},
+                    "item_results_path": {"type": "string"},
+                    "parent_ids": {"type": "array", "items": {"type": "string"}},
+                    "expected_branch_rev": {"type": "integer"},
                     "params": {"type": "object"},
                     "caveats": {"type": "array", "items": {"type": "string"}},
                     "reason": {"type": "string"},
@@ -122,7 +132,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "truth": {"type": "string"},
                     "extra": {
                         "type": "object",
-                        "description": "Optional fields: stage, stage_label, cohort, plain_name, short_label, notes, parents, pivot_badge, hypothesis, config_diff, stats, breakdowns, signal, remote, seed, group, external_url, is_baseline, reports.",
+                        "description": "Run metadata, cohort, seed, parents, is_baseline and reports.",
                     },
                     "session_id": {"type": "string"},
                     "expected_rev": {"type": "integer"},
@@ -152,7 +162,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_event",
-            "description": "Retain memory events, upsert/list beliefs (compact), or update cockpit metadata (action='update_cockpit').",
+            "description": "Manage directives, events, beliefs and cockpit metadata.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": True,
@@ -160,13 +170,20 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "dir": _dir_prop(),
                     "action": {
                         "type": "string",
-                        "enum": ["retain", "belief_upsert", "belief_delete", "belief_list", "update_cockpit"],
+                        "enum": ["retain", "belief_upsert", "belief_delete", "belief_list", "update_cockpit",
+                                 "directive_add", "directive_list", "directive_resolve"],
                     },
                     "summary": {"type": "string"},
-                    "kind": {"type": "string", "enum": sorted(MEMORY_EVENT_KINDS)},
+                    "kind": {"type": "string", "enum": sorted(MEMORY_EVENT_KINDS | DIRECTIVE_KINDS)},
+                    "target_kind": {"type": "string", "enum": sorted(DIRECTIVE_TARGET_KINDS)},
+                    "target_id": {"type": "string"},
+                    "text": {"type": "string"},
+                    "author": {"type": "string"},
+                    "resolution_note": {"type": "string"},
+                    "expected_branch_rev": {"type": "integer"},
                     "id": {"type": "string"},
                     "claim": {"type": "string"},
-                    "status": {"type": "string", "enum": sorted(BELIEF_STATUSES)},
+                    "status": {"type": "string", "enum": sorted(BELIEF_STATUSES | DIRECTIVE_STATUSES)},
                     "branch_id": {"type": "string"},
                     "branch_ids": {"type": "array", "items": {"type": "string"}},
                     "evidence_kind": {"type": "string", "enum": sorted(BELIEF_EVIDENCE_KINDS)},
@@ -174,7 +191,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "verbose": {"type": "boolean"},
                     "patch": {
                         "type": "object",
-                        "description": "For update_cockpit: north_star, overview, overview.reports, stages, comparison_matrices, glossary, methodology_warnings, comparison_guide.",
+                        "description": "Cockpit metadata including north_star, overview and reports.",
                     },
                     "session_id": {"type": "string"},
                     "expected_rev": {"type": "integer"},
@@ -258,6 +275,7 @@ class LabTreeMCPServer:
         out: dict[str, Any] = {
             "id": b.get("id"),
             "parent_id": b.get("parent_id"),
+            "branch_rev": b["branch_rev"],
             "title": b.get("title"),
             "status": b.get("status"),
             "priority": b.get("priority"),
@@ -265,6 +283,8 @@ class LabTreeMCPServer:
             "findings_count": len(b.get("findings") or []) if isinstance(b.get("findings"), list) else 0,
             "has_table": bool(isinstance(b.get("comparison_table"), dict) and b["comparison_table"].get("rows")),
         }
+        if len(b["parent_ids"]) > 1:
+            out["parent_ids"] = b["parent_ids"]
         if isinstance(b.get("reports"), list) and b["reports"]:
             out["reports_count"] = len(b["reports"])
         summary = str(b.get("takeaway") or b.get("purpose") or "").strip()
@@ -343,12 +363,9 @@ class LabTreeMCPServer:
             finding = args.get("finding") if "finding" in args else args.get("append_finding")
             if finding is None:
                 finding = ""
-            res = store.add_branch_finding(
-                str(args.get("id") or ""), finding,
-                expected_rev=args.get("expected_rev"), session_id=args.get("session_id"),
-                harness="mcp", include_data=False,
-            )
-            return self._json_result(res)
+            body = {k: args[k] for k in ("id", "parent_ids", "session_id", "expected_rev", "expected_branch_rev") if k in args}
+            body.update(append_finding=finding, harness="mcp")
+            return self._json_result(store.update_branch(body, include_data=False))
         if action == "delete":
             args.setdefault("harness", "mcp")
             return self._json_result(store.delete_branch(args, include_data=False))
@@ -387,6 +404,12 @@ class LabTreeMCPServer:
 
     def _dispatch_event(self, store: CockpitStore, action: str, args: dict[str, Any]) -> dict[str, Any]:
         args = self._merge_nested_payload(args, "patch", "extra")
+        if action == "directive_list":
+            return self._json_result(store.list_directives(args.get("status"), args.get("target_kind"), args.get("target_id")))
+        if action in ("directive_add", "directive_resolve"):
+            args.setdefault("harness", "mcp")
+            write = store.add_directive if action == "directive_add" else store.resolve_directive
+            return self._json_result(write(args, include_data=False))
         if action == "retain":
             args.setdefault("harness", "mcp")
             return self._json_result(store.retain_memory(args))

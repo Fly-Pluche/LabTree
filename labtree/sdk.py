@@ -13,9 +13,13 @@ Usage:
 """
 from __future__ import annotations
 
+import hashlib
+import os
+import select
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +55,49 @@ def detect_git_info(cwd: Path | None = None) -> tuple[str | None, bool | None]:
         return commit, dirty
     except (OSError, subprocess.SubprocessError):
         return None, None
+
+
+def detect_git_fingerprint(cwd: Path | None = None) -> dict[str, Any]:
+    result = dict(git_commit=None, git_dirty=None, git_diff_hash=None, git_diff_status="unavailable")
+    exclude = ["--", ":(exclude).experiments"]
+    try:
+        sha = subprocess.run(["git", "rev-parse", "--short=12", "HEAD"], cwd=cwd,
+                             capture_output=True, timeout=1.5, check=True)
+        result["git_commit"] = sha.stdout.strip().decode("ascii")
+        status = subprocess.run(["git", "status", "--porcelain", *exclude], cwd=cwd,
+                                capture_output=True, timeout=1.5, check=True).stdout
+        result["git_dirty"] = bool(status)
+        if not status:
+            result["git_diff_status"] = "clean"
+        elif any(line.startswith(b"??") for line in status.splitlines()):
+            result["git_diff_status"] = "incomplete_untracked"
+        else:
+            digest = hashlib.sha256()
+            remaining = 4 * 1024 * 1024
+            deadline = time.monotonic() + 1.5
+            with subprocess.Popen(["git", "diff", "HEAD", *exclude], cwd=cwd,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+                try:
+                    while True:
+                        left = deadline - time.monotonic()
+                        if left <= 0 or not select.select([proc.stdout], [], [], left)[0]:
+                            return result
+                        chunk = os.read(proc.stdout.fileno(), min(65536, remaining + 1))
+                        if not chunk:
+                            break
+                        remaining -= len(chunk)
+                        if remaining < 0:
+                            result["git_diff_status"] = "truncated"
+                            return result
+                        digest.update(chunk)
+                    if proc.wait(timeout=deadline - time.monotonic()) == 0:
+                        result.update(git_diff_status="ok", git_diff_hash=digest.hexdigest()[:12])
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+    except (OSError, subprocess.SubprocessError):
+        return result
+    return result
 
 
 def _default_command_str() -> str:
@@ -98,26 +145,27 @@ def log_run(
     dir: str | Path | None = None,
     session_id: str | None = None,
     expected_rev: int | None = None,
+    tier: str | None = None,
+    dataset_path: str | None = None,
+    item_results_path: str | None = None,
+    expected_branch_rev: int | None = None,
+    parent_ids: list[str] | None = None,
     auto_git: bool = True,
 ) -> dict[str, Any]:
     """Idempotently create or update an experiment run in LabTree."""
     data_dir = _resolve_cockpit_dir(dir)
     store = CockpitStore(data_dir)
 
-    if auto_git and git_commit is None:
-        detected_sha, detected_dirty = detect_git_info(data_dir.parent if data_dir.name == ".experiments" else data_dir)
-        if detected_sha:
-            git_commit = detected_sha
-        if git_dirty is None and detected_dirty is not None:
-            git_dirty = detected_dirty
+    fingerprint = detect_git_fingerprint(store._repo_root()) if auto_git and not git_commit else {}
     body = _build_run_body(
-        run_id, status=status, metrics=metrics, params=params, branch_id=branch_id or branch,
+        run_id, tier=tier, dataset_path=dataset_path, item_results_path=item_results_path,
+        expected_branch_rev=expected_branch_rev, parent_ids=parent_ids, status=status, metrics=metrics, params=params, branch_id=branch_id or branch,
         title=title, plain_name=plain_name, notes=notes, caveats=caveats, seed=seed,
         group=group, external_url=external_url, command=command, git_commit=git_commit,
         git_dirty=git_dirty, parents=parents, stage=stage, is_baseline=is_baseline,
         hypothesis=hypothesis, pivot_badge=pivot_badge, session_id=session_id, expected_rev=expected_rev,
     )
-    return store.log_run(body, include_data=False)
+    return store.log_run({**fingerprint, **body}, include_data=False)
 
 
 def invalidate_run(
@@ -164,6 +212,11 @@ class RunContext:
         hypothesis: str | None = None,
         dir: str | Path | None = None,
         session_id: str | None = None,
+        tier: str | None = None,
+        dataset_path: str | None = None,
+        item_results_path: str | None = None,
+        expected_branch_rev: int | None = None,
+        parent_ids: list[str] | None = None,
         auto_git: bool = True,
     ) -> None:
         self.run_id = run_id
@@ -183,7 +236,13 @@ class RunContext:
         self.hypothesis = hypothesis
         self.dir = dir
         self.session_id = session_id
+        self.tier = tier
+        self.dataset_path = dataset_path
+        self.item_results_path = item_results_path
+        self.expected_branch_rev = expected_branch_rev
+        self.parent_ids = parent_ids
         self.auto_git = auto_git
+        self.fingerprint: dict[str, Any] = {}
         self.git_commit: str | None = None
         self.git_dirty: bool | None = None
         self.last_result: dict[str, Any] | None = None
@@ -196,11 +255,10 @@ class RunContext:
         return self._store
 
     def __enter__(self) -> "RunContext":
-        data_dir = self._get_store().base_dir
-        if self.auto_git:
-            self.git_commit, self.git_dirty = detect_git_info(
-                data_dir.parent if data_dir.name == ".experiments" else data_dir
-            )
+        if self.auto_git and not self.git_commit:
+            self.fingerprint = detect_git_fingerprint(self._get_store()._repo_root())
+            self.git_commit = self.fingerprint["git_commit"]
+            self.git_dirty = self.fingerprint["git_dirty"]
         self.flush()
         return self
 
@@ -239,6 +297,8 @@ class RunContext:
     def flush(self, *, status: str = "running") -> dict[str, Any]:
         body = _build_run_body(
             self.run_id,
+            tier=self.tier, dataset_path=self.dataset_path, item_results_path=self.item_results_path,
+            expected_branch_rev=self.expected_branch_rev, parent_ids=self.parent_ids,
             metrics=self.metrics or None,
             params=self.params or None,
             branch_id=self.branch_id,
@@ -258,7 +318,9 @@ class RunContext:
             hypothesis=self.hypothesis,
             session_id=self.session_id,
         )
-        res = self._get_store().log_run(body, include_data=False)
+        res = self._get_store().log_run({**self.fingerprint, **body}, include_data=False)
+        if self.expected_branch_rev is not None:
+            self.expected_branch_rev = res["branch_rev"]
         self.run_id = res["node"]["id"]
         self.last_result = res
         return res
@@ -290,6 +352,11 @@ def run(
     hypothesis: str | None = None,
     dir: str | Path | None = None,
     session_id: str | None = None,
+    tier: str | None = None,
+    dataset_path: str | None = None,
+    item_results_path: str | None = None,
+    expected_branch_rev: int | None = None,
+    parent_ids: list[str] | None = None,
     auto_git: bool = True,
 ) -> RunContext:
     """Create a RunContext for `with labtree.run(...) as r:` tracking."""
@@ -309,5 +376,6 @@ def run(
         hypothesis=hypothesis,
         dir=dir,
         session_id=session_id,
-        auto_git=auto_git,
+        tier=tier, dataset_path=dataset_path, item_results_path=item_results_path,
+        expected_branch_rev=expected_branch_rev, parent_ids=parent_ids, auto_git=auto_git,
     )

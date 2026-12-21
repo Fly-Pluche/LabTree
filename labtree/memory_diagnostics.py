@@ -5,7 +5,7 @@ import re
 import time
 from typing import Any
 
-from .schema import DEFAULT_EXPLORATION_AXES, LEGACY_EXPLORATION_AXES, parse_iso_ts
+from .schema import branch_parents, DEFAULT_EXPLORATION_AXES, LEGACY_EXPLORATION_AXES, parse_iso_ts
 
 _ASCII_TOKEN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _ASCII_SUB_RE = re.compile(r"[A-Za-z0-9]+")
@@ -48,17 +48,20 @@ def tokenize(text: str) -> list[str]:
 
 
 def _branch_ancestors(by_id: dict[str, dict[str, Any]], branch_id: str) -> list[str]:
-    chain: list[str] = []
-    seen: set[str] = {branch_id}
-    cur = (by_id.get(branch_id) or {}).get("parent_id")
-    while isinstance(cur, str) and cur.strip():
-        pid = cur.strip()
-        if pid in seen or pid not in by_id:
-            break
-        seen.add(pid)
-        chain.append(pid)
-        cur = (by_id.get(pid) or {}).get("parent_id")
-    chain.reverse()
+    # Traverse breadth-first, then emit root-most layers first as in legacy recall.
+    seen = {branch_id}
+    levels = []
+    layer = [branch_id]
+    while layer:
+        parents = []
+        for bid in layer:
+            for pid in branch_parents(by_id.get(bid, {})):
+                if pid not in seen and pid in by_id:
+                    seen.add(pid)
+                    parents.append(pid)
+        levels.append(parents)
+        layer = parents
+    chain = [pid for level in reversed(levels) for pid in level]
     return chain
 
 

@@ -5,10 +5,16 @@ Reflect, and Doctor. Zero LLM calls, zero fabrication, zero project hardcoding.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import math
 import re
+from pathlib import Path
 from typing import Any
 
 from .memory_diagnostics import compute_north_star_drift, _domain_tokens
+from .paths import open_repo_data_file
+from .storage import NotFoundError, ValidationError
 from .schema import (
     normalize_eval_mode,
     normalize_eval_scope,
@@ -355,6 +361,13 @@ def compute_node_comparability_map(
         out[nid] = {
             "node_id": nid,
             "status": st,
+            "dataset_hash": nd.get("dataset_hash"),
+            "git_diff_hash": nd.get("git_diff_hash"),
+            "git_diff_status": nd.get("git_diff_status"),
+            "params_hash": nd.get("params_hash"),
+            "fact_sealed": bool(nd.get("fact_sealed")),
+            "fact_mutated": bool(nd.get("fact_mutated")),
+            "tier": nd.get("tier", "milestone"),
             "has_score": has_score,
             "score": score,
             "display": disp,
@@ -400,6 +413,18 @@ def compare_two_nodes(
 
     blockers: list[dict[str, str]] = []
     cautions: list[dict[str, str]] = []
+
+    if ca.get("dataset_hash") and cb.get("dataset_hash") and ca["dataset_hash"] != cb["dataset_hash"]:
+        blockers.append({"en": "Different dataset fingerprint", "zh": "数据集物理指纹不同"})
+    if node_a.get("git_commit") and node_a["git_commit"] == node_b.get("git_commit") and (
+        ca.get("git_diff_status") != cb.get("git_diff_status")
+        or ca.get("git_diff_hash") != cb.get("git_diff_hash")
+        or node_a.get("git_dirty") != node_b.get("git_dirty")
+    ):
+        cautions.append({"en": "Different working tree state or diff fingerprint at the same commit",
+                         "zh": "同一提交下工作区状态或差异指纹不同"})
+    if ca.get("fact_mutated") or cb.get("fact_mutated"):
+        cautions.append({"en": "Metrics mutated after initial completion seal", "zh": "终态封存后指标曾被人工改写"})
 
     if ca.get("is_excluded") or cb.get("is_excluded"):
         who = [x for x, c in ((aid, ca), (bid, cb)) if c.get("is_excluded")]
@@ -514,6 +539,80 @@ def compare_two_nodes(
         "blockers": blockers,
         "cautions": cautions,
     }
+
+
+def _read_item_results(node, repo_root):
+    path = node.get("item_results_path")
+    if not path:
+        raise ValidationError(f"Missing item_results_path on {node['id']}")
+    try:
+        with open_repo_data_file(repo_root, path) as f:
+            raw = f.read(20 * 1024 * 1024 + 1)
+        if len(raw) > 20 * 1024 * 1024:
+            raise ValueError("Data file grew beyond size limit")
+        text = raw.decode("utf-8")
+        try:
+            rows = json.loads(text)
+        except json.JSONDecodeError:
+            rows = [json.loads(line) for line in text.splitlines() if line.strip()]
+        if isinstance(rows, dict):
+            rows = rows.get("items", rows.get("results", [rows]))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ValidationError(f"Cannot read item results {path}: {exc}") from exc
+    if not isinstance(rows, list):
+        raise ValidationError(f"Expected an array of items in {path}")
+    results = {}
+    for row in rows:
+        if not isinstance(row, dict) or type(row.get("id")) not in (str, int) or not str(row["id"]).strip():
+            raise ValidationError(f"Expected a nonempty string or integer id in {path}")
+        key = str(row["id"])
+        if key in results:
+            raise ValidationError(f"Duplicate item id {key} in {path}")
+        if type(row.get("passed")) is not bool:
+            raise ValidationError(f"Expected boolean passed for {key} in {path}")
+        results[key] = row["passed"]
+    return results, hashlib.sha256(raw).hexdigest()[:12] != node.get("item_results_hash")
+
+
+def compute_paired_diff(node_a, node_b, repo_root: Path, *, comp_map=None) -> dict[str, Any]:
+    a, drift_a = _read_item_results(node_a, repo_root)
+    b, drift_b = _read_item_results(node_b, repo_root)
+    if comp_map is None:
+        comp_map = compute_node_comparability_map({}, [node_a, node_b], None)
+    cmp = compare_two_nodes(node_a, node_b, comp_map)
+    shared = a.keys() & b.keys()
+    fixed = sorted(k for k in shared if b[k] and not a[k])
+    regressed = sorted(k for k in shared if a[k] and not b[k])
+    both = sum(a[k] and b[k] for k in shared)
+    n = len(fixed) + len(regressed)
+    result = dict(ok=True, shared_items=len(shared), both_pass=both, both_fail=len(shared)-both-n,
+                  a_only_pass=len(regressed), b_only_pass=len(fixed), fixed_ids=fixed[:20], regressed_ids=regressed[:20],
+                  file_drifted_a=drift_a, file_drifted_b=drift_b, file_drifted=drift_a or drift_b,
+                  comparability_blocked=not cmp["comparable"], blockers=cmp["blockers"],
+                  delta=None, test_kind=None, p_value=None)
+    if not cmp["comparable"] or not shared:
+        result["verdict"] = "blocked_incomparable" if not cmp["comparable"] else "no_shared_items"
+        return result
+    gain = len(fixed) - len(regressed)
+    result["delta"] = round(gain / len(shared), 6)
+    result["verdict"] = "b_better" if gain > 0 else "a_better" if gain < 0 else "tie"
+    if n <= 25:
+        tail = sum(math.comb(n, k) for k in range(min(len(fixed), len(regressed)) + 1))
+        result.update(test_kind="mcnemar_exact", p_value=min(1.0, 2 * tail / 2**n))
+    else:
+        chi2 = max(0, abs(gain) - 1) ** 2 / n
+        result.update(test_kind="mcnemar_chi2_cc", p_value=math.erfc(math.sqrt(chi2 / 2.0)))
+    return result
+
+
+def paired_diff_from_payload(payload, repo_root, a, b):
+    if not a or not b:
+        raise ValidationError("Two node IDs (a and b) are required")
+    nodes = {n["id"]: n for n in payload["nodes"]}
+    for key in (a, b):
+        if key not in nodes:
+            raise NotFoundError(f"Node not found: {key}")
+    return compute_paired_diff(nodes[a], nodes[b], repo_root, comp_map=payload["diagnostics"]["comparability"])
 
 
 def _match_branch_for_text(text: str, branches: list[dict[str, Any]]) -> list[dict[str, Any]]:

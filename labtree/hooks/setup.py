@@ -58,6 +58,10 @@ def _install_hook_into_config(
             "matcher": "startup|resume",
             "hooks": [{"type": "command", "command": command_str, "timeout": 5}],
         },
+        "PreToolUse": {
+            "matcher": ".*",
+            "hooks": [{"type": "command", "command": command_str, "timeout": 5}],
+        },
         "PostToolUse": {
             "matcher": ".*",
             "hooks": [{"type": "command", "command": command_str, "timeout": 5}],
@@ -119,7 +123,7 @@ def setup_claude_code(claude_home: Path | None = None, *, dry_run: bool = False)
         dry_run=dry_run,
     )
     res["target"] = "claude-code"
-    res["next_step"] = "Restart Claude Code or open `/hooks` to verify the SessionStart / PostToolUse / Stop hooks."
+    res["next_step"] = "Restart Claude Code or open `/hooks` to verify the SessionStart / PreToolUse / PostToolUse / Stop hooks."
     return res
 
 

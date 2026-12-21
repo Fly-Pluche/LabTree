@@ -451,8 +451,8 @@ class ReportIntegrationTests(ProjectCase):
 
 
 class DetailLevelTests(ProjectCase):
-    def test_init_defaults_and_lite(self):
-        for expected, args in [("full", []), ("lite", ["--force", "--detail-level", "lite"])]:
+    def test_init_defaults_and_full(self):
+        for expected, args in [("lite", []), ("full", ["--force", "--detail-level", "full"])]:
             result = self.init(*args)
             for source in (result, json.loads((self.data / "project.json").read_text())):
                 self.assertEqual(source["detail_level"], expected)
@@ -503,7 +503,7 @@ class DetailLevelTests(ProjectCase):
             self.assertEqual(compute_branch_completeness(state, nodes), [])
 
     def test_doctor_overview_threshold_and_modes(self):
-        self.init()
+        self.init("--detail-level", "full")
         store = CockpitStore(self.data)
 
         def check(mode, expected):

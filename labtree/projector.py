@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import copy
+import math
+from collections import Counter
 import time
 from pathlib import Path
 from typing import Any
@@ -106,6 +108,9 @@ def _synthesize_branch_table(
         if str(nid) in node_by_id
         and not is_excluded_node(node_by_id[str(nid)])
     ]
+    milestones = [n for n in linked if n.get("tier") != "raw"]
+    if sum(bool(n.get("metrics")) for n in milestones) >= 2:
+        linked = milestones
     if len(linked) < 2:
         return None
 
@@ -369,13 +374,10 @@ class PayloadProjector:
             upd = node_updates.get(nid) or (node_updates.get(rkey) if rkey else None)
 
             if isinstance(upd, dict):
-                base_metrics = node.get("metrics") if isinstance(node.get("metrics"), dict) else {}
-                upd_metrics = upd.get("metrics") if isinstance(upd.get("metrics"), dict) else {}
-                merged_metrics = dict(base_metrics)
-                for mk, mv in upd_metrics.items():
-                    if mv is not None:
-                        merged_metrics[mk] = mv
-                node["metrics"] = merged_metrics
+                if not (node.get("fact_sealed") and node.get("status") in ("completed", "done")):
+                    base_metrics = node.get("metrics") if isinstance(node.get("metrics"), dict) else {}
+                    upd_metrics = upd.get("metrics") if isinstance(upd.get("metrics"), dict) else {}
+                    node["metrics"] = {**base_metrics, **{k: v for k, v in upd_metrics.items() if v is not None}}
 
                 if upd.get("live_detail") is not None:
                     node["live_detail"] = upd["live_detail"]
@@ -528,12 +530,93 @@ class PayloadProjector:
         diagnostics = compute_diagnostics(state, merged_nodes, sessions, meta, now_ts=now_ts)
 
         node_by_id = {str(n.get("id")): n for n in merged_nodes if isinstance(n, dict) and n.get("id")}
-        comp_map = diagnostics.get("comparability") if isinstance(diagnostics, dict) else None
+        comp_map = diagnostics["comparability"]
         for br in branches:
             if isinstance(br, dict):
+                br["raw_node_count"] = sum(
+                    comp_map[nid]["tier"] == "raw" and not comp_map[nid]["is_excluded"]
+                    for nid in br.get("node_ids", []) if nid in comp_map
+                )
                 auto_tbl = _synthesize_branch_table(br, node_by_id, meta, comp_map=comp_map)
                 if auto_tbl is not None:
                     br["comparison_table"] = auto_tbl
+
+        directives = copy.deepcopy(state.get("directives") or [])
+        open_directives = [d for d in directives if d["status"] == "open"]
+        primary = diagnostics["metric_spec"]["primary"]
+        eligible = [node_by_id[nid] for nid, c in comp_map.items() if not c["is_excluded"]]
+        baseline = next((n for n in eligible if n["id"] == north_star.get("baseline_id")), None)
+        if baseline is None:
+            baseline = next((n for n in eligible if n.get("is_baseline")), None)
+
+        def summary(n):
+            c = comp_map[n["id"]]
+            return dict(id=n["id"], title=n.get("plain_name") or n.get("title") or n["id"],
+                        status=c["status"], score=c["score"], metric_text=c["display"])
+
+        candidates = []
+        for n in eligible:
+            c = comp_map[n["id"]]
+            if (c["status"] in ("completed", "done") and c["tier"] != "raw" and not c["is_small_sample"]
+                    and c["has_score"] and math.isfinite(c["score"])):
+                candidates.append(n)
+        def choose(runs):
+            pick = max if primary["higher_is_better"] else min
+            return pick(runs, key=lambda n: comp_map[n["id"]]["score"])
+
+        champion = None
+        incomparable_candidate = None
+        if candidates:
+            delta = None
+            if not baseline:
+                best = choose(candidates)
+                status, note = "no_baseline", {"en": "No baseline", "zh": "暂无基线"}
+            else:
+                challengers = [n for n in candidates if n["id"] != baseline["id"]]
+                comparisons = {n["id"]: compare_two_nodes(n, baseline, comp_map) for n in challengers}
+                comparable = [n for n in challengers if comparisons[n["id"]]["comparable"]]
+                if not challengers:
+                    best, status = baseline, "baseline_only"
+                    note = {"en": "Baseline only (no completed challengers yet)", "zh": "当前仅有基线（尚无已完赛对比实验）"}
+                elif not comparable:
+                    best_raw = choose(challengers)
+                    incomparable_candidate = {
+                        **summary(best_raw),
+                        "comparability_status": "incomparable",
+                        "comparability_note": comparisons[best_raw["id"]]["blockers"][0],
+                    }
+                else:
+                    challenger = choose(comparable)
+                    best = choose([challenger, baseline]) if baseline in candidates else challenger
+                    cautions = comparisons[challenger["id"]]["cautions"]
+                    status = "caution" if cautions else "verified_comparable"
+                    if best is baseline:
+                        note = {"en": "Baseline leads among comparable runs", "zh": "在同口径可比实验中基线领先"}
+                    else:
+                        note = cautions[0] if cautions else {"en": "Comparable with baseline", "zh": "与基线可比"}
+                        base_score = comp_map[baseline["id"]]["score"]
+                        if base_score is not None:
+                            unit = " pp" if primary["kind"] == "ratio" or primary["unit"] == "%" else primary["unit"]
+                            delta = f"{comp_map[best['id']]['score'] - base_score:+.4g}{unit}"
+            if incomparable_candidate is None:
+                champion = summary(best)
+                champion.update(comparability_status=status, comparability_note=note, delta_text=delta)
+
+        running = [n for n in eligible if comp_map[n["id"]]["status"] == "running"]
+        active = [q for q in queues if q.get("status") == "running"]
+        queue_fields = ("queue_id", "current_task", "progress_done", "progress_total")
+        executive_summary = {
+            "p0_question": north_star.get("p0_question"), "baseline": summary(baseline) if baseline else None,
+            "champion": champion,
+            "incomparable_candidate": incomparable_candidate,
+            "running": {"node_count": len(running), "queue_count": len(active),
+                        "first_node": summary(running[0]) if running else None,
+                        "first_queue": {k: active[0].get(k) for k in queue_fields} if active else None},
+            "open_directives_count": len(open_directives),
+            "open_directives": [{**d, "text": d["text"][:90]} for d in reversed(open_directives[-3:])],
+            "graveyard_count": sum(c["is_excluded"] for c in comp_map.values()),
+            "branch_counts": dict(Counter(b["status"] for b in branches)),
+        }
 
         effective_error = refresh_error
         if not effective_error and live_copy and not live_copy.get("ok", True):
@@ -548,6 +631,8 @@ class PayloadProjector:
             "rev": rev,
             "version_token": self._build_version_token(rev),
             "adapter_meta": meta,
+            "open_directives": open_directives,
+            "executive_summary": executive_summary,
             "state": {
                 "schema_version": int(state.get("schema_version") or SCHEMA_VERSION),
                 "rev": rev,
@@ -555,6 +640,7 @@ class PayloadProjector:
                 "title": state.get("title") or meta.get("title") or "Experiment Cockpit",
                 "updated_at": state.get("updated_at"),
                 "north_star": north_star,
+                "directives": directives,
                 "stages": stages,
                 "story": copy.deepcopy(state.get("story")),
                 "branches": branches,

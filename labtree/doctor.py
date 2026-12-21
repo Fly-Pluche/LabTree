@@ -5,7 +5,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any
 
-from .handoff_audit import compute_handoff_audit
+from .handoff_audit import compute_handoff_audit, is_excluded_node
 from .memory_diagnostics import compute_branch_completeness, compute_north_star_drift
 from .redact import scan_secrets, scan_shell_corruption
 from .schema import _parent_chain_reaches
@@ -109,12 +109,11 @@ def diagnose(store: CockpitStore) -> dict[str, Any]:
         if not isinstance(b, dict) or not b.get("id"):
             continue
         bid = str(b["id"])
-        pid = b.get("parent_id")
-        if pid:
-            if str(pid) not in by_id:
+        for pid in b["parent_ids"]:
+            if pid not in by_id:
                 dangling_parents.append(f"{bid}->{pid}")
-            elif _parent_chain_reaches(by_id, bid, str(pid)):
-                cycles.append(bid)
+        if _parent_chain_reaches(by_id, bid, b["parent_ids"]):
+            cycles.append(bid)
     if dangling_parents or cycles:
         parts = []
         if dangling_parents:
@@ -123,7 +122,7 @@ def diagnose(store: CockpitStore) -> dict[str, Any]:
             parts.append(f"cycles involving: {', '.join(cycles[:5])}")
         _add("branch_dag", "error", "; ".join(parts))
     else:
-        _add("branch_dag", "ok", "Acyclic tree with valid parent links")
+        _add("branch_dag", "ok", "Acyclic graph with valid parent links")
 
     # Dangling node refs in branches
     dangling_nodes: list[str] = []
@@ -253,8 +252,8 @@ def diagnose(store: CockpitStore) -> dict[str, Any]:
             node_by_id[str(nid)]
             for nid in (b.get("node_ids") or [])
             if str(nid) in node_by_id
-            and not node_by_id[str(nid)].get("is_graveyard")
-            and node_by_id[str(nid)].get("status") != "invalidated"
+            and node_by_id[str(nid)].get("tier") != "raw"
+            and not is_excluded_node(node_by_id[str(nid)])
         ]
         sweep_ns = [
             nd for nd in active_ns

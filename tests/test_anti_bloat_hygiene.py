@@ -76,6 +76,32 @@ class AntiBloatHygieneTests(unittest.TestCase):
         self.assertEqual(checks["metric_readability"]["status"], "warn")
         self.assertEqual(checks["label_hygiene"]["status"], "warn")
 
+    def test_withdrawn_milestone_is_excluded_from_bloat(self) -> None:
+        store = CockpitStore(self.exp_dir)
+        store.log_run({"branch_id": "b", "id": "old", "status": "withdrawn"})
+        for i in range(12):
+            result = store.log_run({"branch_id": "b", "id": f"run{i}"}, include_data=False)
+        checks = {c["name"]: c for c in store.diagnose()["checks"]}
+        self.assertEqual(checks["branch_bloat"]["status"], "ok")
+        self.assertNotIn("active milestones", str(result.get("warnings")))
+
+    def test_raw_tier_is_excluded_from_bloat_and_ingest_cap(self) -> None:
+        store = CockpitStore(self.exp_dir)
+        store.create_branch({"id": "b", "title": "Sweep"})
+        for i in range(14):
+            res = store.log_run({"branch_id": "b", "id": f"trial_{1797440000+i}", "tier": "raw"}, include_data=False)
+            self.assertNotIn("warnings", res)
+        checks = {c["name"]: c for c in store.diagnose()["checks"]}
+        self.assertEqual(checks["branch_bloat"]["status"], "ok")
+        worker = AutoIngestWorker(store, auto_adopt=True, max_branch_nodes=2, overflow_tier="raw")
+        for batch in (["first"], ["second", "third"], ["fourth"], ["last"]):
+            items = [{"id": name, "metrics": {"val": 1}} for name in batch]
+            store.live_path.write_text(json.dumps({"discovered_nodes": items}))
+            self.assertEqual(worker._maybe_auto_adopt("b"), len(batch))
+        adopted = store.read_state()["nodes"][-5:]
+        self.assertEqual([n["tier"] for n in adopted], ["milestone", "raw", "raw", "milestone", "raw"])
+        self.assertTrue(all(n["fact_sealed"] for n in adopted))
+
     def test_auto_ingest_respects_max_branch_nodes_cap(self) -> None:
         runs_dir = self.tmp / "runs"
         runs_dir.mkdir()

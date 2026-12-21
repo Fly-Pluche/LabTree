@@ -39,7 +39,7 @@ def _init_project(args: argparse.Namespace) -> int:
     project_name = (args.project or repo_root.name or "project").strip()
     title = (args.title or f"{project_name} · Experiment Branch Tree").strip()
     adapter_name = str(args.adapter or "local_json").strip()
-    detail_level = str(getattr(args, "detail_level", "full") or "full").strip().lower()
+    detail_level = str(getattr(args, "detail_level", "lite") or "lite").strip().lower()
     detail_level = "lite" if detail_level == "lite" else "full"
     ui_lang = str(getattr(args, "ui_lang", "en") or "en").strip().lower()
     if ui_lang not in ("en", "zh"):
