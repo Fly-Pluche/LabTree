@@ -284,6 +284,8 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 self.assertEqual(cards.count(), 3)
                 self.assertEqual(details.locator(".report-card").count(), 7)
                 page.click("#tab-btn-tree")
+                page.click("#btn-mode-harness")
+                page.wait_for_selector("body.mode-harness")
                 main = page.locator('.branch-card[data-branch-id="main"]')
                 for density in ("bird", "compact", "detailed"):
                     page.evaluate("density => { LT.ui.cardDensity = density; LT.renderTreeTab(); }", density)
@@ -528,6 +530,8 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 "project_uid": "uid-second-1234",
             }))
             page.goto(self.base_url, wait_until="networkidle")
+            page.click("#btn-mode-harness")
+            page.wait_for_selector("body.mode-harness")
             page.fill("#branch-search-input", "demo_summary")
             page.wait_for_selector(".branch-card .report-chip")
             page.click("#btn-hub-switcher")
@@ -570,7 +574,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             page.on("console", lambda msg: errors.append(f"console.{msg.type}: {msg.text}") if msg.type == "error" else None)
 
             page.route("**/api/projects", lambda route: route.fulfill(json={"ok": False}))
-            page.goto(self.base_url, wait_until="networkidle")
+            page.goto(self.base_url + "/?view=harness", wait_until="networkidle")
             page.wait_for_selector(".branch-card")
 
             # B5 / M8: English [Finding] specifically renders as a finding-tag, while [Codex:s1] stays raw
@@ -761,6 +765,8 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         # Unmocked startup hits real /api/projects and renders Alpha + Beta
                         page.goto(base, wait_until="networkidle")
                         page.wait_for_selector(".branch-card")
+                        page.click("#btn-mode-harness")
+                        page.wait_for_selector("body.mode-harness")
                         self.assertTrue(page.locator("body.is-readonly-ui").count())
                         self.assertTrue(page.locator("#hub-project-switcher").is_visible())
                         self.assertIn("Alpha Hub Cockpit", page.locator("#btn-hub-switcher").inner_text())
@@ -870,6 +876,290 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                     thread.join(timeout=3)
                 self.assertEqual(errors, [], f"Unexpected live hub browser errors: {errors}")
                 self.assertEqual(failed_http, [], f"Unexpected live hub HTTP errors: {failed_http}")
+        finally:
+            shutil.rmtree(hub_tmp, ignore_errors=True)
+
+    def test_dual_view_raw_folding_paired_diff_and_cross_project_directive_guard(self) -> None:
+        hub_tmp = Path(tempfile.mkdtemp(prefix="labtree-dual-e2e-"))
+        reg_path = hub_tmp / "registry.json"
+        try:
+            repo_a = hub_tmp / "proj_a"
+            exp_a = repo_a / ".experiments"
+            exp_a.mkdir(parents=True)
+            (repo_a / "runs").mkdir(parents=True)
+            (repo_a / "runs" / "eval_v1.jsonl").write_text('{"id":"q1"}\n{"id":"q2"}\n', encoding="utf-8")
+            (repo_a / "runs" / "base_items.json").write_text(
+                json.dumps([
+                    {"id": "q1", "passed": True},
+                    {"id": "q2", "passed": True},
+                    {"id": "q3", "passed": False},
+                    {"id": "q4", "passed": False},
+                    {"id": "q5", "passed": False},
+                    {"id": "q6", "passed": False},
+                ]),
+                encoding="utf-8",
+            )
+            (repo_a / "runs" / "cand_items.json").write_text(
+                json.dumps([
+                    {"id": "q1", "passed": True},
+                    {"id": "q2", "passed": True},
+                    {"id": "q3", "passed": False},
+                    {"id": "q4", "passed": True},
+                    {"id": "q5", "passed": True},
+                    {"id": "q6", "passed": True},
+                ]),
+                encoding="utf-8",
+            )
+            atomic_write_json(
+                exp_a / "project.json",
+                {
+                    "project": "DualProjA",
+                    "title": "Dual View Project A",
+                    "ui_lang": "en",
+                    "read_only_ui": True,
+                    "small_sample_threshold": 5,
+                },
+            )
+            store_a = CockpitStore(exp_a)
+            store_a.create_branch({"id": "br_root", "title": "Root Baseline", "status": "completed", "priority": "P0"})
+            store_a.create_branch({"id": "br_aux", "title": "Aux Prior", "status": "completed"})
+            store_a.create_branch({
+                "id": "br_merge",
+                "title": "Merged Fusion Route",
+                "parent_ids": ["br_root", "br_aux"],
+                "status": "completed",
+                "priority": "P0",
+                "takeaway": "Fusion improved milestone pass rate cleanly.",
+            })
+            store_a.log_run({
+                "id": "M_BASE",
+                "plain_name": "Milestone Base",
+                "branch_id": "br_merge",
+                "status": "completed",
+                "is_baseline": True,
+                "cohort": "eval-v1",
+                "eval_scope": "full",
+                "eval_mode": "real",
+                "eval_method": "unit-suite",
+                "budget": "1x GPU",
+                "git_commit": "abc1234",
+                "git_dirty": False,
+                "git_diff_status": "clean",
+                "dataset_path": "runs/eval_v1.jsonl",
+                "item_results_path": "runs/base_items.json",
+                "metrics": {"passed": 2, "total": 6, "completed": 6},
+                "auto_git": False,
+            })
+            store_a.log_run({
+                "id": "M_CAND",
+                "plain_name": "Milestone Candidate",
+                "branch_id": "br_merge",
+                "status": "completed",
+                "control_id": "M_BASE",
+                "cohort": "eval-v1",
+                "eval_scope": "full",
+                "eval_mode": "real",
+                "eval_method": "unit-suite",
+                "budget": "1x GPU",
+                "git_commit": "abc1234",
+                "git_dirty": True,
+                "git_diff_status": "ok",
+                "git_diff_hash": "abcdef1234567890",
+                "dataset_path": "runs/eval_v1.jsonl",
+                "item_results_path": "runs/cand_items.json",
+                "metrics": {"passed": 5, "total": 6, "completed": 6},
+                "auto_git": False,
+            })
+            # Mutate sealed terminal metric on M_CAND so fact_mutated audit triggers
+            store_a.update_node({
+                "action": "update",
+                "id": "M_CAND",
+                "metrics": {"passed": 5, "total": 6, "completed": 6, "note_score": 0.99},
+            })
+            # Log two higher-scoring raw sweep runs on br_merge
+            for rid, passed_n in (("RAW_1", 6), ("RAW_2", 6)):
+                store_a.log_run({
+                    "id": rid,
+                    "plain_name": f"Raw Sweep {rid}",
+                    "branch_id": "br_merge",
+                    "tier": "raw",
+                    "status": "completed",
+                    "cohort": "eval-v1",
+                    "metrics": {"passed": passed_n, "total": 6, "completed": 6},
+                    "auto_git": False,
+                })
+
+            repo_b = hub_tmp / "proj_b"
+            exp_b = repo_b / ".experiments"
+            exp_b.mkdir(parents=True)
+            atomic_write_json(exp_b / "project.json", {"project": "DualProjB", "title": "Dual View Project B", "ui_lang": "en", "read_only_ui": True})
+            store_b = CockpitStore(exp_b)
+            store_b.create_branch({"id": "br_b_only", "title": "Beta Route", "status": "planned"})
+
+            with patch.dict(os.environ, {"LABTREE_REGISTRY_PATH": str(reg_path)}):
+                entry_a = register_project(exp_a, registry_path=reg_path)
+                entry_b = register_project(exp_b, registry_path=reg_path)
+                srv, port = create_server(exp_a, host="127.0.0.1", port=0, hub=True, registry_path=reg_path)
+                thread = threading.Thread(target=srv.serve_forever, daemon=True)
+                thread.start()
+                base = f"http://127.0.0.1:{port}"
+                errors: list[str] = []
+                try:
+                    with sync_playwright() as pw:
+                        browser = _launch_browser(pw)
+                        ctx = browser.new_context(viewport={"width": 1440, "height": 900})
+                        page = ctx.new_page()
+                        page.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+                        page.on("console", lambda m: errors.append(f"console.{m.type}: {m.text}") if m.type == "error" else None)
+
+                        page.goto(base, wait_until="networkidle")
+                        page.wait_for_selector('.branch-card.is-human[data-branch-id="br_merge"]')
+                        merge_card = page.locator('.branch-card.is-human[data-branch-id="br_merge"]')
+                        card_txt = merge_card.inner_text()
+                        self.assertIn("⊕", merge_card.locator(".merge-parent-chip").first.inner_text())
+                        self.assertIn("Aux Prior", card_txt)
+                        self.assertIn("+2 raw", card_txt)
+                        self.assertNotIn("RAW_2", card_txt)
+                        self.assertNotIn("6/6", card_txt)
+
+                        # Open Human branch drawer -> raw runs folded; toggle language ZH -> EN re-renders drawer with 0 CJK
+                        merge_card.locator(".bc-title").click()
+                        page.wait_for_selector("#drawer.open")
+                        drawer_txt = page.locator("#drawer-content").inner_text()
+                        self.assertIn("+2 raw hidden", drawer_txt.lower())
+                        self.assertNotIn("RAW_1", drawer_txt)
+                        page.keyboard.press("l")
+                        page.wait_for_function("document.documentElement.lang === 'zh-CN'")
+                        self.assertIn("里程碑结果", page.locator("#drawer-content").inner_text())
+                        page.keyboard.press("l")
+                        page.wait_for_function("document.documentElement.lang === 'en'")
+                        self.assertNotRegex(page.locator("#drawer").inner_text(), r"[\u4e00-\u9fff]")
+                        page.click("#drawer-close")
+
+                        # Switch to Harness Mode -> Bird & Detailed both render merge chip + raw pill; Node drawers show physical fingerprints
+                        page.click("#btn-mode-harness")
+                        page.wait_for_selector("body.mode-harness")
+                        for dens in ("bird", "detailed"):
+                            page.evaluate("d => { LT.ui.cardDensity = d; LT.renderTreeTab(); }", dens)
+                            h_card = page.locator('.branch-card[data-branch-id="br_merge"]')
+                            self.assertIn("⊕", h_card.locator(".merge-parent-chip").first.inner_text())
+                            self.assertIn("Aux Prior", h_card.inner_text())
+                            self.assertIn("+2 raw", h_card.inner_text())
+                        page.evaluate("LT.openNodeDrawer('M_BASE')")
+                        page.wait_for_selector("#drawer.open")
+                        base_nd_txt = page.locator("#drawer-content").inner_text()
+                        self.assertIn("diff:clean", base_nd_txt)
+                        self.assertIn("data:", base_nd_txt)
+                        self.assertIn("Fact Sealed", base_nd_txt)
+                        page.evaluate("LT.openNodeDrawer('M_CAND')")
+                        page.wait_for_selector("#drawer.open")
+                        cand_nd_txt = page.locator("#drawer-content").inner_text()
+                        self.assertIn("diff:ok · abcdef1234", cand_nd_txt)
+                        self.assertIn("Fact Mutated", cand_nd_txt)
+                        page.click("#drawer-close")
+
+                        # Compare Tab in Human Mode: raw hidden by default, toggle Show Raw (+2) works
+                        page.click("#btn-mode-human")
+                        page.wait_for_selector("body.mode-human")
+                        page.click("#tab-btn-compare")
+                        page.wait_for_selector("#scorecard-body tr")
+                        self.assertEqual(page.locator("#scorecard-body tr[data-node-id]").count(), 2)
+                        page.click("#btn-toggle-raw-runs")
+                        self.assertEqual(page.locator("#scorecard-body tr[data-node-id]").count(), 4)
+                        page.click("#btn-toggle-raw-runs")
+                        self.assertEqual(page.locator("#scorecard-body tr[data-node-id]").count(), 2)
+
+                        # Live 2-Run Paired Item Diff + Fact Seal table + out-of-order response protection
+                        page.locator('.sc-diff-cb[data-diff-node="M_BASE"]').check()
+                        page.locator('.sc-diff-cb[data-diff-node="M_CAND"]').check()
+                        page.wait_for_selector("#paired-diff-slot .paired-diff-head", timeout=5000)
+                        pd_txt = page.locator("#paired-diff-slot").inner_text()
+                        self.assertIn("McNemar exact", pd_txt)
+                        self.assertIn("p=0.2500", pd_txt)
+                        self.assertIn("+50.00 pp", pd_txt)
+                        self.assertIn("+3", pd_txt)
+                        self.assertIn("q4", pd_txt)
+                        diff_txt = page.locator("#compare-diff-panel").inner_text()
+                        self.assertIn("Sealed", diff_txt)
+                        self.assertIn("Mutated", diff_txt)
+
+                        # Simulate out-of-order paired diff responses for the exact same (M_BASE, M_CAND) pair
+                        page.evaluate("""() => {
+                            const origFetch = window.fetch.bind(window);
+                            let callNum = 0;
+                            window.__releaseFirstPaired = null;
+                            window.__origFetchForPaired = origFetch;
+                            window.fetch = (url, opts) => {
+                                if (String(url).includes('/api/diff/paired')) {
+                                    callNum += 1;
+                                    if (callNum === 1) {
+                                        return new Promise((resolve) => {
+                                            window.__releaseFirstPaired = () => resolve(new Response(JSON.stringify({
+                                                ok: true, shared_items: 6, both_pass: 2, both_fail: 3,
+                                                b_only_pass: 1, a_only_pass: 0, delta: 1 / 6,
+                                                test_kind: 'mcnemar_exact', p_value: 1.0,
+                                                fixed_ids: ['STALE_ID'], regressed_ids: [],
+                                                comparability_blocked: false, file_drifted: false,
+                                            }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                                        });
+                                    }
+                                    return Promise.resolve(new Response(JSON.stringify({
+                                        ok: true, shared_items: 6, both_pass: 2, both_fail: 1,
+                                        b_only_pass: 3, a_only_pass: 0, delta: 0.5,
+                                        test_kind: 'mcnemar_exact', p_value: 0.25,
+                                        fixed_ids: ['FRESH_Q4'], regressed_ids: [],
+                                        comparability_blocked: false, file_drifted: false,
+                                    }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+                                }
+                                return origFetch(url, opts);
+                            };
+                            LT.renderCompareDiffPanel();
+                            LT.renderCompareDiffPanel();
+                        }""")
+                        page.wait_for_function("document.querySelector('#paired-diff-slot')?.innerText.includes('FRESH_Q4')", timeout=5000)
+                        page.evaluate("() => { if (window.__releaseFirstPaired) window.__releaseFirstPaired(); window.fetch = window.__origFetchForPaired; }")
+                        page.wait_for_timeout(120)
+                        final_pd_txt = page.locator("#paired-diff-slot").inner_text()
+                        self.assertIn("FRESH_Q4", final_pd_txt)
+                        self.assertNotIn("STALE_ID", final_pd_txt)
+
+                        # Cross-project Directive Modal isolation: switching closes modal AND stale form submit is blocked
+                        page.click("#tab-btn-tree")
+                        page.locator('#exec-decision-strip [data-directive-open="project"]').click()
+                        page.wait_for_selector("#directive-modal-backdrop.open")
+                        page.fill("#directive-text-input", "Must not leak to Project B")
+                        page.evaluate(f"() => LT.switchProject('{entry_b['slug']}')")
+                        page.wait_for_selector('.branch-card[data-branch-id="br_b_only"]', timeout=5000)
+                        self.assertEqual(page.locator("#directive-modal-backdrop.open").count(), 0)
+                        page.evaluate("() => document.getElementById('directive-modal-form').requestSubmit()")
+                        page.wait_for_timeout(120)
+                        self.assertEqual(store_b.read_state().get("directives", []), [])
+
+                        # Offline static snapshot: Compare 2-run diff makes 0 network requests
+                        out_html, _ = export_static_html(store_a)
+                        snap_file = hub_tmp / "proj_a_snapshot.html"
+                        snap_file.write_text(out_html, encoding="utf-8")
+                        page2 = ctx.new_page()
+                        snap_net: list[str] = []
+                        snap_errs: list[str] = []
+                        page2.on("pageerror", lambda e: snap_errs.append(str(e)))
+                        page2.on("console", lambda m: snap_errs.append(m.text) if m.type == "error" else None)
+                        page2.on("request", lambda req: snap_net.append(req.url) if req.url.startswith(("http://", "https://")) else None)
+                        page2.goto(snap_file.as_uri(), wait_until="load")
+                        page2.click("#tab-btn-compare")
+                        page2.locator('.sc-diff-cb[data-diff-node="M_BASE"]').check()
+                        page2.locator('.sc-diff-cb[data-diff-node="M_CAND"]').check()
+                        page2.wait_for_selector("#compare-diff-panel")
+                        self.assertEqual(page2.locator("#paired-diff-slot").count(), 0)
+                        self.assertEqual(snap_net, [])
+                        self.assertEqual(snap_errs, [])
+
+                        browser.close()
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+                    thread.join(timeout=3)
+                self.assertEqual(errors, [], f"Unexpected dual-view browser errors: {errors}")
         finally:
             shutil.rmtree(hub_tmp, ignore_errors=True)
 

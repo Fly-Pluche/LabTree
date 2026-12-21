@@ -605,6 +605,28 @@ class HandoffBrowserE2ETests(unittest.TestCase):
             page.on("pageerror", lambda e: errors.append(str(e)))
             page.goto(url, wait_until="networkidle")
 
+            # Default landing is Human Decision View: tree first, hides heavy handoff/ops chrome, reconciles conflicted branch status
+            self.assertEqual(page.locator("body.mode-human").count(), 1)
+            self.assertTrue(page.locator("#view-tree.active").is_visible())
+            self.assertTrue(page.locator("#exec-decision-strip").is_visible())
+            self.assertEqual(page.locator("#truth-sync-banner-compact:visible, #tab-btn-ops:visible").count(), 0)
+            conflict_card_txt = page.locator('.branch-card.is-human[data-branch-id="br_quant"]').inner_text()
+            self.assertNotIn("Planned", conflict_card_txt)
+            self.assertNotIn("未进行", conflict_card_txt)
+
+            # In Human Overview tab, handoff/conflict/gaps/ops/brief noise stay genuinely absent
+            page.locator("#tab-btn-overview").click()
+            self.assertTrue(page.locator("#view-overview.active").is_visible())
+            self.assertEqual(
+                page.locator("#truth-sync-banner, #handoff-action-panel, #handoff-gaps-panel, [data-ov-jump='ops'], #btn-ov-brief").count(),
+                0,
+            )
+
+            # Direct load in Harness Mode (?view=harness) honors default_tab="overview" automatically without manual tab click
+            page.goto(url + "?view=harness", wait_until="networkidle")
+            self.assertEqual(page.locator("body.mode-harness").count(), 1)
+            self.assertTrue(page.locator("#view-overview.active").is_visible())
+
             # Read-only by default, Overview shows Truth-Sync conflict banner, Latest != Recommended, Next Actions & Gaps
             self.assertTrue(page.locator("#truth-sync-banner").is_visible())
             self.assertIn("2026-12-10T10:00:00Z", page.locator("#truth-sync-banner").inner_text())

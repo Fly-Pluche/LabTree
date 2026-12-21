@@ -74,6 +74,149 @@ class TestBrowserE2E(unittest.TestCase):
             self.assertEqual(tb_audit["overlaps"], [], f"Topbar overlap at {vw}x{vh}: {tb_audit}")
         page.set_viewport_size({"width": 1440, "height": 900})
 
+    def test_human_decision_view_directives_and_dual_mode_switch(self) -> None:
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            context = browser.new_context(viewport={"width": 1440, "height": 900})
+            page = context.new_page()
+
+            console_errors: list[str] = []
+            page_errors: list[str] = []
+            failed_http: list[str] = []
+            page.on("console", lambda m: console_errors.append(m.text) if m.type == "error" else None)
+            page.on("pageerror", lambda e: page_errors.append(str(e)))
+            page.on("response", lambda r: failed_http.append(f"{r.status} {r.url}") if r.status >= 400 else None)
+
+            page.goto(self.url, wait_until="networkidle")
+            page.wait_for_selector(".branch-card.is-human")
+
+            # 1. Default landing is Human Decision View: minimal chrome, zero diagnostics/ops/edit noise
+            self.assertEqual(page.locator("body.mode-human").count(), 1)
+            self.assertEqual(page.locator("body.is-readonly-ui").count(), 1)
+            self.assertTrue(page.locator("#view-tree.active").is_visible())
+            self.assertTrue(page.locator("#exec-decision-strip").is_visible())
+            for hidden_sel in (
+                "#tree-diag-panel",
+                "#btn-toggle-diag:visible",
+                "#tab-btn-ops:visible",
+                "#btn-toggle-edit-mode:visible",
+                "#btn-top-new-branch:visible",
+                "#btn-sessions:visible",
+            ):
+                self.assertEqual(page.locator(hidden_sel).count(), 0, f"Should be hidden in Human Mode: {hidden_sel}")
+            self._audit_topbar(page)
+
+            # EN mode: zero CJK in topbar and Human Tree view
+            cjk_re = re.compile(r"[\u4e00-\u9fff]")
+            self.assertIsNone(cjk_re.search(page.locator(".topbar").inner_text()), "Unexpected CJK in Human topbar")
+            self.assertIsNone(cjk_re.search(page.locator("#view-tree").inner_text()), "Unexpected CJK in Human tree")
+
+            # Human Mode blocks Harness-only hotkeys (d, m, 3, n, c, h)
+            for key in ("d", "m", "3", "n", "c", "h"):
+                page.keyboard.press(key)
+                page.wait_for_timeout(40)
+            self.assertEqual(page.locator("#tree-diag-panel").count(), 0)
+            self.assertFalse(page.evaluate("Boolean(LT.ui.diagOpen)"))
+            self.assertEqual(page.locator("#drawer.open").count(), 0)
+            self.assertEqual(page.locator("#brief-modal-backdrop.open").count(), 0)
+            self.assertTrue(page.locator("#view-tree.active").is_visible())
+
+            # 2. Read-only directive write exception works; non-directive mutations stay strictly blocked (even with allowInReadOnly)
+            blocked_res = page.evaluate("() => LT.postJson('/api/branch/create', { title: 'BlockedInRO' })")
+            blocked_bypass = page.evaluate(
+                "() => LT.postJson('/api/branch/create', { title: 'BlockedBypass' }, { allowInReadOnly: true })"
+            )
+            self.assertIsNone(blocked_res)
+            self.assertIsNone(blocked_bypass)
+            self.assertFalse(
+                any(b.get("title") in ("BlockedInRO", "BlockedBypass") for b in self.srv.store.read_state()["branches"])
+            )
+
+            # 1-click Approve directive on first branch card (while read_only_ui=true!)
+            page.locator('.branch-card.is-human [data-directive-quick="approve"]').first.click()
+            page.wait_for_function(
+                "document.querySelector('#exec-decision-strip')?.innerText.includes('1 open')",
+                timeout=5000,
+            )
+            dirs_after_1 = self.srv.store.read_state().get("directives") or []
+            self.assertEqual(len(dirs_after_1), 1)
+            self.assertEqual(dirs_after_1[0]["kind"], "approve")
+            self.assertIn("Human Directives", self.srv.store.brief())
+
+            # Project-level directive modal submission + zero CJK check
+            page.locator('#exec-decision-strip [data-directive-open="project"]').click()
+            page.wait_for_selector("#directive-modal-backdrop.open")
+            self.assertIsNone(cjk_re.search(page.locator("#directive-modal-backdrop").inner_text()), "Unexpected CJK in Directive Modal")
+            page.fill("#directive-text-input", "Prioritize confidence calibration next")
+            page.click("#btn-directive-submit")
+            page.wait_for_function(
+                "document.querySelector('#exec-decision-strip')?.innerText.includes('2 open')",
+                timeout=5000,
+            )
+            self.assertIn("Prioritize confidence calibration next", self.srv.store.brief())
+
+            # Human Branch Drawer & Human Node Drawer: concise + zero CJK + directives shown
+            page.locator(".branch-card.is-human .bc-title").first.click()
+            page.wait_for_selector("#drawer.open")
+            self.assertEqual(page.evaluate("LT.ui.drawerMode"), "branch")
+            self.assertEqual(page.locator("#btn-bi-edit:visible, #branch-log-run-fold:visible").count(), 0)
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in Human Branch Drawer")
+            self.assertGreaterEqual(page.locator("#drawer [data-branch-open-node]").count(), 1)
+            page.locator("#drawer [data-branch-open-node]").first.click()
+            page.wait_for_function("LT.ui.drawerMode === 'node'", timeout=5000)
+            self.assertEqual(page.locator("#btn-copy-ctx:visible").count(), 0)
+            self.assertIsNone(cjk_re.search(page.locator("#drawer").inner_text()), "Unexpected CJK in Human Node Drawer")
+            page.click("#drawer-close")
+            page.wait_for_timeout(80)
+
+            # Resolve one open directive directly from Executive Strip
+            page.locator("#exec-decision-strip [data-resolve-directive]").first.click()
+            page.wait_for_function(
+                "document.querySelector('#exec-decision-strip')?.innerText.includes('1 open')",
+                timeout=5000,
+            )
+            resolved_cnt = sum(1 for d in self.srv.store.read_state().get("directives", []) if d.get("status") == "resolved")
+            self.assertEqual(resolved_cnt, 1)
+
+            # 3. Hotkey 'v' toggles cleanly between Human and Harness views
+            page.keyboard.press("v")
+            page.wait_for_selector("body.mode-harness")
+            self.assertTrue(page.locator("#btn-toggle-edit-mode").is_visible())
+            self.assertTrue(page.locator("#tab-btn-ops").is_visible())
+            page.keyboard.press("v")
+            page.wait_for_selector("body.mode-human")
+            self.assertEqual(page.locator("#tab-btn-ops:visible").count(), 0)
+
+            # 4. Offline static HTML snapshot opens cleanly in Human Mode with 0 network requests & no write controls
+            html_str, _ = self.srv.store.export_static_html()
+            snap_file = self.tmp / "human_snapshot.html"
+            snap_file.write_text(html_str, encoding="utf-8")
+            page2 = context.new_page()
+            snap_errors: list[str] = []
+            snap_net: list[str] = []
+            page2.on("pageerror", lambda e: snap_errors.append(str(e)))
+            page2.on("console", lambda m: snap_errors.append(m.text) if m.type == "error" else None)
+            page2.on("request", lambda req: snap_net.append(req.url) if req.url.startswith(("http://", "https://")) else None)
+            page2.goto(snap_file.as_uri(), wait_until="load")
+            page2.wait_for_selector("#exec-decision-strip")
+            self.assertEqual(page2.locator("body.mode-human").count(), 1)
+            self.assertEqual(page2.locator("[data-directive-quick], [data-directive-open], [data-resolve-directive]").count(), 0)
+            self.assertEqual(snap_net, [], f"Static snapshot made external requests: {snap_net}")
+            page2.keyboard.press("v")
+            page2.wait_for_selector("body.mode-harness")
+            page2.keyboard.press("c")
+            page2.wait_for_selector("#brief-modal-backdrop.open")
+            page2.click("#brief-modal-close")
+            page2.keyboard.press("d")
+            page2.wait_for_selector("#tree-diag-panel")
+            self.assertEqual(snap_net, [], f"Static snapshot made external requests after Harness interaction: {snap_net}")
+            self.assertEqual(snap_errors, [], f"Offline snapshot errors: {snap_errors}")
+
+            self.assertEqual(console_errors, [], f"Console errors: {console_errors}")
+            self.assertEqual(page_errors, [], f"Page errors: {page_errors}")
+            self.assertEqual(failed_http, [], f"HTTP errors: {failed_http}")
+            browser.close()
+
     def test_demo_ui_v03_ux_diff_memory_log_invalidate_and_export(self) -> None:
         with sync_playwright() as pw:
             browser = _launch_browser(pw)
@@ -93,7 +236,7 @@ class TestBrowserE2E(unittest.TestCase):
                     {"slug": "other", "title": "Other", "rev": 2},
                 ],
             }))
-            page.goto(self.url, wait_until="networkidle")
+            page.goto(self.url + "?view=harness", wait_until="networkidle")
             page.wait_for_selector(".branch-card")
 
             # 1. Clean first screen: default tab = tree, diagnostics collapsed by default, zero topbar overlap
@@ -371,6 +514,8 @@ class TestBrowserE2E(unittest.TestCase):
             page2.on("pageerror", lambda e: snap_errors.append(str(e)))
             page2.on("console", lambda m: snap_errors.append(m.text) if m.type == "error" else None)
             page2.goto(snap_file.as_uri(), wait_until="networkidle")
+            page2.wait_for_selector(".branch-card")
+            page2.keyboard.press("v")
             page2.wait_for_selector(".branch-card.is-highlighted")
             self.assertTrue(page2.locator("#static-pill").is_visible())
             self.assertEqual(page2.locator("#btn-top-new-branch:visible").count(), 0)
