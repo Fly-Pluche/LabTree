@@ -2,7 +2,7 @@
 ((LT) => {
   "use strict";
 
-  const { $, BRANCH_STATUS_META, L, NODE_STATUS_META, annotateGlossaryTerms, applyTextHighlights, axisLabelById, branchStatusLabel, classifyDeltaTone, computeMomentumChain, computeStepPlanVerdict, esc, findingToText, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtSecondarySummary, fmtSecondaryVal, formatBranchChanges, formatBranchRationale, getAllPreflightWarnings, getBranchBeliefs, getBranchExecutionNotes, getBranchFindings, getBranchMap, getBranchPurpose, getBranchTakeaway, getBranches, getCoverageDiagnostics, getDiscoveredMap, getDiscoveredNodes, getEffectiveDensity, getHygieneItems, getLedgerHints, getMeta, getNodeMap, getNodes, getNorthStar, getOutcomeBadge, getRev, getSessionMap, getStory, hasOverview, hlColorOf, isDiagPanelOpen, isGraveNode, isNum, nodeStatusLabel, normBranchStatus, plainName, primaryScore, renderBranchNodePills, renderComparisonTable, renderFindingsList, renderProtocolChips, renderStepPlanGatesHtml, toggleBranchHighlight, ui } = LT;
+  const { $, BRANCH_STATUS_META, L, NODE_STATUS_META, annotateGlossaryTerms, applyTextHighlights, axisLabelById, branchStatusLabel, classifyDeltaTone, computeMomentumChain, computeStepPlanVerdict, esc, findingToText, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtSecondaryLabeled, fmtSecondarySummary, fmtSecondaryVal, formatBranchChanges, formatBranchRationale, getAllPreflightWarnings, getBaselineNode, getBranchBeliefs, getBranchExecutionNotes, getBranchFindings, getBranchMap, getBranchPurpose, getBranchTakeaway, getBranches, getCoverageDiagnostics, getDiscoveredMap, getDiscoveredNodes, getEffectiveDensity, getGlossary, getHygieneItems, getLedgerHints, getMeta, getNodeMap, getNodes, getNorthStar, getOutcomeBadge, getOverview, getRev, getSessionMap, getStory, hasOverview, hlColorOf, isDiagPanelOpen, isGraveNode, isNum, nodeStatusLabel, normBranchStatus, plainName, primaryScore, renderBranchNodePills, renderComparisonTable, renderFindingsList, renderProtocolChips, renderStepPlanGatesHtml, toggleBranchHighlight, ui } = LT;
 
   function renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap) {
     if (!isDiagPanelOpen()) return "";
@@ -665,17 +665,37 @@
         : (validRuns.length ? validRuns[validRuns.length - 1] : exclRuns[exclRuns.length - 1]);
       const sc = fmtPrimaryShort(pick);
       const badge = getOutcomeBadge(pick);
+      const meta = getMeta();
+      const pm = meta.primary_metric;
+      let deltaBadge = "";
+      if (!isExcl(pick) && !pick.is_baseline) {
+        const base = getBaselineNode();
+        const refNode = (pick.control_id && nodeMap.has(pick.control_id) && pick.control_id !== pick.id)
+          ? nodeMap.get(pick.control_id)
+          : (base && base.id !== pick.id ? base : null);
+        const pScore = primaryScore(pick);
+        const rScore = primaryScore(refNode);
+        if (refNode && pScore !== null && rScore !== null) {
+          const pairCmp = LT.checkPairComparability ? LT.checkPairComparability(pick, refNode) : { comparable: true };
+          if (pairCmp.comparable) {
+            const d = pScore - rScore;
+            const tone = Math.abs(d) < 1e-6 ? "zero" : ((pm.higher_is_better === false ? d < 0 : d > 0) ? "pos" : "neg");
+            deltaBadge = `<span class="cmp-delta ${tone} mono">${esc(fmtPrimaryDelta(d, pm))}</span>`;
+          }
+        }
+      }
+      const secTradeoff = fmtSecondarySummary(pick, 1)[0] || "";
       const exclHint = (validRuns.length && exclRuns.length)
         ? `<span class="pill pill-failed" style="font-size:9.5px;padding:1px 5px;" title="${esc(exclRuns.map((e) => `${e.id} (${fmtPrimaryShort(e)} ${e.status})`).join(", "))}">${L(`另含 ${exclRuns.length} 作废/撤回`, `+${exclRuns.length} excl`)}</span>`
         : "";
       return `
-        <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(`${plainName(pick)} · ${sc}`)}">
+        <div class="bird-kpi-line" data-inspect-branch="${esc(b.id)}" title="${esc(`${plainName(pick)} · ${sc}${secTradeoff ? ` · ${secTradeoff}` : ""}`)}">
           <span class="bird-kpi-metric mono">
             <span class="bird-kpi-label">${esc(plainName(pick))}</span>
             <span class="bird-kpi-val">${esc(sc)}</span>
           </span>
           <span style="display:inline-flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
-            <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
+            ${deltaBadge || `<span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>`}
             ${exclHint}
           </span>
         </div>`;
@@ -747,10 +767,36 @@
     const ns = getNorthStar();
     const story = getStory();
     const meta = getMeta();
-    const heroQ = (exec && exec.p0_question) || ns.p0_question || story.hero_question || meta.title || L("实验决策总览", "Research Decision Board");
+    const ov = getOverview() || {};
+    const glossary = getGlossary ? getGlossary() : [];
+    const nodeMap = getNodeMap();
+    const pm = meta.primary_metric || {};
+    const secs = Array.isArray(meta.secondary_metrics) ? meta.secondary_metrics : [];
+    const heroQ = (exec && exec.p0_question) || ns.p0_question || story.hero_question || ov.headline || meta.title || L("实验决策总览", "Research Decision Board");
+    const rawContext = String((ov.charter && ov.charter.motivation && ov.charter.motivation.headline) || ov.summary || "").trim();
+    const contextShort = (rawContext && rawContext !== heroQ)
+      ? (rawContext.length > 140 ? `${rawContext.slice(0, 139)}…` : rawContext)
+      : "";
+    const dirHint = pm.higher_is_better === false ? L("↓ 越低越好", "↓ Lower is better") : L("↑ 越高越好", "↑ Higher is better");
+    let rawPmDesc = String(pm.description || "").trim();
+    if (!rawPmDesc && glossary.length && pm.label) {
+      const needle = String(pm.label).trim().toLowerCase();
+      const match = glossary.find((g) => {
+        if (!g) return false;
+        const term = String(g.term || "").trim().toLowerCase();
+        if (term === needle || term.startsWith(`${needle} `) || term.startsWith(`${needle}/`) || term.startsWith(`${needle} /`)) return true;
+        return Array.isArray(g.aliases) && g.aliases.some((a) => String(a || "").trim().toLowerCase() === needle);
+      });
+      if (match) rawPmDesc = String(match.short || match.full || "").trim();
+    }
+    const pmDescShort = rawPmDesc ? (rawPmDesc.length > 220 ? `${rawPmDesc.slice(0, 219)}…` : rawPmDesc) : "";
+    const secLabelList = secs.slice(0, 3).map((s) => s.label || s.key).filter(Boolean);
+
     const champ = exec && exec.champion;
     const candidate = !champ && exec && exec.incomparable_candidate;
     const cardNode = champ || candidate;
+    const fullCardNode = cardNode ? nodeMap.get(cardNode.id) : null;
+    const cardSecSummary = fullCardNode ? fmtSecondaryLabeled(fullCardNode, 2) : [];
     const base = exec && exec.baseline;
     const running = (exec && exec.running) || { node_count: 0, queue_count: 0 };
     const fullOpenDirs = LT.getOpenDirectives ? [...LT.getOpenDirectives()].reverse() : [];
@@ -763,6 +809,7 @@
 
     let champBadge = "";
     let champSub = "";
+    let champCautionNote = "";
     if (cardNode) {
       const st = cardNode.comparability_status || "no_baseline";
       const noteObj = cardNode.comparability_note || {};
@@ -773,6 +820,7 @@
         champBadge = `<span class="pill pill-done" title="${esc(noteTxt)}">✓ ${L("同口径可信", "Comparable")}</span>`;
       } else if (st === "caution") {
         champBadge = `<span class="pill pill-queued" title="${esc(noteTxt)}">⚠ ${L("需核条件", "Caution")}</span>`;
+        if (noteTxt) champCautionNote = noteTxt;
       } else if (st === "baseline_only") {
         champBadge = `<span class="pill pill-muted">${L("仅基线", "Baseline Only")}</span>`;
       } else {
@@ -783,8 +831,9 @@
         : noteTxt;
     }
 
-    const runFirst = running.first_queue || running.first_node;
     const runTotal = (running.queue_count || 0) + (running.node_count || 0);
+    let runCardTitle = `⚡ ${L("进行中", "In Flight")}`;
+    let runPillHtml = `<span class="pill ${runTotal > 0 ? "pill-running" : "pill-muted"} mono">${runTotal > 0 ? L(`${runTotal} 项运行中`, `${runTotal} active`) : L("空闲", "Idle")}</span>`;
     let runBody = `<div class="exec-empty">${L("当前无运行中实验", "No active runs right now")}</div>`;
     if (running.first_queue) {
       const q = running.first_queue;
@@ -797,6 +846,29 @@
     } else if (running.first_node) {
       const rn = running.first_node;
       runBody = `<div class="exec-main-val" data-open-node="${esc(rn.id)}" style="cursor:pointer;">${esc(rn.title || rn.id)} <span class="mono" style="color:var(--pill-run-text);">${esc(rn.metric_text || "")}</span></div>`;
+    } else {
+      const isExcl = (n) => LT.isExcludedNode ? LT.isExcludedNode(n) : isGraveNode(n);
+      const doneMilestones = getNodes()
+        .map((n, idx) => ({ n, idx }))
+        .filter(({ n }) => n && !isExcl(n) && n.tier !== "raw" && (n.status === "completed" || n.status === "done") && fmtPrimaryShort(n) !== "—");
+      if (doneMilestones.length) {
+        doneMilestones.sort((a, b) => {
+          const ta = String(a.n.timestamp || a.n.updated_at || "");
+          const tb = String(b.n.timestamp || b.n.updated_at || "");
+          if (ta !== tb) return tb.localeCompare(ta);
+          return b.idx - a.idx;
+        });
+        const latest = doneMilestones[0].n;
+        const latestSecs = fmtSecondaryLabeled(latest, 2);
+        runCardTitle = `🆕 ${L("最新产出", "Latest Result")}`;
+        runPillHtml = `<span class="pill pill-muted">${L("无运行中任务", "Idle")}</span>`;
+        runBody = `
+          <div class="exec-main-val" data-open-node="${esc(latest.id)}" style="cursor:pointer;">
+            <span class="mono" style="font-weight:700;color:var(--text-strong);">${esc(fmtPrimaryShort(latest))}</span>
+            <span class="exec-champ-name">${esc(plainName(latest))}</span>
+          </div>
+          ${latestSecs.length ? `<div class="exec-sec-row mono">${latestSecs.map((s) => `<span class="exec-sec-chip">${esc(s)}</span>`).join("")}</div>` : ""}`;
+      }
     }
 
     const dirKindIcon = { approve: "👍", park: "⏸", reject: "✕", note: "💬" };
@@ -826,10 +898,22 @@
       <section class="exec-strip" id="exec-decision-strip">
         <div class="exec-head">
           <div class="exec-head-left">
-            <span class="hero-eyebrow">${L("🎯 当前研究决策", "🎯 RESEARCH DECISION")}</span>
+            <span class="hero-eyebrow">${L("🎯 实验报表速览（零背景导读）", "🎯 RESEARCH BRIEF & DECISION BOARD")}</span>
             <h1 class="exec-question">${esc(heroQ)}</h1>
+            <div class="exec-primer">
+              ${contextShort ? `<div class="exec-context-line" title="${esc(rawContext)}">${esc(contextShort)}</div>` : ""}
+              <div class="exec-metric-primer" ${rawPmDesc ? `title="${esc(rawPmDesc)}"` : ""}>
+                <span>📊 <b>${esc(pm.label || L("主指标", "Primary Metric"))}</b> (${esc(dirHint)})</span>
+                ${pmDescShort ? `<span class="exec-primer-sep">·</span><span>${esc(pmDescShort)}</span>` : ""}
+                ${secLabelList.length ? `<span class="exec-primer-sep">·</span><span class="exec-tradeoff-group">${L("同时看：", "Trade-offs: ")}${secLabelList.map((lbl) => `<span class="exec-primer-chip">${esc(lbl)}</span>`).join("")}</span>` : ""}
+              </div>
+            </div>
           </div>
-          ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-primary" data-directive-open="project" data-directive-target="" data-directive-label="${esc(meta.project || L("项目全局", "Project"))}">💬 ${L("下达批示", "+ Directive")}</button>` : ""}
+          <div class="exec-head-actions">
+            ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview">🧭 ${L("项目背景", "Background")}</button>` : ""}
+            ${glossary.length > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-open-glossary="1">📖 ${L(`术语 (${glossary.length})`, `Glossary (${glossary.length})`)}</button>` : ""}
+            ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-primary" data-directive-open="project" data-directive-target="" data-directive-label="${esc(meta.project || L("项目全局", "Project"))}">💬 ${L("下达批示", "+ Directive")}</button>` : ""}
+          </div>
         </div>
         <div class="exec-grid">
           <div class="exec-card ${cardNode ? "is-clickable" : ""}" ${cardNode ? `data-open-node="${esc(cardNode.id)}"` : ""}>
@@ -840,14 +924,16 @@
             ${candidate ? `<div class="exec-main-val">${L("尚无可比胜出者", "No comparable winner yet")}</div>` : ""}
             ${cardNode ? `
               <div class="exec-main-val"><span class="mono exec-big-num">${esc(cardNode.metric_text)}</span> <span class="exec-champ-name">${esc(cardNode.title)}</span></div>
+              ${cardSecSummary.length ? `<div class="exec-sec-row mono">${cardSecSummary.map((s) => `<span class="exec-sec-chip">${esc(s)}</span>`).join("")}</div>` : ""}
               <div class="exec-sub">${esc(champSub)}</div>
+              ${champCautionNote && champCautionNote !== champSub ? `<div class="exec-caution-note">⚠ ${esc(champCautionNote)}</div>` : ""}
             ` : `<div class="exec-empty">${L("尚无已完成的里程碑实测", "No completed milestone run yet")}</div>`}
           </div>
 
           <div class="exec-card">
             <div class="exec-card-top">
-              <span class="exec-card-k">⚡ ${L("进行中", "In Flight")}</span>
-              <span class="pill ${runTotal > 0 ? "pill-running" : "pill-muted"} mono">${runTotal > 0 ? L(`${runTotal} 项运行中`, `${runTotal} active`) : L("空闲", "Idle")}</span>
+              <span class="exec-card-k">${runCardTitle}</span>
+              ${runPillHtml}
             </div>
             ${runBody}
             <div class="exec-sub">${graveCnt > 0 ? L(`🪦 ${graveCnt} 条已作废/撤回（已隔离）`, `🪦 ${graveCnt} invalidated / isolated`) : L("0 条作废记录", "0 invalidated runs")}</div>
@@ -869,6 +955,7 @@
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
     const depthCls = isFiltered ? "is-filtered" : (depth === 0 ? "depth-0" : (depth === 1 ? "depth-1" : "depth-2"));
     const isNegStatus = ["abandoned", "failed", "withdrawn", "invalidated"].includes(st);
+    const isActionable = st === "running" || st === "planned" || st === "paused";
     const isP0Main = b.priority === "P0" && !isNegStatus;
     const isIndependentRoot = depth === 0 && !b.parent_id && rootCount > 1;
     const rawCnt = Number(b.raw_node_count || 0);
@@ -878,19 +965,24 @@
     const statusPillHtml = LT.renderReconciledBranchStatusPill
       ? LT.renderReconciledBranchStatusPill(b, { short: true })
       : `<span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>`;
+    const changes = formatBranchChanges(b);
     const takeaway = getBranchTakeaway(b);
     const purpose = getBranchPurpose(b);
+    const negReason = b.withdrawal_reason || b.stop_reason || "";
     const summaryLine = takeaway ? `💡 ${takeaway}` : (purpose ? `🎯 ${purpose}` : "");
     const mergeHtml = renderMergeParentChips(b, branchMap);
     const subtreeBtn = childCount > 0
       ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ ${childCount} 子分支`, `▾ ${childCount} sub`)}</button>`
       : "";
-    const quickDirsHtml = !ui.staticMode ? `
+    const quickDirsHtml = (!ui.staticMode && isActionable) ? `
       <div class="human-dir-bar">
         <button type="button" class="hdir-btn" data-directive-quick="approve" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("批准该方向继续推进", "Approve this branch")}">👍 ${L("批准", "Approve")}</button>
         <button type="button" class="hdir-btn" data-directive-quick="park" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("暂缓该分支", "Park this branch")}">⏸ ${L("暂缓", "Park")}</button>
         <button type="button" class="hdir-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("写一条决策批注给 Agent", "Leave a note for Agent")}">💬 ${L("批注", "Note")}</button>
       </div>` : "";
+    const compactNoteBtn = (!ui.staticMode && !isActionable)
+      ? `<button type="button" class="bc-act-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("对该分支留一条批注给 Agent", "Leave a note on this branch")}">💬</button>`
+      : "";
 
     return `
       <article class="branch-card is-human status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
@@ -905,14 +997,19 @@
             ${rawCnt > 0 ? `<span class="pill pill-muted mono" title="${L("过程试验默认在人类视图折叠，切至 Harness 视图可查看全量", "Raw sweep trials collapsed in Human View")}">+${rawCnt} ${L("过程试验", "raw")}</span>` : ""}
             ${openBranchDirs.length > 0 ? `<span class="pill pill-queued mono">💬 ${openBranchDirs.length}</span>` : ""}
           </div>
-          <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}">${L("摘要", "Summary")}</button>
+          <div class="bc-top-actions">
+            ${compactNoteBtn}
+            <button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}">${L("详情", "Details")}</button>
+          </div>
         </div>
         <div class="bc-head-main" data-inspect-branch="${esc(b.id)}">
           <h2 class="bc-title">${esc(b.title || b.id)}</h2>
         </div>
+        ${changes ? `<div class="human-changes" title="${esc(changes)}">🔧 ${esc(changes)}</div>` : ""}
         ${reportChips}
         ${kpiHtml}
         ${summaryLine ? `<div class="human-summary">${esc(summaryLine)}</div>` : ""}
+        ${(isNegStatus && negReason) ? `<div class="bc-neg-reason">${esc(negReason)}</div>` : ""}
         ${quickDirsHtml}
         ${subtreeBtn}
       </article>`;
@@ -2002,12 +2099,18 @@
     container.querySelectorAll("[data-jump-tab]").forEach((btn) => {
       btn.addEventListener("click", () => LT.switchTab(btn.dataset.jumpTab));
     });
+    container.querySelectorAll("[data-open-glossary]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (LT.openGlossaryModal) LT.openGlossaryModal(true);
+      });
+    });
     container.querySelectorAll("[data-toggle-branch-hl]").forEach((btn) => {
       btn.addEventListener("click", async (e) => {
         e.stopPropagation();
         await toggleBranchHighlight(btn.dataset.toggleBranchHl);
       });
     });
+    if (heroSlot) annotateGlossaryTerms(heroSlot);
     annotateGlossaryTerms(canvasSlot);
     applyTextHighlights(canvasSlot, { tab: "tree", scope_kind: "tab", scope_id: "" });
   }

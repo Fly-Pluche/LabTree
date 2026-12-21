@@ -596,8 +596,11 @@ class PayloadProjector:
                         note = cautions[0] if cautions else {"en": "Comparable with baseline", "zh": "与基线可比"}
                         base_score = comp_map[baseline["id"]]["score"]
                         if base_score is not None:
-                            unit = " pp" if primary["kind"] == "ratio" or primary["unit"] == "%" else primary["unit"]
-                            delta = f"{comp_map[best['id']]['score'] - base_score:+.4g}{unit}"
+                            diff = comp_map[best["id"]]["score"] - base_score
+                            if primary["kind"] == "ratio" or primary["unit"] == "%":
+                                delta = f"{diff:+.1f} pp"
+                            else:
+                                delta = f"{diff:+.4g}{primary['unit']}"
             if incomparable_candidate is None:
                 champion = summary(best)
                 champion.update(comparability_status=status, comparability_note=note, delta_text=delta)

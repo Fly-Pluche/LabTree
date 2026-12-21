@@ -918,6 +918,9 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                     "ui_lang": "en",
                     "read_only_ui": True,
                     "small_sample_threshold": 5,
+                    "secondary_metrics": [
+                        {"key": "cost_usd", "label": "Cost USD", "prefix": "$", "decimals": 2, "higher_is_better": False},
+                    ],
                 },
             )
             store_a = CockpitStore(exp_a)
@@ -929,6 +932,8 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 "parent_ids": ["br_root", "br_aux"],
                 "status": "completed",
                 "priority": "P0",
+                "purpose": "Combine root baseline with auxiliary prior routing.",
+                "changes": "Enable confidence gate at step 0",
                 "takeaway": "Fusion improved milestone pass rate cleanly.",
             })
             store_a.log_run({
@@ -947,7 +952,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 "git_diff_status": "clean",
                 "dataset_path": "runs/eval_v1.jsonl",
                 "item_results_path": "runs/base_items.json",
-                "metrics": {"passed": 2, "total": 6, "completed": 6},
+                "metrics": {"passed": 2, "total": 6, "completed": 6, "cost_usd": 4.2},
                 "auto_git": False,
             })
             store_a.log_run({
@@ -967,15 +972,58 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 "git_diff_hash": "abcdef1234567890",
                 "dataset_path": "runs/eval_v1.jsonl",
                 "item_results_path": "runs/cand_items.json",
-                "metrics": {"passed": 5, "total": 6, "completed": 6},
+                "metrics": {"passed": 5, "total": 6, "completed": 6, "cost_usd": 2.1},
                 "auto_git": False,
             })
             # Mutate sealed terminal metric on M_CAND so fact_mutated audit triggers
             store_a.update_node({
                 "action": "update",
                 "id": "M_CAND",
-                "metrics": {"passed": 5, "total": 6, "completed": 6, "note_score": 0.99},
+                "metrics": {"passed": 5, "total": 6, "completed": 6, "cost_usd": 2.1, "note_score": 0.99},
             })
+            # Enrich state with glossary, keyed comparison_table, case_studies, breakdowns, failure_modes
+            raw_state_a = store_a.read_state()
+            raw_state_a["glossary"] = [
+                {"term": "Pass Rate", "short": "Share of tasks passing hidden unit tests", "desc": "Strict pass rate on eval-v1."},
+            ]
+            for br in raw_state_a["branches"]:
+                if br["id"] == "br_merge":
+                    br["comparison_table"] = {
+                        "title": "Keyed Arm Summary",
+                        "columns": [
+                            {"key": "arm", "label": "Arm"},
+                            {"key": "pass_str", "label": "Pass"},
+                            {"key": "vs_base", "label": "Delta vs Base"},
+                        ],
+                        "rows": [
+                            {"arm": "Milestone Candidate", "pass_str": "5/6 (83.3%)", "vs_base": "+50.0 pp", "highlight": True},
+                        ],
+                    }
+                    br["case_studies"] = [
+                        {
+                            "id": "case_q4_fix",
+                            "tag": "Resolved cleanly",
+                            "tone": "pos",
+                            "summary": "Confidence gate avoided premature fallback on q4.",
+                            "takeaway": "Keep step-0 calibration gate enabled.",
+                            "evidence_title": "q4 diff",
+                            "evidence_code": "+ if conf >= 0.4: route_small()",
+                        },
+                    ]
+            for nd in raw_state_a["nodes"]:
+                if nd["id"] == "M_CAND":
+                    nd["breakdowns"] = [
+                        {
+                            "title": "Difficulty Slices",
+                            "rows": [
+                                {"label": "Hard Subset", "value": "3/3 (100.0%)", "pct": 100.0, "baseline_pct": 33.3, "delta": "+66.7 pp"},
+                            ],
+                        },
+                    ]
+                    nd["failure_modes"] = [
+                        {"label": "Edge timeout on q3", "count": "1/6", "detail": "Long import loop exceeded wall-clock budget."},
+                    ]
+            atomic_write_json(exp_a / "state.json", raw_state_a)
             # Log two higher-scoring raw sweep runs on br_merge
             for rid, passed_n in (("RAW_1", 6), ("RAW_2", 6)):
                 store_a.log_run({
@@ -1014,18 +1062,29 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
 
                         page.goto(base, wait_until="networkidle")
                         page.wait_for_selector('.branch-card.is-human[data-branch-id="br_merge"]')
+                        exec_txt = page.locator("#exec-decision-strip").inner_text()
+                        self.assertIn("Share of tasks passing hidden unit tests", exec_txt)
+                        self.assertIn("Cost $2.10", exec_txt)
+                        self.assertIn("+50.0 pp", exec_txt)
+                        self.assertIn("Glossary (1)", exec_txt)
                         merge_card = page.locator('.branch-card.is-human[data-branch-id="br_merge"]')
                         card_txt = merge_card.inner_text()
                         self.assertIn("⊕", merge_card.locator(".merge-parent-chip").first.inner_text())
                         self.assertIn("Aux Prior", card_txt)
+                        self.assertIn("Enable confidence gate at step 0", card_txt)
                         self.assertIn("+2 raw", card_txt)
                         self.assertNotIn("RAW_2", card_txt)
                         self.assertNotIn("6/6", card_txt)
+                        self.assertEqual(merge_card.locator(".human-dir-bar").count(), 0)
 
-                        # Open Human branch drawer -> raw runs folded; toggle language ZH -> EN re-renders drawer with 0 CJK
+                        # Open Human branch drawer -> keyed table (no [object Object]), case_studies, raw runs folded; toggle ZH -> EN
                         merge_card.locator(".bc-title").click()
                         page.wait_for_selector("#drawer.open")
                         drawer_txt = page.locator("#drawer-content").inner_text()
+                        self.assertNotIn("[object Object]", drawer_txt)
+                        self.assertIn("Delta vs Base", drawer_txt)
+                        self.assertIn("case_q4_fix", drawer_txt)
+                        self.assertIn("Keep step-0 calibration gate enabled.", drawer_txt)
                         self.assertIn("+2 raw hidden", drawer_txt.lower())
                         self.assertNotIn("RAW_1", drawer_txt)
                         page.keyboard.press("l")
@@ -1033,6 +1092,17 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         self.assertIn("里程碑结果", page.locator("#drawer-content").inner_text())
                         page.keyboard.press("l")
                         page.wait_for_function("document.documentElement.lang === 'en'")
+                        self.assertNotRegex(page.locator("#drawer").inner_text(), r"[\u4e00-\u9fff]")
+
+                        # Open Human Node Drawer from branch drawer -> inline paired item diff + slices + failure modes + 0 CJK
+                        page.locator('#drawer [data-branch-open-node="M_CAND"]').first.click()
+                        page.wait_for_selector("#node-paired-diff-slot .paired-diff-head", timeout=5000)
+                        node_drawer_txt = page.locator("#drawer-content").inner_text()
+                        self.assertIn("McNemar exact", node_drawer_txt)
+                        self.assertIn("+3", node_drawer_txt)
+                        self.assertIn("q4", node_drawer_txt)
+                        self.assertIn("Hard Subset", node_drawer_txt)
+                        self.assertIn("Edge timeout on q3", node_drawer_txt)
                         self.assertNotRegex(page.locator("#drawer").inner_text(), r"[\u4e00-\u9fff]")
                         page.click("#drawer-close")
 
@@ -1144,7 +1214,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         page.wait_for_timeout(120)
                         self.assertEqual(store_b.read_state().get("directives", []), [])
 
-                        # Offline static snapshot: Compare 2-run diff makes 0 network requests
+                        # Offline static snapshot: Human Node Drawer (slices/failure modes) & Compare 2-run diff make 0 network requests
                         out_html, _ = export_static_html(store_a)
                         snap_file = hub_tmp / "proj_a_snapshot.html"
                         snap_file.write_text(out_html, encoding="utf-8")
@@ -1155,6 +1225,13 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         page2.on("console", lambda m: snap_errs.append(m.text) if m.type == "error" else None)
                         page2.on("request", lambda req: snap_net.append(req.url) if req.url.startswith(("http://", "https://")) else None)
                         page2.goto(snap_file.as_uri(), wait_until="load")
+                        page2.evaluate("LT.openNodeDrawer('M_CAND')")
+                        page2.wait_for_selector("#drawer.open")
+                        snap_nd_txt = page2.locator("#drawer-content").inner_text()
+                        self.assertIn("Hard Subset", snap_nd_txt)
+                        self.assertIn("Edge timeout on q3", snap_nd_txt)
+                        self.assertEqual(page2.locator("#node-paired-diff-slot").count(), 0)
+                        page2.click("#drawer-close")
                         page2.click("#tab-btn-compare")
                         page2.locator('.sc-diff-cb[data-diff-node="M_BASE"]').check()
                         page2.locator('.sc-diff-cb[data-diff-node="M_CAND"]').check()

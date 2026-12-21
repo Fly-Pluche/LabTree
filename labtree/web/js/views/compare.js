@@ -1284,6 +1284,13 @@
     const totalKey = pm.denominator_key || "total";
     const nodeMap = getNodeMap();
     const cohortNodes = filterNodesByCohort(getNodes());
+    const cardHint = $("scorecard-hint");
+    if (cardHint) {
+      const hasItemDiff = cohortNodes.some((n) => n && n.item_results_path);
+      cardHint.textContent = hasItemDiff
+        ? L("勾选 2 行看参数差异与逐题修好 (+X) / 回退 (-Y) · 点击行看切片拆解", "Check 2 runs for parameter diff & per-item fixed (+X) / regressed (-Y) · click row for slices")
+        : L("勾选 2 行做并排 Diff · 点击行看切片拆解与详情", "Check 2 runs to diff · click row for slices & details");
+    }
     const base = resolveCohortBaseline(cohortNodes);
     const baseScore = primaryScore(base);
 

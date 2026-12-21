@@ -168,6 +168,22 @@
       .filter(Boolean);
   }
 
+  function fmtSecondaryLabeled(node, limit = 2) {
+    const secs = getMeta().secondary_metrics.slice(0, limit);
+    return secs
+      .map((sec) => {
+        const v = node && node.metrics ? node.metrics[sec.key] : null;
+        if (!isNum(v)) return null;
+        const val = fmtSecondaryVal(node, sec);
+        let lbl = String(sec.label || sec.key || "").trim();
+        if (sec.suffix && lbl.endsWith(sec.suffix)) lbl = lbl.slice(0, -sec.suffix.length).trim();
+        if (sec.prefix === "$" && /\bUSD$/i.test(lbl)) lbl = lbl.replace(/\s*USD$/i, "").trim();
+        if (sec.suffix === "m" && /\bmin$/i.test(lbl)) lbl = lbl.replace(/\s*min$/i, "").trim();
+        return lbl ? `${lbl} ${val}` : val;
+      })
+      .filter(Boolean);
+  }
+
   function getOutcomeBadge(node) {
     const zhToEn = {
       "运行中": "Running",
@@ -468,6 +484,9 @@
     const cols = Array.isArray(tbl.columns) ? tbl.columns : [];
     const allRows = Array.isArray(tbl.rows) ? tbl.rows : [];
     if (!cols.length || !allRows.length) return "";
+    const colDefs = cols.map((c) => (c && typeof c === "object"
+      ? { key: String(c.key ?? ""), label: String(c.label ?? c.title ?? c.key ?? "") }
+      : { key: "", label: String(c ?? "") }));
 
     const compact = Boolean(opts.compact);
     const wide = Boolean(opts.wide);
@@ -479,11 +498,15 @@
 
     const deltaCol = typeof tbl.delta_col === "number"
       ? tbl.delta_col
-      : cols.findIndex((c) => /Δ|delta|变化|增益|差值|结论/i.test(String(c)));
+      : colDefs.findIndex((c) => /Δ|delta|变化|增益|差值|结论|较|vs_/i.test(`${c.label} ${c.key}`));
 
     const rowsHtml = visibleRows.map((rawRow) => {
       const isObj = rawRow && !Array.isArray(rawRow) && typeof rawRow === "object";
-      const cells = isObj ? (Array.isArray(rawRow.cells) ? rawRow.cells : []) : (Array.isArray(rawRow) ? rawRow : []);
+      const cells = isObj
+        ? (Array.isArray(rawRow.cells)
+          ? rawRow.cells
+          : colDefs.map((cd) => (cd.key && rawRow[cd.key] !== undefined ? rawRow[cd.key] : rawRow[cd.label])))
+        : (Array.isArray(rawRow) ? rawRow : []);
       const hl = isObj && Boolean(rawRow.highlight);
       const sub = isObj && Boolean(rawRow.sub);
       const tone = isObj ? rawRow.tone : null;
@@ -494,7 +517,7 @@
         tone ? `tone-${esc(tone)}` : "",
       ].filter(Boolean).join(" ");
 
-      const tds = cols.map((_, idx) => {
+      const tds = colDefs.map((_, idx) => {
         const val = cells[idx] !== undefined && cells[idx] !== null ? String(cells[idx]) : "—";
         if (idx === 0) {
           const rowDesc = isObj && typeof rawRow.desc === "string" && rawRow.desc.trim() ? rawRow.desc.trim() : "";
@@ -534,7 +557,7 @@
         ${headBar}
         <div class="cmp-table-wrap">
           <table class="cmp-table${wide ? " is-wide" : ""}${denseCard ? " is-dense-card" : ""}">
-            <thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join("")}</tr></thead>
+            <thead><tr>${colDefs.map((c) => `<th>${esc(c.label)}</th>`).join("")}</tr></thead>
             <tbody>${rowsHtml}</tbody>
           </table>
         </div>
@@ -879,6 +902,7 @@
     fmtPrimaryLabel,
     fmtSecondaryVal,
     fmtSecondarySummary,
+    fmtSecondaryLabeled,
     getOutcomeBadge,
     formatBranchRationale,
     formatBranchChanges,

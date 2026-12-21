@@ -4,6 +4,222 @@
 
   const { $, BRANCH_STATUS_META, L, activeCaveats, annotateGlossaryTerms, applyTextHighlights, axisLabelById, beliefStatusBadge, branchMatchesFilter, branchStatusLabel, buildContextCopyText, classifyDeltaTone, collectBranchDescendants, computeMomentumChain, computeStepPlanVerdict, copyText, esc, findingToText, fmtClock, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtRelative, fmtSecondaryVal, fmtVerifiedTime, formatBranchChanges, formatBranchRationale, formatConfigDiff, getAllPreflightWarnings, getBaselineNode, getBeliefs, getBranchBeliefs, getBranchExecutionNotes, getBranchFindings, getBranchMap, getBranchPreflightWarnings, getBranchPurpose, getBranchTakeaway, getBranches, getEvents, getExplorationAxes, getHygieneItems, getMeta, getNodeMap, getNodes, getOutcomeBadge, getOverview, getRev, getSessionMap, getSessions, getStages, hlColorOf, isGraveNode, isNum, isPartialNode, isSmallSampleNode, nodeStatusLabel, normBranchStatus, parseFindingLineInput, plainName, primaryMetricKey, primaryScore, renderComparisonTable, renderEntityHighlightBar, renderFindingsList, renderProtocolGrid, renderSignalPill, renderStepPlanGatesHtml, resolveNodeSignal, showToast, stripLeadingLabel, toggleBranchHighlight, toggleNodeHighlight, ui, wireEntityHighlightBar } = LT;
 
+  let nodePairedDiffSeq = 0;
+
+  function renderBranchDynamicsSection(b) {
+    if (!Array.isArray(b.dynamics) || !b.dynamics.length) return "";
+    return `
+      <div class="d-section" data-toc-label="${L("步级演化", "Dynamics")}">
+        <div class="d-sec-title">📈 ${L("训练与验证步级演化", "Training & Stage Dynamics")}</div>
+        ${b.dynamics.map((dyn) => {
+          const vals = Array.isArray(dyn.spark_values) ? dyn.spark_values.filter(isNum) : [];
+          const labels = Array.isArray(dyn.spark_labels) ? dyn.spark_labels : [];
+          let sparkHtml = "";
+          if (vals.length >= 2) {
+            const W = 420, H = 66, pl = 22, pr = 22, pt = 15, pb = 19;
+            const minV = Math.min(...vals);
+            const maxV = Math.max(...vals);
+            const span = (maxV - minV) || 1;
+            const pts = vals.map((v, i) => {
+              const x = pl + ((W - pl - pr) * i) / (vals.length - 1);
+              const y = pt + (H - pt - pb) * (1 - (v - minV) / span);
+              return { x, y, v, lbl: labels[i] || `#${i}` };
+            });
+            const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+            sparkHtml = `
+              <svg class="dyn-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+                <polyline points="${poly}" fill="none" stroke="var(--sky)" stroke-width="2" />
+                ${pts.map((p) => `
+                  <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="var(--emerald)" />
+                  <text x="${p.x.toFixed(1)}" y="${(p.y - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-strong)" font-size="9.5" class="mono">${esc(p.v)}${esc(dyn.spark_unit || "")}</text>
+                  <text x="${p.x.toFixed(1)}" y="${H - 4}" text-anchor="middle" fill="var(--text-2)" font-size="9" class="mono">${esc(p.lbl)}</text>
+                `).join("")}
+              </svg>`;
+          }
+          return `
+            <div class="dyn-card">
+              <div class="dyn-head">
+                <span style="font-size:12px;font-weight:650;color:var(--text);">${esc(dyn.title || L("步级演化", "Step Dynamics"))}</span>
+                ${dyn.subtitle ? `<span style="font-size:10.5px;color:var(--text-3);">${esc(dyn.subtitle)}</span>` : ""}
+              </div>
+              ${sparkHtml}
+              ${renderComparisonTable(dyn, { compact: false, hideTitle: true })}
+            </div>`;
+        }).join("")}
+      </div>`;
+  }
+
+  function renderBranchCasesSection(b) {
+    if (!Array.isArray(b.case_studies) || !b.case_studies.length) return "";
+    return `
+      <div class="d-section" data-toc-label="${L("典型案例", "Cases")}">
+        <div class="d-sec-title">🔎 ${L("典型案例归因与一手原始证据", "Representative Cases & Firsthand Evidence")}</div>
+        <div class="case-list">
+          ${b.case_studies.map((cs) => `
+            <div class="case-card">
+              <div class="case-head">
+                <span class="case-id">${esc(cs.id || cs.title || "")}</span>
+                ${cs.tag ? `<span class="pill ${cs.tone === "pos" ? "pill-done" : (cs.tone === "neg" ? "pill-failed" : "pill-queued")}">${esc(cs.tag)}</span>` : ""}
+              </div>
+              ${cs.summary ? `<div class="case-summary">${esc(cs.summary)}</div>` : ""}
+              ${cs.takeaway ? `<div class="case-takeaway"><b>${L("工程启示：", "Takeaway: ")}</b>${esc(cs.takeaway)}</div>` : ""}
+              ${cs.evidence_code ? `
+                <details class="case-evidence-fold">
+                  <summary class="case-evidence-sum">
+                    <span>📄 ${esc(cs.evidence_title || L("查看一手原始证据（Diff / 日志切片）", "View Firsthand Raw Evidence"))}</span>
+                    <span class="mono" style="font-size:10px;opacity:0.8;">▾</span>
+                  </summary>
+                  <pre class="case-evidence-pre mono">${esc(cs.evidence_code)}</pre>
+                  ${cs.evidence_note ? `<div class="case-evidence-note">${esc(cs.evidence_note)}</div>` : ""}
+                </details>
+              ` : ""}
+            </div>
+          `).join("")}
+        </div>
+      </div>`;
+  }
+
+  function renderNodeStatsGrid(n) {
+    if (!n.stats || typeof n.stats !== "object" || !Object.keys(n.stats).length) return "";
+    return `
+      <div class="stat-grid">
+        ${Object.entries(n.stats).map(([k, v]) => `
+          <div class="stat-tile">
+            <span class="stat-k">${esc(k)}</span>
+            <span class="stat-v mono">${esc(v)}</span>
+          </div>
+        `).join("")}
+      </div>`;
+  }
+
+  function renderNodeBreakdownsSection(n) {
+    if (!Array.isArray(n.breakdowns) || !n.breakdowns.length) return "";
+    return `
+      <div class="d-section" data-toc-label="${L("切片拆解", "Slices")}">
+        <div class="d-sec-title">📊 ${L("分榜单 / 分语言 / 切片拆解", "Per-Suite & Slice Breakdown")}</div>
+        ${n.breakdowns.map((grp) => {
+          const rows = Array.isArray(grp.rows) ? grp.rows : [];
+          if (!rows.length) return "";
+          return `
+            <div class="bd-group">
+              ${grp.title ? `<div class="bd-title">${esc(grp.title)}</div>` : ""}
+              ${rows.map((r) => {
+                const pct = typeof r.pct === "number" ? Math.max(0, Math.min(100, r.pct)) : null;
+                const basePct = typeof r.baseline_pct === "number" ? Math.max(0, Math.min(100, r.baseline_pct)) : null;
+                const tone = classifyDeltaTone(r.delta, r.tone);
+                return `
+                  <div class="bd-row">
+                    <div class="bd-top">
+                      <span class="bd-label">${esc(r.label || "")}</span>
+                      <span class="bd-nums mono">
+                        <b>${esc(r.value || "")}</b>
+                        ${r.delta ? `<span class="cmp-delta ${tone}">${esc(r.delta)}</span>` : ""}
+                      </span>
+                    </div>
+                    ${r.detail ? `<div class="bd-detail mono">${esc(r.detail)}</div>` : ""}
+                    ${pct !== null ? `
+                      <div class="bd-track">
+                        <div class="bd-fill ${tone === "pos" ? "pos" : (tone === "neg" ? "neg" : "")}" style="width:${pct.toFixed(1)}%;"></div>
+                        ${basePct !== null ? `<div class="bd-base-tick" style="left:${basePct.toFixed(1)}%;" title="${L("基线", "Baseline")} ${basePct.toFixed(1)}%"></div>` : ""}
+                      </div>` : ""}
+                  </div>`;
+              }).join("")}
+            </div>`;
+        }).join("")}
+      </div>`;
+  }
+
+  function renderNodeFailureModesSection(n) {
+    if (!Array.isArray(n.failure_modes) || !n.failure_modes.length) return "";
+    return `
+      <div class="d-section" data-toc-label="${L("失败模式", "Failures")}">
+        <div class="d-sec-title">🔍 ${L("典型失败模式与误差诊断", "Failure Modes & Diagnostics")}</div>
+        <div class="fm-list">
+          ${n.failure_modes.map((fm) => {
+            if (typeof fm === "string") return `<div class="fm-item">${esc(fm)}</div>`;
+            return `<div class="fm-item"><b>${esc(fm.label || "")}</b>${fm.count ? ` <span class="mono">(${esc(fm.count)})</span>` : ""}${fm.detail ? `${L("：", ": ")}${esc(fm.detail)}` : ""}</div>`;
+          }).join("")}
+        </div>
+      </div>`;
+  }
+
+  function resolveNodePairedRef(n, nodeMap) {
+    if (n.control_id && nodeMap.has(n.control_id) && n.control_id !== n.id) {
+      return { node: nodeMap.get(n.control_id), isControl: true };
+    }
+    const base = getBaselineNode();
+    if (base && base.id !== n.id) return { node: base, isControl: false };
+    return null;
+  }
+
+  function renderPairedControlRow(n, refInfo, pm) {
+    if (!refInfo || !refInfo.node) return "";
+    const ctrl = refInfo.node;
+    const sc = primaryScore(n);
+    const cs = primaryScore(ctrl);
+    const pairCmp = LT.checkPairComparability ? LT.checkPairComparability(n, ctrl) : { comparable: true, blockers: [] };
+    let diffBadge = "";
+    if (sc !== null && cs !== null) {
+      if (!pairCmp.comparable) {
+        diffBadge = `<span class="sc-incomp-pill" title="${esc((pairCmp.blockers || []).join("; "))}">⛔ ${L("不可直接判胜负", "Incomparable")}</span>`;
+      } else {
+        const d = sc - cs;
+        const tone = Math.abs(d) < 1e-6 ? "zero" : ((pm.higher_is_better === false ? d < 0 : d > 0) ? "pos" : "neg");
+        diffBadge = `<span class="cmp-delta ${tone} mono">${esc(fmtPrimaryDelta(d, pm, { decimals: 2 }))}</span>`;
+      }
+    }
+    const prefix = refInfo.isControl ? L("配对对照基线：", "Paired Control: ") : L("相对项目基线：", "vs Project Baseline: ");
+    return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--text-2);margin-top:4px;">
+      <span>${prefix}</span>
+      <button type="button" class="parent-link-chip" data-jump-parent="${esc(ctrl.id)}">${esc(plainName(ctrl))} (${esc(ctrl.id)}: ${esc(fmtPrimaryShort(ctrl))})</button>
+      ${diffBadge}
+    </div>`;
+  }
+
+  function loadNodePairedDiff(slotId, refNode, targetNode) {
+    const reqSeq = ++nodePairedDiffSeq;
+    if (ui.staticMode || !refNode || !targetNode || refNode.id === targetNode.id) return;
+    if (!refNode.item_results_path || !targetNode.item_results_path) return;
+    const epoch = ui.projectEpoch;
+    const targetId = targetNode.id;
+    fetch(LT.apiUrl(`/api/diff/paired?a=${encodeURIComponent(refNode.id)}&b=${encodeURIComponent(targetId)}`), { cache: "no-store" })
+      .then((r) => r.json())
+      .then((pd) => {
+        if (reqSeq !== nodePairedDiffSeq || epoch !== ui.projectEpoch || ui.drawerMode !== "node" || ui.selectedNodeId !== targetId) return;
+        const slot = $(slotId);
+        if (!slot) return;
+        if (!pd || !pd.ok) {
+          slot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">⚠️ ${esc((pd && pd.error) || L("逐题净变化加载失败", "Failed to load paired item diff"))}</span>`;
+          return;
+        }
+        const testLbl = pd.test_kind === "mcnemar_exact" ? "McNemar exact" : (pd.test_kind === "mcnemar_chi2_cc" ? "McNemar χ²-cc" : "");
+        const pTxt = isNum(pd.p_value) ? `${testLbl} p=${pd.p_value < 0.001 ? pd.p_value.toExponential(2) : pd.p_value.toFixed(4)}` : "";
+        const deltaTxt = isNum(pd.delta) ? `${pd.delta >= 0 ? "+" : ""}${(pd.delta * 100).toFixed(2)} pp` : "";
+        slot.innerHTML = `
+          <div class="paired-diff-head">
+            <b>🔬 ${L(`逐题净变化（相对 ${plainName(refNode)}）`, `Per-Item Net Diff (vs ${plainName(refNode)})`)}</b>
+            <span class="pill pill-muted mono">n=${esc(pd.shared_items)}</span>
+            ${pd.comparability_blocked ? `<span class="pill pill-failed">⛔ ${L("不可比·禁判胜", "Incomparable")}</span>` : (deltaTxt ? `<span class="pill ${pd.delta > 0 ? "pill-done" : (pd.delta < 0 ? "pill-failed" : "pill-muted")} mono">${esc(deltaTxt)}</span>` : "")}
+            ${pTxt ? `<span class="pill pill-muted mono">${esc(pTxt)}</span>` : ""}
+            ${pd.file_drifted ? `<span class="pill pill-queued">⚠️ ${L("结果文件已漂移", "File Drifted")}</span>` : ""}
+          </div>
+          <div class="paired-diff-stats mono">
+            <span class="pd-fixed">✅ ${L("新修好", "Fixed")}: +${esc(pd.b_only_pass)}</span>
+            <span class="pd-reg">❌ ${L("新回退", "Regressed")}: -${esc(pd.a_only_pass)}</span>
+            <span>${L("均通过", "Both Pass")}: ${esc(pd.both_pass)}</span>
+            <span>${L("均失败", "Both Fail")}: ${esc(pd.both_fail)}</span>
+          </div>
+          ${(Array.isArray(pd.fixed_ids) && pd.fixed_ids.length) ? `<div class="paired-id-row"><b>+${L("修好样本", "Fixed")}:</b> ${pd.fixed_ids.slice(0, 8).map((x) => `<span class="code-tag">${esc(x)}</span>`).join(" ")}</div>` : ""}
+          ${(Array.isArray(pd.regressed_ids) && pd.regressed_ids.length) ? `<div class="paired-id-row"><b>-${L("回退样本", "Regressed")}:</b> ${pd.regressed_ids.slice(0, 8).map((x) => `<span class="code-tag">${esc(x)}</span>`).join(" ")}</div>` : ""}
+        `;
+      })
+      .catch(() => {
+        if (reqSeq !== nodePairedDiffSeq || epoch !== ui.projectEpoch || ui.drawerMode !== "node" || ui.selectedNodeId !== targetId) return;
+        const slot = $(slotId);
+        if (slot) slot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">⚠️ ${L("逐题净变化请求失败", "Paired item diff request failed")}</span>`;
+      });
+  }
+
   function buildDrawerToc(drawerEl) {
     if (!drawerEl) return;
     const targets = [...drawerEl.querySelectorAll("[data-toc-label]")];
@@ -348,22 +564,34 @@
     let expectedRev = getRev();
 
     if (humanMode) {
-      const hasTechDetails = Boolean(changes || b.decision_gate || findings.length || b.comparison_table);
+      const hasTables = Boolean(b.comparison_table || (Array.isArray(b.extra_tables) && b.extra_tables.length));
+      const hasTechDetails = Boolean(b.decision_gate || (b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length));
       $("drawer-content").innerHTML = `
         ${mergeParentsHtml}
         ${takeaway ? `
-          <div class="drawer-takeaway-card status-${esc(st)}">
-            <div class="drawer-takeaway-k">💡 ${L("核心结论", "Takeaway")}</div>
+          <div class="drawer-takeaway-card status-${esc(st)}" data-toc-label="${L("核心结论", "Takeaway")}">
+            <div class="drawer-takeaway-k">💡 ${L("一句话核心结论", "Decisive Takeaway")}</div>
             <div class="drawer-takeaway-v">${esc(takeaway)}</div>
-          </div>` : (purpose ? `
-          <div class="d-section">
-            <div class="d-sec-title">🎯 ${L("实验目的", "Purpose")}</div>
-            <div style="font-size:12.5px;color:var(--text-strong);line-height:1.5;">${esc(purpose)}</div>
-          </div>` : "")}
+          </div>` : ""}
+        ${(purpose || changes) ? `
+          <div class="d-section" data-toc-label="${L("背景改动", "Context")}">
+            <div class="d-sec-title">🎯 ${L("这个分支在测什么（零背景速览）", "What This Branch Tests")}</div>
+            <div class="kv-grid">
+              ${purpose ? `<span class="kv-k">${L("实验目的", "Goal")}</span><div class="kv-v" style="font-weight:600;color:var(--text-strong);">${esc(purpose)}</div>` : ""}
+              ${changes ? `<span class="kv-k">${L("核心改动", "What Changed")}</span><div class="kv-v">${esc(changes)}</div>` : ""}
+            </div>
+          </div>` : ""}
         ${drawerReports(b)}
-        <div class="d-section">
+        ${hasTables ? `
+          <div class="d-section" data-toc-label="${L("数据对照", "Tables")}">
+            <div class="d-sec-title">📊 ${L("实验数据对照表", "Controlled Experimental Results")}</div>
+            ${b.comparison_table ? renderComparisonTable(b.comparison_table, { compact: false }) : ""}
+            ${Array.isArray(b.extra_tables) ? b.extra_tables.map((t) => renderComparisonTable(t, { compact: false })).join("") : ""}
+          </div>` : ""}
+        ${renderBranchDynamicsSection(b)}
+        <div class="d-section" data-toc-label="${L("里程碑", "Runs")}">
           <div class="d-sec-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <span>📊 ${L("里程碑结果", "Milestone Results")}</span>
+            <span>📊 ${L("里程碑结果（点击任意实验看切片拆解与逐题净变化）", "Milestone Results (click any run for slices & item diff)")}</span>
             ${hiddenRawCount > 0 ? `<span class="pill pill-muted mono">+${hiddenRawCount} ${L("条过程试验已折叠", "raw hidden")}</span>` : ""}
           </div>
           ${linkedRowsHtml ? `
@@ -382,25 +610,26 @@
             </div>
           ` : `<div style="font-size:12px;color:var(--text-3);">${L("该分支暂未关联里程碑实验节点", "No milestone runs logged yet")}</div>`}
         </div>
+        ${renderBranchCasesSection(b)}
+        ${findings.length ? `
+          <div class="d-section" data-toc-label="${L("关键发现", "Findings")}">
+            <div class="d-sec-title">📌 ${L(`关键发现（${findings.length}）`, `Key Findings (${findings.length})`)}</div>
+            ${renderFindingsList(findings)}
+          </div>` : ""}
         ${branchDirsHtml}
         ${hasTechDetails ? `
           <details class="d-section drawer-fold">
             <summary class="drawer-fold-sum">
-              <span>⚙️ ${L("展开技术细节（改动 / 门槛 / 关键发现）", "Technical Details (Changes / Gate / Findings)")}</span>
+              <span>⚙️ ${L("展开实验协议与判定门槛", "Protocol & Decision Gate")}</span>
               <span class="pill pill-muted mono">▾</span>
             </summary>
             <div class="drawer-fold-body">
-              <div class="kv-grid">
-                ${purpose ? `<span class="kv-k">${L("目的", "Purpose")}</span><div class="kv-v">${esc(purpose)}</div>` : ""}
-                ${changes ? `<span class="kv-k">${L("改动", "Changes")}</span><div class="kv-v">${esc(changes)}</div>` : ""}
-                ${b.decision_gate ? `<span class="kv-k">${L("门槛", "Gate")}</span><div class="kv-v">${esc(stripLeadingLabel(b.decision_gate, "判定门槛"))}</div>` : ""}
-              </div>
-              ${b.comparison_table ? renderComparisonTable(b.comparison_table, { compact: false }) : ""}
-              ${findings.length ? renderFindingsList(findings) : ""}
+              ${b.decision_gate ? `<div class="kv-grid"><span class="kv-k">${L("判定门槛", "Decision Gate")}</span><div class="kv-v">${esc(stripLeadingLabel(b.decision_gate, "判定门槛"))}</div></div>` : ""}
+              ${b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length ? renderProtocolGrid(b.protocol) : ""}
             </div>
           </details>` : ""}
         <div class="d-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:11.5px;color:var(--text-3);">${L("需要查看完整推理链、信念、过程记录或编辑分支？", "Need full reasoning chain, beliefs, audit log, or edit tools?")}</span>
+          <span style="font-size:11.5px;color:var(--text-3);">${L("需要查看 Agent 推理链、研究信念、过程日志或编辑分支？", "Need Agent reasoning chain, beliefs, audit log, or edit tools?")}</span>
           <button type="button" class="btn btn-sm btn-ghost" data-switch-harness="1">🤖 ${L("切至 Harness 视图", "Switch to Harness View")}</button>
         </div>
       `;
@@ -487,72 +716,9 @@
           ${Array.isArray(b.extra_tables) ? b.extra_tables.map((t) => renderComparisonTable(t, { compact: false })).join("") : ""}
         </div>` : ""}
 
-      ${Array.isArray(b.dynamics) && b.dynamics.length ? `
-        <div class="d-section" data-toc-label="${L("步级演化", "Dynamics")}">
-          <div class="d-sec-title">📈 ${L("训练与验证步级演化", "Training & Stage Dynamics")}</div>
-          ${b.dynamics.map((dyn) => {
-            const vals = Array.isArray(dyn.spark_values) ? dyn.spark_values.filter(isNum) : [];
-            const labels = Array.isArray(dyn.spark_labels) ? dyn.spark_labels : [];
-            let sparkHtml = "";
-            if (vals.length >= 2) {
-              const W = 420, H = 56, pl = 18, pr = 18, pt = 14, pb = 14;
-              const minV = Math.min(...vals);
-              const maxV = Math.max(...vals);
-              const span = (maxV - minV) || 1;
-              const pts = vals.map((v, i) => {
-                const x = pl + ((W - pl - pr) * i) / (vals.length - 1);
-                const y = pt + (H - pt - pb) * (1 - (v - minV) / span);
-                return { x, y, v, lbl: labels[i] || `#${i}` };
-              });
-              const poly = pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
-              sparkHtml = `
-                <svg class="dyn-spark-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
-                  <polyline points="${poly}" fill="none" stroke="var(--sky)" stroke-width="2" />
-                  ${pts.map((p) => `
-                    <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="3.2" fill="var(--emerald)" />
-                    <text x="${p.x.toFixed(1)}" y="${(p.y - 6).toFixed(1)}" text-anchor="middle" fill="var(--text-strong)" font-size="9" class="mono">${esc(p.v)}${esc(dyn.spark_unit || "")}</text>
-                    <text x="${p.x.toFixed(1)}" y="${H - 2}" text-anchor="middle" fill="var(--text-3)" font-size="8.5" class="mono">${esc(p.lbl)}</text>
-                  `).join("")}
-                </svg>`;
-            }
-            return `
-              <div class="dyn-card">
-                <div class="dyn-head">
-                  <span style="font-size:12px;font-weight:650;color:var(--text);">${esc(dyn.title || L("步级演化", "Step Dynamics"))}</span>
-                  ${dyn.subtitle ? `<span style="font-size:10.5px;color:var(--text-3);">${esc(dyn.subtitle)}</span>` : ""}
-                </div>
-                ${sparkHtml}
-                ${renderComparisonTable(dyn, { compact: false, hideTitle: true })}
-              </div>`;
-          }).join("")}
-        </div>` : ""}
+      ${renderBranchDynamicsSection(b)}
 
-      ${Array.isArray(b.case_studies) && b.case_studies.length ? `
-        <div class="d-section" data-toc-label="${L("一手案例", "Cases")}">
-          <div class="d-sec-title">🔎 ${L("典型案例归因与一手原始证据", "Representative Cases & Firsthand Evidence")}</div>
-          <div class="case-list">
-            ${b.case_studies.map((cs) => `
-              <div class="case-card">
-                <div class="case-head">
-                  <span class="case-id">${esc(cs.id || cs.title || "")}</span>
-                  ${cs.tag ? `<span class="pill ${cs.tone === "pos" ? "pill-done" : (cs.tone === "neg" ? "pill-failed" : "pill-queued")}">${esc(cs.tag)}</span>` : ""}
-                </div>
-                ${cs.summary ? `<div class="case-summary">${esc(cs.summary)}</div>` : ""}
-                ${cs.takeaway ? `<div class="case-takeaway"><b>${L("工程启示：", "Takeaway: ")}</b>${esc(cs.takeaway)}</div>` : ""}
-                ${cs.evidence_code ? `
-                  <details class="case-evidence-fold">
-                    <summary class="case-evidence-sum">
-                      <span>📄 ${esc(cs.evidence_title || L("查看一手原始证据（Diff / 日志切片）", "View Firsthand Raw Evidence"))}</span>
-                      <span class="mono" style="font-size:10px;opacity:0.8;">▾</span>
-                    </summary>
-                    <pre class="case-evidence-pre mono">${esc(cs.evidence_code)}</pre>
-                    ${cs.evidence_note ? `<div class="case-evidence-note">${esc(cs.evidence_note)}</div>` : ""}
-                  </details>
-                ` : ""}
-              </div>
-            `).join("")}
-          </div>
-        </div>` : ""}
+      ${renderBranchCasesSection(b)}
 
       ${b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length ? `
         <div class="d-section" data-toc-label="${L("协议超参", "Protocol")}">
@@ -1768,19 +1934,30 @@
     }
     const fpHtml = fpChips.length ? `<div class="meta-chip-row" style="margin-top:6px;">${fpChips.join("")}</div>` : "";
     const nodeDirsHtml = renderEntityDirectivesSection("node", n.id, plainName(n));
+    const pairedRef = resolveNodePairedRef(n, nodeMap);
+    const canInlinePaired = Boolean(!ui.staticMode && n.item_results_path && pairedRef && pairedRef.node && pairedRef.node.item_results_path && pairedRef.node.id !== n.id);
+    const nodePairedSlotHtml = canInlinePaired
+      ? `<div id="node-paired-diff-slot" class="paired-diff-box" style="margin:6px 0 0;"><span style="color:var(--text-3);font-size:12px;">⏳ ${L("正在加载相对基线的逐题净变化…", "Loading per-item net diff vs baseline…")}</span></div>`
+      : "";
 
     if (humanMode) {
       const filteredCavs = activeCaveats(n);
       $("drawer-content").innerHTML = `
-        <div class="d-section">
-          <div class="d-sec-title">📊 ${L("实测结果", "Measured Result")}</div>
+        <div class="d-section" data-toc-label="${L("实测结果", "Result")}">
+          <div class="d-sec-title">📊 ${L("实测结果与配对增量", "Measured Result & Paired Delta")}</div>
           <div class="mono" style="font-size:12.5px;line-height:1.65;">${esc(metricsSummary || L("暂无实测指标", "No measured metrics yet"))}</div>
+          ${renderPairedControlRow(n, pairedRef, pm)}
+          ${renderNodeStatsGrid(n)}
+          ${n.confidence_label ? `<div style="font-size:11.5px;color:var(--text-2);margin-top:4px;">${L("可信度说明：", "Confidence: ")}<span style="color:var(--text)">${esc(n.confidence_label)}</span></div>` : ""}
+          ${nodePairedSlotHtml}
           ${n.fact_mutated ? `<div class="card-grave-reason" style="margin-top:6px;">⚠️ ${L(`注意：该终态节点指标在封存后曾被修改（×${Number(n.fact_mutation_count || 1)}），建议切至 Harness 视图核对审计日志。`, `Warning: Sealed terminal metrics were mutated (×${Number(n.fact_mutation_count || 1)}). Check Harness View for audit details.`)}</div>` : ""}
           ${grave && n.graveyard_reason ? `<div class="card-grave-reason" style="margin-top:6px;">🪦 ${L("作废原因：", "Invalidation Reason: ")}${esc(n.graveyard_reason)}</div>` : ""}
           ${n.withdrawal_reason ? `<div class="card-grave-reason" style="margin-top:6px;">↩️ ${L("撤回原因：", "Withdrawal Reason: ")}${esc(n.withdrawal_reason)}</div>` : ""}
           ${n.stop_reason ? `<div class="card-grave-reason" style="margin-top:6px;">⏹️ ${L("停止/失败原因：", "Stop / Failure Reason: ")}${esc(n.stop_reason)}</div>` : ""}
           ${filteredCavs.length ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">${filteredCavs.map((c) => `<div style="font-size:11.5px;color:var(--pill-queue-text);background:var(--amber-bg);border:1px solid var(--amber-border);border-radius:5px;padding:4px 8px;">• ${esc(c)}</div>`).join("")}</div>` : ""}
         </div>
+        ${renderNodeBreakdownsSection(n)}
+        ${renderNodeFailureModesSection(n)}
         ${drawerReports(n, false)}
         ${nodeDirsHtml}
         <details class="d-section drawer-fold">
@@ -1799,7 +1976,7 @@
           </div>
         </details>
         <div class="d-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-          <span style="font-size:11.5px;color:var(--text-3);">${L("查看完整可比性元数据、切片拆解或本地编辑？", "Need full comparability audit, breakdowns, or local edit controls?")}</span>
+          <span style="font-size:11.5px;color:var(--text-3);">${L("查看完整可比性审计、物理指纹或本地编辑控件？", "Need full comparability audit, raw metadata, or local edit controls?")}</span>
           <button type="button" class="btn btn-sm btn-ghost" data-switch-harness="1">🤖 ${L("切至 Harness 视图", "Switch to Harness View")}</button>
         </div>
       `;
@@ -1859,36 +2036,9 @@
               ${miss.length ? `<div style="font-size:11px;color:var(--pill-queue-text);margin-top:4px;overflow-wrap:anywhere;">⚠️ ${L("缺少可比元数据：", "Missing comparability metadata: ")}<span class="mono">${esc(miss.join(", "))}</span></div>` : ""}
             </div>`;
         })()}
-        ${n.control_id && nodeMap.has(n.control_id) ? (() => {
-          const ctrl = nodeMap.get(n.control_id);
-          const sc = primaryScore(n);
-          const cs = primaryScore(ctrl);
-          const pairCmp = LT.checkPairComparability ? LT.checkPairComparability(n, ctrl) : { comparable: true, blockers: [] };
-          let diffBadge = "";
-          if (sc !== null && cs !== null) {
-            if (!pairCmp.comparable) {
-              diffBadge = `<span class="sc-incomp-pill" title="${esc((pairCmp.blockers || []).join("; "))}">⛔ ${L("不可直接判胜负", "Incomparable")}</span>`;
-            } else {
-              const d = sc - cs;
-              const tone = Math.abs(d) < 1e-6 ? "zero" : ((pm.higher_is_better === false ? d < 0 : d > 0) ? "pos" : "neg");
-              diffBadge = `<span class="cmp-delta ${tone} mono">${esc(fmtPrimaryDelta(d, pm, { decimals: 2 }))}</span>`;
-            }
-          }
-          return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--text-2);">
-            <span>${L("配对对照基线：", "Paired Control: ")}</span>
-            <button type="button" class="parent-link-chip" data-jump-parent="${esc(ctrl.id)}">${esc(plainName(ctrl))} (${esc(ctrl.id)}: ${esc(fmtPrimaryShort(ctrl))})</button>
-            ${diffBadge}
-          </div>`;
-        })() : ""}
-        ${n.stats && typeof n.stats === "object" && Object.keys(n.stats).length ? `
-          <div class="stat-grid">
-            ${Object.entries(n.stats).map(([k, v]) => `
-              <div class="stat-tile">
-                <span class="stat-k">${esc(k)}</span>
-                <span class="stat-v mono">${esc(v)}</span>
-              </div>
-            `).join("")}
-          </div>` : ""}
+        ${renderPairedControlRow(n, pairedRef, pm)}
+        ${nodePairedSlotHtml}
+        ${renderNodeStatsGrid(n)}
         ${n.confidence_label ? `<div style="font-size:11.5px;color:var(--text-2);">${L("可信度：", "Confidence: ")}<span style="color:var(--text)">${esc(n.confidence_label)}</span></div>` : ""}
         ${grave && n.graveyard_reason ? `<div class="card-grave-reason">🪦 ${L("作废原因：", "Invalidation Reason: ")}${esc(n.graveyard_reason)}</div>` : ""}
         ${n.withdrawal_reason ? `<div class="card-grave-reason">↩️ ${L("撤回原因：", "Withdrawal Reason: ")}${esc(n.withdrawal_reason)}</div>` : ""}
@@ -1902,39 +2052,7 @@
         })()}
       </div>
 
-      ${Array.isArray(n.breakdowns) && n.breakdowns.length ? `
-        <div class="d-section" data-toc-label="${L("子集拆解", "Slices")}">
-          <div class="d-sec-title">📊 ${L("分榜单 / 分语言 / 子集拆解", "Per-Suite & Slice Breakdown")}</div>
-          ${n.breakdowns.map((grp) => {
-            const rows = Array.isArray(grp.rows) ? grp.rows : [];
-            if (!rows.length) return "";
-            return `
-              <div class="bd-group">
-                ${grp.title ? `<div class="bd-title">${esc(grp.title)}</div>` : ""}
-                ${rows.map((r) => {
-                  const pct = typeof r.pct === "number" ? Math.max(0, Math.min(100, r.pct)) : null;
-                  const basePct = typeof r.baseline_pct === "number" ? Math.max(0, Math.min(100, r.baseline_pct)) : null;
-                  const tone = classifyDeltaTone(r.delta, r.tone);
-                  return `
-                    <div class="bd-row">
-                      <div class="bd-top">
-                        <span class="bd-label">${esc(r.label || "")}</span>
-                        <span class="bd-nums mono">
-                          <b>${esc(r.value || "")}</b>
-                          ${r.delta ? `<span class="cmp-delta ${tone}">${esc(r.delta)}</span>` : ""}
-                        </span>
-                      </div>
-                      ${r.detail ? `<div class="bd-detail mono">${esc(r.detail)}</div>` : ""}
-                      ${pct !== null ? `
-                        <div class="bd-track">
-                          <div class="bd-fill ${tone === "pos" ? "pos" : (tone === "neg" ? "neg" : "")}" style="width:${pct.toFixed(1)}%;"></div>
-                          ${basePct !== null ? `<div class="bd-base-tick" style="left:${basePct.toFixed(1)}%;" title="${L("基线", "Baseline")} ${basePct.toFixed(1)}%"></div>` : ""}
-                        </div>` : ""}
-                    </div>`;
-                }).join("")}
-              </div>`;
-          }).join("")}
-        </div>` : ""}
+      ${renderNodeBreakdownsSection(n)}
 
       ${(() => {
         const mergedParams = { ...(n.hyperparams || {}), ...(n.params || {}) };
@@ -1955,16 +2073,7 @@
         </div>`;
       })()}
 
-      ${Array.isArray(n.failure_modes) && n.failure_modes.length ? `
-        <div class="d-section" data-toc-label="${L("误差诊断", "Failures")}">
-          <div class="d-sec-title">🔍 ${L("失败模式与误差诊断", "Failure Modes & Diagnostics")}</div>
-          <div class="fm-list">
-            ${n.failure_modes.map((fm) => {
-              if (typeof fm === "string") return `<div class="fm-item">${esc(fm)}</div>`;
-              return `<div class="fm-item"><b>${esc(fm.label || "")}</b>${fm.count ? ` <span class="mono">(${esc(fm.count)})</span>` : ""}${fm.detail ? `：${esc(fm.detail)}` : ""}</div>`;
-            }).join("")}
-          </div>
-        </div>` : ""}
+      ${renderNodeFailureModesSection(n)}
 
       ${Array.isArray(n.artifacts) && n.artifacts.length ? `
         <div class="d-section" data-toc-label="${L("复现资产", "Artifacts")}">
@@ -2103,6 +2212,7 @@
     }
 
     wireDrawerDirectives($("drawer-content"));
+    if (canInlinePaired) loadNodePairedDiff("node-paired-diff-slot", pairedRef.node, n);
     const cpCtxBtn = $("btn-copy-ctx");
     if (cpCtxBtn) {
       cpCtxBtn.onclick = () => copyText(buildContextCopyText(n), L(`已复制 ${plainName(n)} (${n.id}) 对齐上下文`, `Copied context for ${plainName(n)} (${n.id})`));
