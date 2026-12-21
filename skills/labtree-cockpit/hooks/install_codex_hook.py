@@ -2,7 +2,7 @@
 """Safe, idempotent installer for the LabTree Research Memory Codex Hook.
 
 Copies `labtree_writepath_hook.py` into `<codex_home>/hooks/` and merges the
-SessionStart / PostToolUse / Stop entries into `<codex_home>/hooks.json` without
+SessionStart / PreToolUse / PostToolUse / Stop entries into `<codex_home>/hooks.json` without
 clobbering any existing user hooks. Never touches `.hook-trust` — approve hooks
 cleanly inside interactive Codex via `/hooks`.
 """
@@ -58,6 +58,10 @@ def install_codex_hook(codex_home: Path, *, dry_run: bool = False) -> dict[str, 
     desired = {
         "SessionStart": {
             "matcher": "startup|resume",
+            "hooks": [{"type": "command", "command": command_str, "timeout": 5}],
+        },
+        "PreToolUse": {
+            "matcher": ".*",
             "hooks": [{"type": "command", "command": command_str, "timeout": 5}],
         },
         "PostToolUse": {

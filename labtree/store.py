@@ -290,8 +290,12 @@ def _sync_node_facts_unlocked(target, state, body, *, repo_root, stamp, session_
         target["fact_mutated"] = True
         target["fact_mutation_count"] += 1
         return {"fact_mutated_keys": {
-            k: {"before": str(before.get(k))[:120], "after": str(metrics.get(k))[:120]}
-            for k in sorted(set(before) | set(metrics)) if before.get(k) != metrics.get(k)
+            k: {
+                "before": "<missing>" if k not in before else str(before[k])[:120],
+                "after": "<missing>" if k not in metrics else str(metrics[k])[:120],
+            }
+            for k in sorted(set(before) | set(metrics))
+            if k not in before or k not in metrics or before[k] != metrics[k]
         }}
     return {}
 
@@ -1365,6 +1369,11 @@ class CockpitStore(StateStorage, PayloadProjector):
                     if active_st:
                         target["stage"] = active_st[0]
 
+        prev_commit = target.get("git_commit")
+        new_commit = _node_text(body.get("git_commit")) if body.get("git_commit") is not None else ""
+        if new_commit and new_commit != prev_commit:
+            target.pop("git_dirty", None)
+            target.update(git_diff_status=None, git_diff_hash=None)
         for key in ordered_keys:
             if key in FACT_FIELDS or key in ("params", "hyperparams", "metrics"):
                 continue
@@ -1636,6 +1645,11 @@ class CockpitStore(StateStorage, PayloadProjector):
                 by_id[nid] = target
             else:
                 target = existing
+                prev_commit = target.get("git_commit")
+                new_commit = _node_text(body.get("git_commit")) if body.get("git_commit") is not None else ""
+                if new_commit and new_commit != prev_commit:
+                    target.pop("git_dirty", None)
+                    target.update(git_diff_status=None, git_diff_hash=None)
                 if "status" in body and body.get("status") is not None:
                     try:
                         status = normalize_node_status(body.get("status"), default=str(target.get("status") or "completed"))

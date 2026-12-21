@@ -77,7 +77,7 @@ def test_summary_and_directive_budget(tmp_path):
 
 @pytest.mark.parametrize("base, challengers, winner, status, delta", [
     (90, [], "base", "baseline_only", None),
-    (90, [("B", 80)], "B", "incomparable", None),
+    (90, [("cand", 80)], None, "incomparable", None),
     (80, [("B", 95), ("A", 85)], "A", "verified_comparable", "+5"),
     (90, [("B", 95), ("A", 85)], "base", "verified_comparable", None),
 ])
@@ -87,17 +87,23 @@ def test_summary_baseline_comparability(tmp_path, base, challengers, winner, sta
     (exp / "project.json").write_text(json.dumps(dict(adapter="local_json",
         primary_metric=dict(kind="scalar", key="score", higher_is_better=True))))
     store = CockpitStore(exp)
-    for name in ("A", "B"):
+    for name in ("A", "B", "cand"):
         (tmp_path / name).write_text(name)
     for name, score in [("base", base), *challengers]:
         store.log_run(dict(id=name, is_baseline=name == "base", metrics={"score": score},
                            dataset_path="A" if name == "base" else name, sample_size=100,
                            cohort="test", eval_method="exact"), include_data=False)
-    champ = store.get_merged_payload()["executive_summary"]["champion"]
+    summary = store.get_merged_payload()["executive_summary"]
+    if status == "incomparable":
+        assert summary["champion"] is None
+        candidate = summary["incomparable_candidate"]
+        assert candidate["id"] == "cand" and candidate["comparability_status"] == "incomparable"
+        assert "dataset" in candidate["comparability_note"]["en"]
+        return
+    assert summary["incomparable_candidate"] is None
+    champ = summary["champion"]
     assert champ["comparability_status"] == status
     assert champ["id"] == winner and champ["delta_text"] == delta
-    if status == "incomparable":
-        assert "dataset" in champ["comparability_note"]["en"]
 
 
 def test_graveyard_ids_take_priority_over_directives(tmp_path):

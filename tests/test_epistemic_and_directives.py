@@ -77,6 +77,14 @@ def test_restore_sealed_metrics_is_audited(store):
         {"before": "1", "after": "2"}, {"before": "2", "after": "1"}]
 
 
+def test_sealed_metric_added_as_none_is_audited(store):
+    store.log_run({"id": "r", "metrics": {"score": 1}})
+    node = store.update_node({"id": "r", "metrics": {"latency": None}})["node"]
+    assert node["fact_mutation_count"] == 1
+    event = json.loads(store.events_path.read_text().splitlines()[-1])
+    assert event["fact_mutated_keys"]["latency"] == {"before": "<missing>", "after": "None"}
+
+
 def test_claim_ghost_seals_completed_metrics(store):
     node = store.update_node({"action": "claim_ghost", "ghost_id": "g1", "node_id": "G1",
                               "status": "completed", "metrics": {"score": 0.8}})["node"]
@@ -246,6 +254,27 @@ def test_explicit_commit_skips_local_fingerprint(store, tmp_path):
     for node in store.read_state()["nodes"]:
         assert node["git_commit"] == "deadbeef"
         assert node.get("git_dirty") is node["git_diff_hash"] is node["git_diff_status"] is None
+
+
+@pytest.mark.parametrize("method", ["log_run", "update_node"])
+def test_changed_commit_clears_dirty_fingerprint(tmp_path, method):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "clone", "-q", "--shared", ".", str(repo)], check=True)
+    with (repo / "labtree/store.py").open("a") as f:
+        f.write("\n")
+    exp = repo / ".experiments"
+    exp.mkdir()
+    running = sdk.log_run("R1", dir=exp, status="running")["node"]
+    assert running["git_commit"] and running["git_dirty"] and running["git_diff_hash"]
+    fields = dict(status="completed", git_commit="deadbeef", metrics={"score": 1})
+    if method == "log_run":
+        node = sdk.log_run("R1", dir=exp, **fields)["node"]
+    else:
+        node = CockpitStore(exp).update_node(dict(id="R1", **fields))["node"]
+    reloaded = next(n for n in CockpitStore(exp).read_state()["nodes"] if n["id"] == "R1")
+    for record in (node, reloaded, node["fact_snapshot"]["input_fingerprint"]):
+        assert record["git_commit"] == "deadbeef"
+        assert record.get("git_dirty") is record["git_diff_status"] is record["git_diff_hash"] is None
 
 
 def test_auto_branch_and_doctor(store):

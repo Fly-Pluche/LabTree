@@ -565,6 +565,7 @@ class PayloadProjector:
             return pick(runs, key=lambda n: comp_map[n["id"]]["score"])
 
         champion = None
+        incomparable_candidate = None
         if candidates:
             delta = None
             if not baseline:
@@ -578,8 +579,12 @@ class PayloadProjector:
                     best, status = baseline, "baseline_only"
                     note = {"en": "Baseline only (no completed challengers yet)", "zh": "当前仅有基线（尚无已完赛对比实验）"}
                 elif not comparable:
-                    best, status = choose(challengers), "incomparable"
-                    note = comparisons[best["id"]]["blockers"][0]
+                    best_raw = choose(challengers)
+                    incomparable_candidate = {
+                        **summary(best_raw),
+                        "comparability_status": "incomparable",
+                        "comparability_note": comparisons[best_raw["id"]]["blockers"][0],
+                    }
                 else:
                     challenger = choose(comparable)
                     best = choose([challenger, baseline]) if baseline in candidates else challenger
@@ -593,8 +598,9 @@ class PayloadProjector:
                         if base_score is not None:
                             unit = " pp" if primary["kind"] == "ratio" or primary["unit"] == "%" else primary["unit"]
                             delta = f"{comp_map[best['id']]['score'] - base_score:+.4g}{unit}"
-            champion = summary(best)
-            champion.update(comparability_status=status, comparability_note=note, delta_text=delta)
+            if incomparable_candidate is None:
+                champion = summary(best)
+                champion.update(comparability_status=status, comparability_note=note, delta_text=delta)
 
         running = [n for n in eligible if comp_map[n["id"]]["status"] == "running"]
         active = [q for q in queues if q.get("status") == "running"]
@@ -602,6 +608,7 @@ class PayloadProjector:
         executive_summary = {
             "p0_question": north_star.get("p0_question"), "baseline": summary(baseline) if baseline else None,
             "champion": champion,
+            "incomparable_candidate": incomparable_candidate,
             "running": {"node_count": len(running), "queue_count": len(active),
                         "first_node": summary(running[0]) if running else None,
                         "first_queue": {k: active[0].get(k) for k in queue_fields} if active else None},

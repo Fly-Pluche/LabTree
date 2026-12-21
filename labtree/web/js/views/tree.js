@@ -749,6 +749,8 @@
     const meta = getMeta();
     const heroQ = (exec && exec.p0_question) || ns.p0_question || story.hero_question || meta.title || L("实验决策总览", "Research Decision Board");
     const champ = exec && exec.champion;
+    const candidate = !champ && exec && exec.incomparable_candidate;
+    const cardNode = champ || candidate;
     const base = exec && exec.baseline;
     const running = (exec && exec.running) || { node_count: 0, queue_count: 0 };
     const fullOpenDirs = LT.getOpenDirectives ? [...LT.getOpenDirectives()].reverse() : [];
@@ -761,25 +763,24 @@
 
     let champBadge = "";
     let champSub = "";
-    if (champ) {
-      const st = champ.comparability_status || "no_baseline";
-      const noteObj = champ.comparability_note || {};
+    if (cardNode) {
+      const st = cardNode.comparability_status || "no_baseline";
+      const noteObj = cardNode.comparability_note || {};
       const noteTxt = L(noteObj.zh || noteObj.en || "", noteObj.en || "");
-      if (st === "verified_comparable") {
+      if (candidate) {
+        champBadge = `<span class="pill pill-failed">⛔ ${L("不可直接比", "Incomparable")}</span>`;
+      } else if (st === "verified_comparable") {
         champBadge = `<span class="pill pill-done" title="${esc(noteTxt)}">✓ ${L("同口径可信", "Comparable")}</span>`;
       } else if (st === "caution") {
         champBadge = `<span class="pill pill-queued" title="${esc(noteTxt)}">⚠ ${L("需核条件", "Caution")}</span>`;
-      } else if (st === "incomparable") {
-        champBadge = `<span class="pill pill-failed" title="${esc(noteTxt)}">⛔ ${L("不可直接比", "Incomparable")}</span>`;
       } else if (st === "baseline_only") {
         champBadge = `<span class="pill pill-muted">${L("仅基线", "Baseline Only")}</span>`;
       } else {
         champBadge = `<span class="pill pill-muted">${L("暂无基线", "No Baseline")}</span>`;
       }
-      const isBaseBest = base && base.id === champ.id;
-      champSub = isBaseBest || st === "incomparable"
-        ? noteTxt
-        : (base ? `${L("基线", "Baseline")}: ${base.metric_text}${champ.delta_text ? ` (${champ.delta_text})` : ""}` : noteTxt);
+      champSub = champ && base && base.id !== champ.id
+        ? `${L("基线", "Baseline")}: ${base.metric_text}${champ.delta_text ? ` (${champ.delta_text})` : ""}`
+        : noteTxt;
     }
 
     const runFirst = running.first_queue || running.first_node;
@@ -831,13 +832,14 @@
           ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-primary" data-directive-open="project" data-directive-target="" data-directive-label="${esc(meta.project || L("项目全局", "Project"))}">💬 ${L("下达批示", "+ Directive")}</button>` : ""}
         </div>
         <div class="exec-grid">
-          <div class="exec-card ${champ ? "is-clickable" : ""}" ${champ ? `data-open-node="${esc(champ.id)}"` : ""}>
+          <div class="exec-card ${cardNode ? "is-clickable" : ""}" ${cardNode ? `data-open-node="${esc(cardNode.id)}"` : ""}>
             <div class="exec-card-top">
-              <span class="exec-card-k">🏆 ${L("当前最优", "Current Best")}</span>
+              <span class="exec-card-k">${candidate ? L("候选实验", "Candidate") : L("🏆 当前最优", "🏆 Current Best")}</span>
               ${champBadge}
             </div>
-            ${champ ? `
-              <div class="exec-main-val"><span class="mono exec-big-num">${esc(champ.metric_text)}</span> <span class="exec-champ-name">${esc(champ.title)}</span></div>
+            ${candidate ? `<div class="exec-main-val">${L("尚无可比胜出者", "No comparable winner yet")}</div>` : ""}
+            ${cardNode ? `
+              <div class="exec-main-val"><span class="mono exec-big-num">${esc(cardNode.metric_text)}</span> <span class="exec-champ-name">${esc(cardNode.title)}</span></div>
               <div class="exec-sub">${esc(champSub)}</div>
             ` : `<div class="exec-empty">${L("尚无已完成的里程碑实测", "No completed milestone run yet")}</div>`}
           </div>

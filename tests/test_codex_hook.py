@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from labtree import sdk
 from labtree.adapters.demo import DemoAdapter
 from labtree.hooks.setup import setup_codex
 from labtree.hooks.writepath_hook import _has_session_sync_event
@@ -229,6 +230,16 @@ class TestBundledCodexHook(unittest.TestCase):
                 _run_hook(dict(base, hook_event_name="PostToolUse"))
                 self.assertEqual(_run_hook(dict(base, hook_event_name="Stop"))["decision"], "block")
 
+    def test_delayed_sdk_write_between_turns_does_not_sync_next_turn(self):
+        base = dict(cwd=str(self.repo), session_id="delayed", turn_id="1")
+        _run_hook(dict(base, hook_event_name="SessionStart"))
+        self.assertEqual(_run_hook(dict(base, hook_event_name="Stop")), {})
+        sdk.log_run("late", dir=self.repo / ".experiments", session_id="delayed", auto_git=False, metrics={"score": 1})
+        base.update(turn_id="2", tool_name="Bash", tool_input={"command": "python eval.py"})
+        _run_hook(dict(base, hook_event_name="PreToolUse"))
+        _run_hook(dict(base, hook_event_name="PostToolUse"))
+        self.assertEqual(_run_hook(dict(base, hook_event_name="Stop"))["decision"], "block")
+
     def test_rotated_and_oversize_event_log(self):
         exp = self.repo / ".experiments"
         log = exp / "session_events.jsonl"
@@ -258,6 +269,7 @@ class TestBundledCodexHook(unittest.TestCase):
         spec.loader.exec_module(mod)
         home = self.tmp / "home with spaces"
         res = mod.install_codex_hook(home)
+        self.assertEqual(set(res["added_events"]), {"SessionStart", "PreToolUse", "PostToolUse", "Stop"})
         self.assertEqual(res["hooks_json"], str((home / "hooks.json").resolve()))
         self.assertEqual(setup_codex(home)["added_events"], [])
         self.assertEqual(Path(res["hook_script"]).read_bytes(), HOOK_SCRIPT.read_bytes())
@@ -273,7 +285,7 @@ class TestBundledCodexHook(unittest.TestCase):
 
         res1 = setup_codex(fake_codex)
         self.assertTrue(res1["ok"])
-        self.assertEqual(set(res1["added_events"]), {"SessionStart", "PostToolUse", "Stop"})
+        self.assertEqual(set(res1["added_events"]), {"SessionStart", "PreToolUse", "PostToolUse", "Stop"})
         self.assertTrue((fake_codex / "hooks" / "labtree_writepath_hook.py").is_file())
 
         # Second run is idempotent (no duplicate hook entries)
@@ -281,6 +293,7 @@ class TestBundledCodexHook(unittest.TestCase):
         self.assertEqual(res2["added_events"], [])
         cfg = json.loads((fake_codex / "hooks.json").read_text(encoding="utf-8"))
         self.assertEqual(len(cfg["hooks"]["SessionStart"]), 2)  # original + labtree
+        self.assertEqual(len(cfg["hooks"]["PreToolUse"]), 1)
         self.assertEqual(len(cfg["hooks"]["PostToolUse"]), 1)
         self.assertEqual(len(cfg["hooks"]["Stop"]), 1)
 

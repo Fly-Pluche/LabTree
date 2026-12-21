@@ -1301,7 +1301,10 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
         else:
             out.pop("git_commit", None)
     if "git_dirty" in out:
-        out["git_dirty"] = bool(out.get("git_dirty"))
+        if out["git_dirty"] is None:
+            out.pop("git_dirty", None)
+        else:
+            out["git_dirty"] = bool(out["git_dirty"])
     if "command" in out:
         cmd = strip_surrogates(out.get("command")).strip()[:500]
         if cmd:
