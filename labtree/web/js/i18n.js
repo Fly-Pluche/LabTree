@@ -59,14 +59,20 @@
   function renderShortcutsGrid() {
     const grid = $("kbd-modal-grid");
     if (!grid) return;
+    const human = LT.isHumanMode && LT.isHumanMode();
     const rows = [
+      [L("切换人类决策视图 / Harness 完整视图", "Toggle Human Decision / Harness View"), `<kbd class="kbd-key">v</kbd>`],
       [L("搜索分支 / 依据 / 节点", "Search branches / nodes"), `<kbd class="kbd-key">/</kbd>`],
-      [L("切换主视图（1 树 · 2 对比 · 3 集群 · 4 总览）", "Switch tabs (1 Tree · 2 Compare · 3 Ops · 4 Overview)"), `<kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd> <kbd class="kbd-key">4</kbd>`],
-      [L("打开记忆与体检（Beliefs / Recall / Reflect）", "Open Memory & Reflect (Beliefs / Recall / Reflect)"), `<kbd class="kbd-key">m</kbd>`],
-      [L("展开 / 收起探索诊断面板（覆盖 / 预检 / 清理）", "Toggle Diagnostics panel (Coverage / Pre-flight / Hygiene)"), `<kbd class="kbd-key">d</kbd>`],
-      ...(LT.canEditUi() ? [[L("新建实验分支", "New experiment branch"), `<kbd class="kbd-key">n</kbd>`]] : []),
-      [L("打开一页研究交接简报（预览与复制）", "Open Research Brief modal"), `<kbd class="kbd-key">c</kbd>`],
-      [L("打开重点收藏汇总", "Open Starred Focus drawer"), `<kbd class="kbd-key">h</kbd>`],
+      human
+        ? [L("切换主视图（1 树 · 2 对比 · 4 总览）", "Switch tabs (1 Tree · 2 Compare · 4 Overview)"), `<kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">4</kbd>`]
+        : [L("切换主视图（1 树 · 2 对比 · 3 集群 · 4 总览）", "Switch tabs (1 Tree · 2 Compare · 3 Ops · 4 Overview)"), `<kbd class="kbd-key">1</kbd> <kbd class="kbd-key">2</kbd> <kbd class="kbd-key">3</kbd> <kbd class="kbd-key">4</kbd>`],
+      ...(!human ? [
+        [L("打开记忆与体检（Beliefs / Recall / Reflect）", "Open Memory & Reflect (Beliefs / Recall / Reflect)"), `<kbd class="kbd-key">m</kbd>`],
+        [L("展开 / 收起探索诊断面板（覆盖 / 预检 / 清理）", "Toggle Diagnostics panel (Coverage / Pre-flight / Hygiene)"), `<kbd class="kbd-key">d</kbd>`],
+        ...(LT.canEditUi() ? [[L("新建实验分支", "New experiment branch"), `<kbd class="kbd-key">n</kbd>`]] : []),
+        [L("打开一页研究交接简报（预览与复制）", "Open Research Brief modal"), `<kbd class="kbd-key">c</kbd>`],
+        [L("打开重点收藏汇总", "Open Starred Focus drawer"), `<kbd class="kbd-key">h</kbd>`],
+      ] : []),
       [L("打开项目术语词典", "Open Project Glossary"), `<kbd class="kbd-key">g</kbd>`],
       [L("刷新远端 / 本地实测状态", "Sync live run status"), `<kbd class="kbd-key">r</kbd>`],
       [L("切换深色 / 浅色主题", "Toggle Dark / Light theme"), `<kbd class="kbd-key">t</kbd>`],

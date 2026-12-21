@@ -178,9 +178,22 @@ class TestBrowserE2E(unittest.TestCase):
             resolved_cnt = sum(1 for d in self.srv.store.read_state().get("directives", []) if d.get("status") == "resolved")
             self.assertEqual(resolved_cnt, 1)
 
-            # 3. Hotkey 'v' toggles cleanly between Human and Harness views
+            # 3. Shortcuts modal reflects active view mode and 'v' toggles live between Human and Harness views
+            page.keyboard.press("?")
+            page.wait_for_selector("#kbd-modal-backdrop.open")
+            human_kbd = page.locator("#kbd-modal-grid").inner_text()
+            self.assertIn("Toggle Human Decision / Harness View", human_kbd)
+            self.assertNotIn("Memory & Reflect", human_kbd)
+            self.assertNotIn("3 Ops", human_kbd)
+            self.assertIsNone(cjk_re.search(human_kbd), "Unexpected CJK in Human shortcuts modal")
             page.keyboard.press("v")
             page.wait_for_selector("body.mode-harness")
+            harness_kbd = page.locator("#kbd-modal-grid").inner_text()
+            self.assertIn("Toggle Human Decision / Harness View", harness_kbd)
+            self.assertIn("Memory & Reflect", harness_kbd)
+            self.assertIn("3 Ops", harness_kbd)
+            self.assertIsNone(cjk_re.search(harness_kbd), "Unexpected CJK in Harness shortcuts modal")
+            page.keyboard.press("Escape")
             self.assertTrue(page.locator("#btn-toggle-edit-mode").is_visible())
             self.assertTrue(page.locator("#tab-btn-ops").is_visible())
             page.keyboard.press("v")

@@ -319,6 +319,9 @@
       btnA.textContent = L("🤖 Harness", "🤖 Harness");
       btnA.title = L("Harness 完整调试与记忆视图（快捷键 v）", "Harness Inspector View (v)");
     }
+    if ($("kbd-modal-backdrop") && $("kbd-modal-backdrop").classList.contains("open") && LT.renderShortcutsGrid) {
+      LT.renderShortcutsGrid();
+    }
   }
 
   function hasUnsavedDrawerDraft() {
