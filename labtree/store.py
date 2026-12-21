@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import re
@@ -19,6 +20,7 @@ from .exporter import (
     resolve_static_roots as _resolve_static_roots,
 )
 from .memory_renderers import render_brief_from_state
+from .paths import hash_repo_data_file
 from .projector import PayloadProjector
 from .storage import (
     ConflictError, NotFoundError, RefreshBusyError, StateStorage, ValidationError, atomic_write_json,
@@ -29,6 +31,9 @@ from .registry import register_project
 from .schema import (
     BELIEF_EVIDENCE_KINDS,
     BRANCH_PRIORITY_VALUES,
+    DIRECTIVE_STATUSES,
+    DIRECTIVE_TARGET_KINDS,
+    GIT_DIFF_STATUSES,
     HIGHLIGHT_COLORS,
     ID_CLEAN_RE,
     MEMORY_EVENT_KINDS,
@@ -43,6 +48,7 @@ from .schema import (
     normalize_belief_status,
     normalize_branch_status,
     normalize_charter,
+    normalize_directive_record,
     normalize_eval_mode,
     normalize_eval_scope,
     normalize_finding_item,
@@ -50,6 +56,7 @@ from .schema import (
     normalize_highlight_record,
     normalize_hygiene_status,
     normalize_node_status,
+    normalize_node_tier,
     normalize_preflight,
     normalize_reports_list,
     normalize_signal,
@@ -62,7 +69,11 @@ from .schema import (
     would_create_cycle,
 )
 
+FACT_FIELDS = {"tier", "git_diff_hash", "git_diff_status", "params_hash", "dataset_path", "dataset_hash",
+               "item_results_path", "item_results_hash", "fact_sealed", "fact_mutated", "fact_mutation_count", "fact_snapshot"}
+
 ALLOWED_NODE_FIELDS = frozenset({
+    *FACT_FIELDS,
     "title",
     "short_label",
     "plain_name",
@@ -117,7 +128,7 @@ ALLOWED_NODE_FIELDS = frozenset({
 ALLOWED_BRANCH_FIELDS = frozenset({
     "title",
     "subtitle",
-    "parent_id",
+    "parent_id", "parent_ids", "branch_rev",
     "status",
     "priority",
     "purpose",
@@ -222,9 +233,105 @@ def _merge_params(target: dict[str, Any], body: dict[str, Any], *, clear_null: b
 def _merge_metrics(target: dict[str, Any], values: Any) -> None:
     if not isinstance(values, dict):
         raise ValidationError("metrics must be a JSON object")
-    if not isinstance(target.get("metrics"), dict):
-        target["metrics"] = {}
     target["metrics"].update(values)
+
+
+def _sync_node_facts_unlocked(target, state, body, *, repo_root, stamp, session_id, harness, action):
+    patch = action == "node.update"
+    if action.startswith("node.adopt"):
+        for key in ("git_commit", "git_dirty", "seed"):
+            if key in body:
+                target[key] = body[key]
+    _merge_params(target, body, clear_null=patch)
+    params = {**(target.get("hyperparams") or {}), **(target.get("params") or {})}
+    target["params_hash"] = hashlib.sha256(
+        json.dumps(params, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    ).hexdigest()[:12] if params else None
+    try:
+        target["tier"] = normalize_node_tier(body.get("tier", target.get("tier")))
+        for prefix in ("dataset", "item_results"):
+            path_key, hash_key = prefix + "_path", prefix + "_hash"
+            if path_key in body:
+                path = target[path_key] = body[path_key]
+                target[hash_key] = hash_repo_data_file(repo_root, path) if path is not None else None
+            else:
+                target.setdefault(path_key, None)
+                target.setdefault(hash_key, None)
+    except (ValueError, OSError) as exc:
+        raise ValidationError(str(exc)) from exc
+
+    status = body.get("git_diff_status", target.get("git_diff_status"))
+    if status not in (None, *GIT_DIFF_STATUSES):
+        raise ValidationError("Invalid git_diff_status")
+    target["git_diff_status"] = status
+    diff = body.get("git_diff_hash", target.get("git_diff_hash"))
+    if diff is not None and not isinstance(diff, str):
+        raise ValidationError("git_diff_hash must be a string or null")
+    target["git_diff_hash"] = diff if status in (None, "ok") else None
+    target.setdefault("fact_sealed", False)
+    target.setdefault("fact_mutated", False)
+    target.setdefault("fact_mutation_count", 0)
+    target.setdefault("fact_snapshot", None)
+    before = dict(target["metrics"]) if target["fact_sealed"] else {}
+    if (patch and "metrics" in body) or (action.startswith("run.") and body.get("metrics") is not None):
+        _merge_metrics(target, body["metrics"])
+    metrics = target["metrics"]
+    if not target["fact_sealed"]:
+        if target.get("status") in ("completed", "done") and metrics:
+            keys = ("git_commit", "git_dirty", "git_diff_hash", "git_diff_status", "params_hash", "dataset_hash", "seed")
+            target["fact_snapshot"] = {
+                "metrics": copy.deepcopy(metrics), "sealed_at": stamp,
+                "input_fingerprint": {k: target.get(k) for k in keys},
+                "item_results_hash": target["item_results_hash"],
+            }
+            target.update(fact_sealed=True, fact_mutated=False)
+    elif metrics != before and metrics != target["fact_snapshot"]["metrics"]:
+        target["fact_mutated"] = True
+        target["fact_mutation_count"] += 1
+        return {"fact_mutated_keys": {
+            k: {"before": str(before.get(k))[:120], "after": str(v)[:120]}
+            for k, v in metrics.items() if k not in before or before[k] != v
+        }}
+    return {}
+
+
+def _branch_edges(branches, bid, body, current=()):
+    if "parent_ids" in body:
+        parents = body["parent_ids"]
+        if not isinstance(parents, list) or any(not isinstance(p, str) or not p.strip() for p in parents):
+            raise ValidationError("parent_ids must be a list of nonempty strings")
+    else:
+        primary = body.get("parent_id")
+        if primary is not None and not isinstance(primary, str):
+            raise ValidationError("parent_id must be a string or null")
+        parents = ([primary] if primary and primary.strip() else []) + list(current[1:])
+    parents = list(dict.fromkeys(p.strip() for p in parents))
+    ids = {b["id"] for b in branches}
+    for pid in parents:
+        if pid not in ids:
+            raise ValidationError(f"Parent branch not found: {pid}")
+    if would_create_cycle(branches, bid, parents):
+        raise ValidationError("Cannot reparent branch (would create a cycle)")
+    return {"parent_ids": parents, "parent_id": parents[0] if parents else None}
+
+
+def _references_node(branch, node_ids):
+    return branch.get("highlight_node_id") in node_ids or not node_ids.isdisjoint(branch["node_ids"])
+
+
+def _bump_node_branches(state, node_ids):
+    for branch in state["branches"]:
+        if _references_node(branch, node_ids):
+            branch["branch_rev"] += 1
+
+
+def _sync_node_branches(state, target, body):
+    touched = {target["id"]}
+    if body.get("is_baseline") is not None:
+        if body["is_baseline"]:
+            touched.update(n["id"] for n in state["nodes"] if n.get("is_baseline"))
+        _set_baseline(state, target, bool(body["is_baseline"]))
+    _bump_node_branches(state, touched)
 
 
 def _set_baseline(state: dict[str, Any], target: dict[str, Any], enabled: bool) -> None:
@@ -309,13 +416,15 @@ class CockpitStore(StateStorage, PayloadProjector):
             return st, lv, ev
 
         state, live, events = self._with_state_lock(False, _load_all)
-        return self._merge(
+        payload = self._merge(
             state,
             live,
             static_mode=static_mode,
             refresh_error=refresh_error,
             recent_events=events,
         )
+        payload["state"]["directives"] = state["directives"]
+        return payload
 
     def get_sessions(self, limit: int = 50) -> dict[str, Any]:
         clamped = max(1, min(int(limit), 500))
@@ -340,13 +449,33 @@ class CockpitStore(StateStorage, PayloadProjector):
             result["data"] = self.get_merged_payload()
         return {"ok": True, **result}
 
+    def _check_write_rev_unlocked(self, state, body):
+        self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+        self._check_branch_rev_unlocked(state, body, None)
+
+    def _check_branch_rev_unlocked(self, state, body, branch):
+        expected = body.get("expected_branch_rev")
+        if expected is None:
+            return
+        if branch is None:
+            raise ValidationError("expected_branch_rev requires a single branch without shared writes; use expected_rev")
+        if type(expected) is not int:
+            raise ValidationError("expected_branch_rev must be an integer")
+        current = branch["branch_rev"]
+        if current != expected:
+            payload = self._merge(state, self._read_json_unlocked(self.live_path), recent_events=self._read_events_unlocked())
+            payload["current_branch_rev"] = current
+            err = ConflictError(state["rev"], payload, f"Revision conflict: rev={state['rev']}, current_branch_rev={current}")
+            err.current_branch_rev = current
+            raise err
+
     def create_branch(self, body: dict[str, Any], *, include_data: bool = True) -> dict[str, Any]:
         session_id = str(body.get("session_id") or "").strip() or None
         harness = str(body.get("harness") or "").strip() or None
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             branches = state.setdefault("branches", [])
             by_id = {str(b.get("id")): b for b in branches if isinstance(b, dict) and b.get("id")}
@@ -355,14 +484,6 @@ class CockpitStore(StateStorage, PayloadProjector):
             title = body.get("title")
             if not isinstance(title, str) or not title.strip():
                 raise ValidationError("Branch title is required and cannot be empty")
-
-            raw_parent = body.get("parent_id")
-            if raw_parent is None or (isinstance(raw_parent, str) and not raw_parent.strip()):
-                parent_id = None
-            elif isinstance(raw_parent, str) and raw_parent.strip() in by_id:
-                parent_id = raw_parent.strip()
-            else:
-                raise ValidationError(f"Parent branch not found: {raw_parent}")
 
             try:
                 status = normalize_branch_status(body.get("status"), default="planned")
@@ -410,7 +531,8 @@ class CockpitStore(StateStorage, PayloadProjector):
             stamp = now_iso()
             branch: dict[str, Any] = {
                 "id": bid,
-                "parent_id": parent_id,
+                **_branch_edges(branches, bid, body),
+                "branch_rev": state["branch_rev_high_water"].get(bid, 0) + 1,
                 "status": status,
                 "priority": priority,
                 "view_kind": view_kind,
@@ -536,25 +658,26 @@ class CockpitStore(StateStorage, PayloadProjector):
                 raise NotFoundError(f"Branch not found: {bid}")
             node_ids_set = {str(n.get("id")) for n in (state.get("nodes") or []) if isinstance(n, dict)}
 
+            edge_update = "parent_id" in body or "parent_ids" in body
+            try:
+                requested = normalize_str_list(body.get("node_ids"), "node_ids")
+            except ValueError as exc:
+                raise ValidationError(str(exc)) from exc
+            if body.get("expected_branch_rev") is not None:
+                refs = set(requested)
+                if body.get("highlight_node_id"):
+                    refs.add(str(body["highlight_node_id"]).strip())
+                shared = any(_references_node(b, refs) for b in branches if b is not target)
+                self._check_branch_rev_unlocked(state, body, None if edge_update or shared else target)
+            if edge_update:
+                target.update(_branch_edges(branches, bid, body, target["parent_ids"]))
             for key, val in body.items():
-                if key not in ALLOWED_BRANCH_FIELDS:
+                if key not in ALLOWED_BRANCH_FIELDS or key in ("parent_id", "parent_ids", "branch_rev"):
                     continue
                 if key == "title":
                     if not isinstance(val, str) or not val.strip():
                         raise ValidationError("Branch title cannot be empty")
                     target["title"] = val.strip()
-                elif key == "parent_id":
-                    if val is None or (isinstance(val, str) and not val.strip()):
-                        target["parent_id"] = None
-                    elif isinstance(val, str):
-                        new_pid = val.strip()
-                        if new_pid not in by_id:
-                            raise ValidationError(f"Parent branch not found: {new_pid}")
-                        if would_create_cycle(branches, bid, new_pid):
-                            raise ValidationError("Cannot reparent branch under itself or a descendant (would create a cycle)")
-                        target["parent_id"] = new_pid
-                    else:
-                        raise ValidationError("parent_id must be a string or null")
                 elif key == "status":
                     try:
                         target["status"] = normalize_branch_status(val)
@@ -621,11 +744,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                     else:
                         target.pop("execution_notes", None)
                 elif key == "node_ids":
-                    try:
-                        raw_nids = normalize_str_list(val, "node_ids")
-                    except ValueError as exc:
-                        raise ValidationError(str(exc)) from exc
-                    target["node_ids"] = [nid for nid in raw_nids if nid in node_ids_set]
+                    target["node_ids"] = [nid for nid in requested if nid in node_ids_set]
                 elif key in ("matrix", "comparison_table", "protocol"):
                     if val is None or isinstance(val, dict):
                         target[key] = val
@@ -735,6 +854,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                 target.pop("key_details", None)
                 appended_text = finding_to_text(norm_af)
 
+            target["branch_rev"] += 1
             sync_branch_aliases(target)
             target["updated_at"] = now_iso()
             action_name = "branch.add_finding" if appended_text else "branch.update"
@@ -765,6 +885,7 @@ class CockpitStore(StateStorage, PayloadProjector):
         finding: str | dict[str, Any],
         *,
         expected_rev: int | None = None,
+        expected_branch_rev: int | None = None,
         session_id: str | None = None,
         harness: str | None = None,
         include_data: bool = True,
@@ -776,6 +897,7 @@ class CockpitStore(StateStorage, PayloadProjector):
             "id": branch_id,
             "append_finding": norm,
             "expected_rev": expected_rev,
+            "expected_branch_rev": expected_branch_rev,
             "session_id": session_id,
             "harness": harness,
         }, include_data=include_data)
@@ -786,7 +908,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             branches = state.setdefault("branches", [])
             bid = str(body.get("id") or "").strip()
@@ -801,30 +923,32 @@ class CockpitStore(StateStorage, PayloadProjector):
             if target is None:
                 raise NotFoundError(f"Branch not found: {bid}")
 
-            if mode == "reparent":
-                old_parent = target.get("parent_id")
-                for b in branches:
-                    if isinstance(b, dict) and b.get("parent_id") == bid:
-                        b["parent_id"] = old_parent
-                state["branches"] = [b for b in branches if not (isinstance(b, dict) and b.get("id") == bid)]
-                deleted_ids = [bid]
-            else:
-                children_map: dict[str, list[str]] = {}
-                for b in branches:
-                    if isinstance(b, dict) and b.get("id"):
-                        pid = b.get("parent_id")
-                        if pid:
-                            children_map.setdefault(str(pid), []).append(str(b["id"]))
-                to_delete: set[str] = set()
-                stack = [bid]
-                while stack:
-                    cur = stack.pop()
-                    if cur in to_delete:
-                        continue
-                    to_delete.add(cur)
-                    stack.extend(children_map.get(cur, []))
-                state["branches"] = [b for b in branches if not (isinstance(b, dict) and b.get("id") in to_delete)]
-                deleted_ids = sorted(to_delete)
+            to_delete = {bid}
+            if mode == "cascade":
+                while True:
+                    more = {b["id"] for b in branches if b["parent_ids"] and set(b["parent_ids"]) <= to_delete}
+                    if more <= to_delete:
+                        break
+                    to_delete.update(more)
+            deleted_ids = sorted(to_delete)
+            high_water = state["branch_rev_high_water"]
+            for key in deleted_ids:
+                high_water[key] = max(high_water.get(key, 0), by_id[key]["branch_rev"])
+            state["branches"] = [b for b in branches if b["id"] not in to_delete]
+            replacement = target["parent_ids"] if mode == "reparent" else []
+            for b in state["branches"]:
+                if to_delete.isdisjoint(b["parent_ids"]):
+                    continue
+                parents = list(dict.fromkeys(
+                    p for old in b["parent_ids"] for p in (replacement if old in to_delete else [old])
+                    if p != b["id"]
+                ))
+                b.update(parent_ids=parents, parent_id=parents[0] if parents else None)
+                b["branch_rev"] += 1
+            stamp = now_iso()
+            for d in state["directives"]:
+                if d["target_kind"] == "branch" and d["target_id"] in to_delete and d["status"] == "open":
+                    d.update(status="resolved", resolved_at=stamp, resolution_note="Target branch deleted")
 
             event_entry = self._commit_unlocked(
                 state,
@@ -853,7 +977,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
             result = handler(state, body, now_iso())
             return {"action": action, **result}
 
@@ -1008,6 +1132,7 @@ class CockpitStore(StateStorage, PayloadProjector):
             if clean_id not in nids:
                 nids.append(clean_id)
             target_branch["updated_at"] = stamp
+            target_branch["branch_rev"] += 1
 
         event_entry = self._commit_unlocked(
             state,
@@ -1130,6 +1255,11 @@ class CockpitStore(StateStorage, PayloadProjector):
             "notes": str(body.get("notes") or src.get("notes") or "").strip(),
             "needs_causality": needs_causality,
         }
+        _merge_params(new_node, src)
+        facts = {k: src[k] for k in (*FACT_FIELDS, "git_commit", "git_dirty", "seed") if k in src}
+        facts.update(body)
+        _sync_node_facts_unlocked(new_node, state, facts, repo_root=self._repo_root(), stamp=stamp,
+                                  session_id=session_id, harness=harness, action="node.adopt_discovered")
         if src.get("live_detail") is not None:
             new_node["live_detail"] = src["live_detail"]
         if src.get("remote_updated_at"):
@@ -1151,6 +1281,7 @@ class CockpitStore(StateStorage, PayloadProjector):
             if final_id not in nids:
                 nids.append(final_id)
             target_branch["updated_at"] = stamp
+            target_branch["branch_rev"] += 1
 
         event_entry = self._commit_unlocked(
             state,
@@ -1230,9 +1361,8 @@ class CockpitStore(StateStorage, PayloadProjector):
                     if active_st:
                         target["stage"] = active_st[0]
 
-        _merge_params(target, body, clear_null=True)
         for key in ordered_keys:
-            if key in ("params", "hyperparams"):
+            if key in FACT_FIELDS or key in ("params", "hyperparams", "metrics"):
                 continue
             val = body[key]
             if key == "reports":
@@ -1280,10 +1410,6 @@ class CockpitStore(StateStorage, PayloadProjector):
                 if not isinstance(val, list):
                     raise ValidationError("caveats must be a list of strings")
                 target["caveats"] = [str(x).strip() for x in val if str(x).strip()]
-            elif key == "metrics":
-                _merge_metrics(target, val)
-            elif key == "is_baseline":
-                _set_baseline(state, target, bool(val))
             elif key == "needs_causality":
                 target["needs_causality"] = bool(val)
             elif key == "config_diff":
@@ -1351,11 +1477,14 @@ class CockpitStore(StateStorage, PayloadProjector):
         if target.get("parents") or str(target.get("pivot_badge") or "").strip():
             target["needs_causality"] = False
 
+        extra = _sync_node_facts_unlocked(target, state, body, repo_root=self._repo_root(), stamp=stamp,
+                                         session_id=session_id, harness=harness, action="node.update")
+        _sync_node_branches(state, target, body)
         event_entry = self._commit_unlocked(
             state,
             session_id=session_id,
             harness=harness,
-            action="node.update",
+            action="node.update", event_extra=extra,
             target_id=nid,
             summary=f"Updated node {nid} (status={target.get('status')})",
         )
@@ -1390,29 +1519,34 @@ class CockpitStore(StateStorage, PayloadProjector):
 
             branch_id = str(body.get("branch_id") or body.get("branch") or "").strip()
             target_branch = None
+            new_branch = False
             if branch_id:
                 branches_list = state.setdefault("branches", [])
                 target_branch = next(
                     (b for b in branches_list if isinstance(b, dict) and str(b.get("id")) == branch_id),
                     None,
                 )
+                if body.get("expected_branch_rev") is not None:
+                    shared = any(_references_node(b, {nid}) for b in branches_list if b is not target_branch)
+                    safe = not shared and body.get("is_baseline") is None
+                    self._check_branch_rev_unlocked(state, body, target_branch if safe else None)
                 if target_branch is None:
                     if body.get("auto_create_branch", True):
+                        new_branch = True
                         clean_bid = ID_CLEAN_RE.sub("_", branch_id).strip("._-")[:64] or f"br_{uuid.uuid4().hex[:8]}"
                         existing_bids = {str(b.get("id")) for b in branches_list if isinstance(b, dict) and b.get("id")}
                         parent_req = str(body.get("parent_branch_id") or "").strip()
-                        if parent_req and parent_req in existing_bids:
-                            parent_bid: str | None = parent_req
-                        else:
-                            # Never fabricate parent-child causality from record order.
-                            parent_bid = None
+                        if clean_bid in existing_bids:
+                            raise ValidationError(f"Branch id already exists: {clean_bid}")
+                        edges = body if "parent_ids" in body else {"parent_id": parent_req if parent_req in existing_bids else None}
                         br_pri = str(body.get("branch_priority") or "P0").strip()
                         if br_pri not in BRANCH_PRIORITY_VALUES:
                             br_pri = "P0"
                         raw_run_st = str(body.get("status") or "completed").strip().lower()
                         target_branch = {
                             "id": clean_bid,
-                            "parent_id": parent_bid,
+                            **_branch_edges(branches_list, clean_bid, edges),
+                            "branch_rev": state["branch_rev_high_water"].get(clean_bid, 0) + 1,
                             "status": "running" if raw_run_st == "running" else "completed",
                             "priority": br_pri,
                             "view_kind": "summary",
@@ -1430,10 +1564,12 @@ class CockpitStore(StateStorage, PayloadProjector):
                             "created_at": stamp,
                             "updated_at": stamp,
                         }
-                        branches_list.append(target_branch)
+                        branch_id = clean_bid
                     else:
                         raise NotFoundError(f"Branch not found: {branch_id}")
 
+            else:
+                self._check_branch_rev_unlocked(state, body, None)
             existing = by_id.get(nid)
             created = existing is None
             stage_ids = [s.get("id") for s in state.get("stages") or [] if isinstance(s, dict)]
@@ -1529,10 +1665,6 @@ class CockpitStore(StateStorage, PayloadProjector):
                 if "short_label" in body and isinstance(body.get("short_label"), str) and body["short_label"].strip():
                     target["short_label"] = smart_short_label(body["short_label"], max_len=32, fallback=nid)
 
-            if body.get("metrics") is not None:
-                _merge_metrics(target, body["metrics"])
-            _merge_params(target, body)
-
             if "parents" in body and body.get("parents") is not None:
                 if not isinstance(body["parents"], list):
                     raise ValidationError("parents must be a list of strings")
@@ -1610,8 +1742,9 @@ class CockpitStore(StateStorage, PayloadProjector):
                 merged_rem = dict(cur_rem)
                 merged_rem.update(copy.deepcopy(body["remote"]))
                 target["remote"] = merged_rem
-            if body.get("is_baseline") is not None:
-                _set_baseline(state, target, bool(body["is_baseline"]))
+            action = "run.log" if created else "run.update"
+            extra = _sync_node_facts_unlocked(target, state, body, repo_root=self._repo_root(), stamp=stamp,
+                                             session_id=session_id, harness=harness, action=action)
 
             hygiene_warnings: list[str] = []
             if target_branch is not None:
@@ -1626,9 +1759,10 @@ class CockpitStore(StateStorage, PayloadProjector):
                     and not by_id[str(x)].get("is_graveyard")
                     and by_id[str(x)].get("status") != "invalidated"
                 ]
-                if len(active_in_branch) > 12:
+                milestones = sum(n["tier"] != "raw" for n in active_in_branch)
+                if milestones > 12:
                     hygiene_warnings.append(
-                        f"Branch '{target_branch.get('id')}' now has {len(active_in_branch)} active nodes (>12); "
+                        f"Branch '{target_branch.get('id')}' now has {milestones} active milestones (>12); "
                         "keep raw sweep/neutral trials in external logs and curate milestones/champions only."
                     )
                 cohorts = sorted({
@@ -1666,18 +1800,23 @@ class CockpitStore(StateStorage, PayloadProjector):
                     if next_run:
                         ns["active_node_id"] = next_run
 
+            _sync_node_branches(state, target, body)
+            if new_branch:
+                branches_list.append(target_branch)
             verb = "Logged" if created else "Updated"
             event_entry = self._commit_unlocked(
                 state,
                 session_id=session_id,
                 harness=harness,
-                action="run.log" if created else "run.update",
+                action=action, event_extra=extra,
                 target_id=nid,
                 summary=f"{verb} run {nid}" + (f" -> {branch_id}" if branch_id else ""),
             )
             res_payload: dict[str, Any] = {
                 "rev": event_entry["rev"], "created": created, "node": target, "branch_id": branch_id or None,
             }
+            if target_branch:
+                res_payload["branch_rev"] = target_branch["branch_rev"]
             if hygiene_warnings:
                 res_payload["warnings"] = hygiene_warnings
             return res_payload
@@ -1697,7 +1836,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
             updated_sections: list[str] = []
 
             if "north_star" in body and body["north_star"] is not None:
@@ -1942,7 +2081,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             nid = str(body.get("id") or body.get("node_id") or "").strip()
             if not nid:
@@ -1972,6 +2111,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                     target["prev_stage"] = target.get("stage")
                 if target.get("status") != "invalidated":
                     target["prev_status"] = target.get("status")
+            _bump_node_branches(state, {nid})
             target["is_graveyard"] = True
             target["status"] = "invalidated"
             target["stage"] = graveyard_stage
@@ -2040,7 +2180,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             live = self._read_json_unlocked(self.live_path) or {}
             discovered_list = live.get("discovered_nodes") or []
@@ -2072,6 +2212,10 @@ class CockpitStore(StateStorage, PayloadProjector):
 
             stamp = now_iso()
             adopted_ids: list[str] = []
+            touched = set()
+            cap = body.get("max_branch_nodes", 0)
+            if type(cap) is not int or cap < 0:
+                raise ValidationError("max_branch_nodes must be a nonnegative integer")
             for item in discovered_list:
                 if not isinstance(item, dict):
                     continue
@@ -2113,6 +2257,9 @@ class CockpitStore(StateStorage, PayloadProjector):
                     "notes": str(item.get("notes") or "").strip(),
                     "needs_causality": not bool(item.get("pivot_badge")),
                 }
+                facts = {**item, "tier": body.get("tier", item.get("tier"))}
+                _sync_node_facts_unlocked(new_node, state, facts, repo_root=self._repo_root(), stamp=stamp,
+                                          session_id=session_id, harness=harness, action="node.adopt_all")
                 if item.get("remote_updated_at"):
                     new_node["remote_updated_at"] = item["remote_updated_at"]
                 nodes.append(new_node)
@@ -2123,6 +2270,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
                 bid = default_branch_id or str(item.get("suggested_branch_id") or "").strip()
                 if bid and bid in branches_by_id:
+                    touched.add(bid)
                     nids = branches_by_id[bid].setdefault("node_ids", [])
                     if nid not in nids:
                         nids.append(nid)
@@ -2131,6 +2279,19 @@ class CockpitStore(StateStorage, PayloadProjector):
             if not adopted_ids:
                 return {"rev": int(state.get("rev") or 1), "adopted_ids": [], "count": 0}
 
+            # Count the actual deduplicated batch and existing milestones under the same lock.
+            if cap and default_branch_id and body.get("tier") != "raw":
+                members = set(branches_by_id[default_branch_id]["node_ids"])
+                active = sum(n["id"] in members and n["tier"] != "raw" and not n.get("is_graveyard")
+                             and n.get("status") != "invalidated" for n in nodes)
+                if active > cap:
+                    if body.get("overflow_tier") != "raw":
+                        return {"rev": state["rev"], "adopted_ids": [], "count": 0,
+                                "adopt_paused_reason": f"branch '{default_branch_id}' would exceed max_branch_nodes={cap}"}
+                    for node in nodes[-len(adopted_ids):]:
+                        node["tier"] = "raw"
+            for bid in touched:
+                branches_by_id[bid]["branch_rev"] += 1
             event_entry = self._commit_unlocked(
                 state,
                 session_id=session_id,
@@ -2147,7 +2308,7 @@ class CockpitStore(StateStorage, PayloadProjector):
     def claim_session(self, body: dict[str, Any], *, include_data: bool = True) -> dict[str, Any]:
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             sid = str(body.get("session_id") or "").strip()
             if not sid:
@@ -2217,6 +2378,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                         if b.get("owner_session_id") != sid:
                             b["owner_session_id"] = sid
                             b["updated_at"] = stamp
+                            b["branch_rev"] += 1
                             branch_mutated = True
 
             self._save_runtime_unlocked(sessions, state.get("ignored_ghosts") or [])
@@ -2249,7 +2411,7 @@ class CockpitStore(StateStorage, PayloadProjector):
     def handoff_session(self, body: dict[str, Any], *, include_data: bool = True) -> dict[str, Any]:
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             sid = str(body.get("session_id") or "").strip()
             if not sid:
@@ -2302,6 +2464,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                 elif close_session and target_branch.get("owner_session_id") == sid:
                     target_branch["owner_session_id"] = None
                 target_branch["updated_at"] = stamp
+                target_branch["branch_rev"] += 1
 
             note_parts = [p for p in (summary, f"Next: {next_step}" if next_step else "") if p]
             handoff_note = " | ".join(note_parts)
@@ -2343,7 +2506,7 @@ class CockpitStore(StateStorage, PayloadProjector):
     def release_session(self, body: dict[str, Any], *, include_data: bool = True) -> dict[str, Any]:
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             sid = str(body.get("session_id") or "").strip()
             if not sid:
@@ -2366,6 +2529,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                 if isinstance(b, dict) and b.get("owner_session_id") == sid:
                     b["owner_session_id"] = None
                     b["updated_at"] = stamp
+                    b["branch_rev"] += 1
                     branch_mutated = True
 
             self._save_runtime_unlocked(sessions, state.get("ignored_ghosts") or [])
@@ -2394,6 +2558,74 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         result = self._with_state_lock(True, _mutate)
         return self._mutation_result(result, include_data)
+
+    def list_directives(self, status=None, target_kind=None, target_id=None) -> dict[str, Any]:
+        state = self.read_state()
+        if status is not None and status not in DIRECTIVE_STATUSES:
+            raise ValidationError("Invalid directive status")
+        if target_kind is not None and target_kind not in DIRECTIVE_TARGET_KINDS:
+            raise ValidationError("Invalid directive target_kind")
+        items = [d for d in state["directives"] if (status is None or d["status"] == status)
+                 and (target_kind is None or d["target_kind"] == target_kind)
+                 and (target_id is None or d["target_id"] == target_id)]
+        return {"ok": True, "rev": state["rev"], "directives": items}
+
+    def add_directive(self, body: dict[str, Any], *, include_data: bool = True) -> dict[str, Any]:
+        return self._write_directive(body, "directive.add", include_data)
+
+    def resolve_directive(self, body: dict[str, Any], *, include_data: bool = True) -> dict[str, Any]:
+        return self._write_directive(body, "directive.resolve", include_data)
+
+    def _write_directive(self, body, action, include_data):
+        def _mutate():
+            state = self._load_state_unlocked()
+            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            stamp = now_iso()
+            items = state["directives"]
+            did = str(body.get("id") or "").strip()
+            existing = next((d for d in items if d["id"] == did), None)
+            if action == "directive.add":
+                if existing:
+                    raise ValidationError(f"Directive already exists: {did}")
+                try:
+                    directive = normalize_directive_record({
+                        **body, "status": "open", "created_at": stamp, "resolved_at": None, "resolution_note": "",
+                    }, stamp)
+                except ValueError as exc:
+                    raise ValidationError(str(exc)) from exc
+                items.append(directive)
+            else:
+                if existing is None:
+                    raise NotFoundError(f"Directive not found: {did}")
+                if existing["status"] == "resolved":
+                    raise ValidationError("Directive already resolved")
+                directive = existing
+                directive.update(status="resolved", resolved_at=stamp,
+                                 resolution_note=strip_surrogates(body.get("resolution_note")).strip())
+
+            kind, tid = directive["target_kind"], directive["target_id"]
+            branch = None
+            if kind == "branch":
+                branch = next((b for b in state["branches"] if b["id"] == tid), None)
+                if branch is None:
+                    raise ValidationError(f"Branch not found: {tid}")
+            elif kind == "node":
+                if not any(n["id"] == tid for n in state["nodes"]):
+                    raise ValidationError(f"Node not found: {tid}")
+                _bump_node_branches(state, {tid})
+            elif tid and tid != state["project"]:
+                raise ValidationError(f"Project not found: {tid}")
+            self._check_branch_rev_unlocked(state, body, branch)
+            if branch:
+                branch["branch_rev"] += 1
+            event = self._commit_unlocked(
+                state, session_id=body.get("session_id"), harness=body.get("harness"),
+                action=action, target_id=directive["id"], summary=f"{directive['kind']} on {kind} {tid}",
+                event_extra={"target_kind": kind, "branch_id": tid if branch else None},
+            )
+            return {"rev": event["rev"], "directive": directive}
+
+        return self._mutation_result(self._with_state_lock(True, _mutate), include_data)
 
     def list_beliefs(
         self,
@@ -2425,7 +2657,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             beliefs = state.setdefault("beliefs", [])
             by_id = {str(b.get("id")): b for b in beliefs if isinstance(b, dict) and b.get("id")}
@@ -2565,7 +2797,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
             bel_id = str(body.get("id") or "").strip()
             if not bel_id:
                 raise ValidationError("Missing belief id")
@@ -2617,7 +2849,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             clean_summary, redactions = redact_text(summary_raw.strip())
             stamp = now_iso()
@@ -2640,6 +2872,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                     target_branch["findings"] = findings
                     target_branch.pop("key_details", None)
                     target_branch["updated_at"] = stamp
+                    target_branch["branch_rev"] += 1
                     touched_branch = target_branch
                     mutated_state = True
 
@@ -2776,7 +3009,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
 
             raw_charter = body.get("charter") if "charter" in body else body
             if raw_charter is None:
@@ -2828,7 +3061,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, payload_in.get("expected_rev"))
+            self._check_write_rev_unlocked(state, payload_in)
             entities = state.setdefault("branches" if kind == "branch" else "nodes", [])
             target = next((b for b in entities if isinstance(b, dict) and str(b.get("id")) == entity_id), None)
             if target is None:
@@ -2853,6 +3086,9 @@ class CockpitStore(StateStorage, PayloadProjector):
 
             if kind == "branch":
                 target["updated_at"] = now_iso()
+                target["branch_rev"] += 1
+            else:
+                _bump_node_branches(state, {entity_id})
             action_lbl = "Starred" if new_hl else "Unstarred"
             event_entry = self._commit_unlocked(
                 state,
@@ -2895,7 +3131,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
             stamp = now_iso()
             rec = normalize_highlight_record(body, stamp)
             if rec is None:
@@ -2933,7 +3169,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, body.get("expected_rev"))
+            self._check_write_rev_unlocked(state, body)
             hls = state.setdefault("highlights", [])
             target = next((h for h in hls if isinstance(h, dict) and str(h.get("id")) == hid), None)
             if target is None:
@@ -2969,7 +3205,7 @@ class CockpitStore(StateStorage, PayloadProjector):
 
         def _mutate():
             state = self._load_state_unlocked()
-            self._check_expected_rev_unlocked(state, payload_in.get("expected_rev"))
+            self._check_write_rev_unlocked(state, payload_in)
             hls = state.setdefault("highlights", [])
             idx = next((i for i, h in enumerate(hls) if isinstance(h, dict) and str(h.get("id")) == hid), None)
             if idx is None:

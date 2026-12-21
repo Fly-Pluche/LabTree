@@ -52,6 +52,7 @@ class AutoIngestWorker:
         import_paths: list[str] | None = None,
         allow_remote_pull: bool | str = False,
         max_branch_nodes: int = 12,
+        overflow_tier: str | None = None,
     ) -> None:
         self.store = store
         self._configured_interval_sec = float(interval_sec)
@@ -63,6 +64,9 @@ class AutoIngestWorker:
         self.branch_id = str(branch_id).strip() if branch_id else None
         self.allow_remote_pull = _enabled(allow_remote_pull)
         self.max_branch_nodes = max(0, int(max_branch_nodes))
+        if overflow_tier not in (None, "raw"):
+            raise ValueError("overflow_tier must be raw or null")
+        self.overflow_tier = overflow_tier
         self.import_paths: list[Path] = []
         for raw in (import_paths or []):
             s = str(raw or "").strip()
@@ -126,43 +130,11 @@ class AutoIngestWorker:
     def _maybe_auto_adopt(self, target_branch: str | None) -> int:
         if not self.auto_adopt:
             return 0
-        discovered = (self.store.read_live() or {}).get("discovered_nodes")
-        if not isinstance(discovered, list) or not discovered:
-            return 0
-        if self.max_branch_nodes > 0 and target_branch:
-            state = self.store.read_state()
-            by_id = {
-                str(n.get("id")): n
-                for n in (state.get("nodes") or [])
-                if isinstance(n, dict) and n.get("id")
-            }
-            br = next(
-                (b for b in (state.get("branches") or []) if isinstance(b, dict) and str(b.get("id")) == target_branch),
-                None,
-            )
-            if br is not None:
-                active_cnt = sum(
-                    1 for nid in (br.get("node_ids") or [])
-                    if str(nid) in by_id
-                    and not by_id[str(nid)].get("is_graveyard")
-                    and by_id[str(nid)].get("status") != "invalidated"
-                )
-                if active_cnt >= self.max_branch_nodes:
-                    self.status["adopt_paused_reason"] = (
-                        f"branch '{target_branch}' reached max_branch_nodes={self.max_branch_nodes} "
-                        f"({active_cnt} active); new runs kept in Live inbox"
-                    )
-                    return 0
-                if active_cnt + len(discovered) > self.max_branch_nodes:
-                    self.status["adopt_paused_reason"] = (
-                        f"auto_adopt skipped {len(discovered)} runs for '{target_branch}' "
-                        f"to stay within max_branch_nodes={self.max_branch_nodes} (curate manually)"
-                    )
-                    return 0
-        self.status["adopt_paused_reason"] = None
         result = self.store.adopt_all_discovered({
             "branch_id": target_branch, "session_id": "auto-ingest", "harness": "auto_ingest",
+            "max_branch_nodes": self.max_branch_nodes, "overflow_tier": self.overflow_tier,
         }, include_data=False)
+        self.status["adopt_paused_reason"] = result.get("adopt_paused_reason")
         return int(result.get("count") or len(result.get("adopted_ids") or []))
 
     def run_once(self) -> dict[str, Any]:
@@ -273,4 +245,5 @@ def build_auto_ingest_worker(
         import_paths=eff_imports,
         allow_remote_pull=allow_remote,
         max_branch_nodes=eff_cap,
+        overflow_tier=cfg_dict.get("overflow_tier"),
     )

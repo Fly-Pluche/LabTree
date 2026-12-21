@@ -20,7 +20,7 @@ from .memory_diagnostics import (
 )
 from .memory_renderers import render_recall_text, render_reflect_text
 from .redact import scan_shell_corruption
-from .schema import finding_to_text
+from .schema import branch_parents, finding_to_text
 
 
 def _bm25_scores(
@@ -69,7 +69,7 @@ def _branch_children(branches: list[dict[str, Any]], branch_id: str) -> list[str
     return [
         str(b.get("id"))
         for b in branches
-        if isinstance(b, dict) and b.get("id") and str(b.get("parent_id") or "") == branch_id
+        if isinstance(b, dict) and b.get("id") and branch_id in branch_parents(b)
     ]
 
 
@@ -99,6 +99,12 @@ def recall_memory(
 
     # Build unified searchable corpus.
     docs: list[dict[str, Any]] = []
+
+    directives = state.get("directives", [])
+    for d in directives:
+        text = " ".join(str(d.get(k) or "") for k in ("id", "kind", "target_id", "text", "author", "resolution_note"))
+        docs.append({"kind": "directive", "id": d["id"], "item": d, "tokens": tokenize(text),
+                     "prior": 1.45 if d["status"] == "open" else 0.7})
 
     for b in beliefs:
         bid = str(b.get("id") or "")
@@ -277,6 +283,11 @@ def recall_memory(
             gboost = graph_branches.get(d["id"], 0.0)
         elif kind == "node":
             gboost = graph_nodes.get(d["id"], 0.0)
+        elif kind == "directive":
+            if item["target_kind"] == "branch":
+                gboost = graph_branches.get(item["target_id"], 0.0)
+            elif item["target_kind"] == "node":
+                gboost = graph_nodes.get(item["target_id"], 0.0)
         elif kind == "belief":
             b_branches = [str(x) for x in (item.get("branch_ids") or [])]
             b_nodes = [str(x) for x in (item.get("supporting_nodes") or [])] + [
@@ -346,6 +357,7 @@ def recall_memory(
     result = {
         "ok": True,
         "query": q_clean,
+        "open_directives": [d for d in directives if d["status"] == "open"],
         "branch_id": target_bid,
         "rev": int(payload.get("rev") or 1),
         "project": state.get("project") or "project",
@@ -606,8 +618,11 @@ def reflect_memory(
             f"Refresh `{item['field']}` ({item['detail']}): `labtree cockpit update --from-file - --expected-rev {rev}`"
         )
 
+    open_directives = [d for d in state.get("directives", []) if d["status"] == "open"]
+    fact_mutated_nodes = [n for n in nodes if n.get("fact_mutated")]
     attention_count = (
-        len(graveyard_contaminated_beliefs) * 2
+        len(open_directives) + len(fact_mutated_nodes)
+        + len(graveyard_contaminated_beliefs) * 2
         + len(contradicted_beliefs)
         + len(unresolved_hypotheses)
         + len(graveyard_in_active_branches)
@@ -627,6 +642,8 @@ def reflect_memory(
         "rev": rev,
         "project": state.get("project") or "project",
         "attention_count": attention_count,
+        "open_directives": open_directives,
+        "fact_mutated_nodes": fact_mutated_nodes,
         "counts": {
             "beliefs": len(beliefs),
             "branches": len(branches),

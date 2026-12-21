@@ -361,6 +361,7 @@ def import_runs(
     url_col: str | None = None,
     status_col: str | None = None,
     glob_pattern: str | None = None,
+    tier: str | None = None,
     dry_run: bool = False,
     session_id: str | None = None,
 ) -> dict[str, Any]:
@@ -436,6 +437,8 @@ def import_runs(
     last_rev = int(store.read_state().get("rev") or 1)
     for rec in records:
         body = dict(rec)
+        if tier is not None:
+            body["tier"] = tier
         if session_id:
             body["session_id"] = session_id
         body.setdefault("harness", "cli")

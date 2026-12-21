@@ -9,7 +9,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from .paths import repo_data_parts
+
 SCHEMA_VERSION = 2
+DIRECTIVE_KINDS = frozenset({"approve", "park", "reject", "note"})
+DIRECTIVE_STATUSES = frozenset({"open", "resolved"})
+DIRECTIVE_TARGET_KINDS = frozenset({"project", "branch", "node"})
+GIT_DIFF_STATUSES = ("clean", "ok", "incomplete_untracked", "truncated", "unavailable")
 REPORT_KINDS = frozenset({"html", "md", "pdf", "csv", "json", "image", "file"})
 REPORT_ROLES = frozenset({"primary", "secondary"})
 _REPORT_EXTENSIONS = {
@@ -293,6 +299,31 @@ def normalize_branch_status(status: Any, *, default: str = "planned") -> str:
     if s not in BRANCH_STATUSES:
         raise ValueError(f"Invalid branch status: {status!r}")
     return s
+
+
+def normalize_node_tier(value: Any) -> str:
+    if value is None:
+        return "milestone"
+    if value not in ("milestone", "raw"):
+        raise ValueError(f"Invalid node tier: {value!r}")
+    return value
+
+
+def normalize_directive_record(item: dict[str, Any], default_stamp: str) -> dict[str, Any]:
+    out = {"id": str(item.get("id") or f"dir_{uuid.uuid4().hex[:12]}").strip(),
+           "created_at": item.get("created_at") or default_stamp, "resolved_at": item.get("resolved_at")}
+    for key, allowed, default in (("kind", DIRECTIVE_KINDS, "note"),
+                                  ("target_kind", DIRECTIVE_TARGET_KINDS, "project"),
+                                  ("status", DIRECTIVE_STATUSES, "open")):
+        value = item.get(key, default)
+        if not isinstance(value, str) or value not in allowed:
+            raise ValueError(f"Invalid directive {key}: {value!r}")
+        out[key] = value
+    for key in ("target_id", "text", "author", "resolution_note"):
+        out[key] = strip_surrogates(item.get(key) or "").strip()
+    if not out["id"] or not out["text"]:
+        raise ValueError("Directive id and text must be nonempty")
+    return out
 
 
 def normalize_node_status(status: Any, *, default: str = "planned") -> str:
@@ -800,39 +831,31 @@ def normalize_belief_record(belief: dict[str, Any], default_stamp: str) -> dict[
     return out
 
 
+def branch_parents(branch: dict[str, Any]) -> list[str]:
+    primary = branch.get("parent_id")
+    parents = branch.get("parent_ids") or []
+    return list(dict.fromkeys(p.strip() for p in [primary, *parents] if isinstance(p, str) and p.strip()))
+
+
 def would_create_cycle(
-    branches: list[dict[str, Any]],
-    branch_id: str,
-    new_parent_id: str | None,
+    branches: list[dict[str, Any]], branch_id: str, new_parents: str | list[str] | None,
 ) -> bool:
-    """Return True if assigning new_parent_id as parent of branch_id would create a cycle."""
-    if not new_parent_id:
-        return False
-    if new_parent_id == branch_id:
-        return True
-    by_id = {
-        str(b.get("id")): b
-        for b in branches
-        if isinstance(b, dict) and b.get("id")
-    }
-    return _parent_chain_reaches(by_id, branch_id, new_parent_id)
+    by_id = {str(b["id"]): b for b in branches if isinstance(b, dict) and b.get("id")}
+    return _parent_chain_reaches(by_id, branch_id, new_parents)
 
 
 def _parent_chain_reaches(
-    by_id: dict[str, dict[str, Any]], branch_id: str, new_parent_id: str,
+    by_id: dict[str, dict[str, Any]], branch_id: str, new_parents: str | list[str] | None,
 ) -> bool:
-    """Walk a parent chain with a reusable lookup for batch integrity checks."""
-    cur: str | None = new_parent_id
+    stack = [new_parents] if isinstance(new_parents, str) else list(new_parents or [])
     visited: set[str] = set()
-    while cur is not None:
+    while stack:
+        cur = stack.pop()
         if cur == branch_id:
             return True
-        if cur in visited:
-            break
-        visited.add(cur)
-        parent_obj = by_id.get(cur)
-        raw_parent = parent_obj.get("parent_id") if isinstance(parent_obj, dict) else None
-        cur = str(raw_parent).strip() if isinstance(raw_parent, str) and raw_parent.strip() else None
+        if cur not in visited and cur in by_id:
+            visited.add(cur)
+            stack.extend(branch_parents(by_id[cur]))
     return False
 
 
@@ -1043,8 +1066,9 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
     out = copy.deepcopy(branch)
     _load_reports(out)
     out.setdefault("id", "")
-    raw_pid = out.get("parent_id")
-    out["parent_id"] = str(raw_pid).strip() if isinstance(raw_pid, str) and raw_pid.strip() else None
+    parents = out["parent_ids"] = branch_parents(out)
+    out["parent_id"] = parents[0] if parents else None
+    out["branch_rev"] = int(out.get("branch_rev") or 1)
     out["title"] = str(out.get("title") or out.get("id") or "Untitled").strip()
     out["subtitle"] = str(out.get("subtitle") or "").strip()
 
@@ -1179,6 +1203,18 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
 def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(node)
     _load_reports(out)
+    out["tier"] = normalize_node_tier(out.get("tier"))
+    for field in ("dataset_path", "item_results_path"):
+        if out.get(field) is not None:
+            repo_data_parts(out[field])
+        out.setdefault(field, None)
+    if out.get("git_diff_status") not in (None, *GIT_DIFF_STATUSES):
+        raise ValueError("Invalid git_diff_status")
+    for field in ("git_diff_hash", "git_diff_status", "params_hash", "dataset_hash", "item_results_hash", "fact_snapshot"):
+        out.setdefault(field, None)
+    out.setdefault("fact_sealed", False)
+    out.setdefault("fact_mutated", False)
+    out.setdefault("fact_mutation_count", 0)
     out.setdefault("parents", [])
     if not isinstance(out["parents"], list):
         out["parents"] = []
@@ -1368,6 +1404,8 @@ def normalize_state(
     stages = state.get("stages")
     state["stages"] = stages if isinstance(stages, list) else []
 
+    state.setdefault("branch_rev_high_water", {})
+    state["directives"] = [normalize_directive_record(d, stamp) for d in state.get("directives") or []]
     raw_branches = state.get("branches")
     if isinstance(raw_branches, list):
         state["branches"] = [
@@ -1471,6 +1509,8 @@ def prepare_state_for_disk(state: dict[str, Any]) -> dict[str, Any]:
     out = copy.deepcopy(state)
     out["sessions"] = []
     out["ignored_ghosts"] = []
+    if not out.get("branch_rev_high_water"):
+        out.pop("branch_rev_high_water", None)
     out.pop("story", None)
     for b in out.get("branches") or []:
         if not isinstance(b, dict):
