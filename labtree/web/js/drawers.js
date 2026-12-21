@@ -144,6 +144,76 @@
     </section>` : "";
   }
 
+  function renderEntityDirectivesSection(targetKind, targetId, targetLabel) {
+    const list = targetKind === "branch"
+      ? (LT.getBranchDirectives ? LT.getBranchDirectives(targetId) : [])
+      : (LT.getNodeDirectives ? LT.getNodeDirectives(targetId) : []);
+    const ordered = [...list].sort((a, b) => {
+      const aOpen = a.status === "open" ? 0 : 1;
+      const bOpen = b.status === "open" ? 0 : 1;
+      return aOpen - bOpen;
+    });
+    const kindIcon = { approve: "👍", park: "⏸", reject: "✕", note: "💬" };
+    const kindLabel = {
+      approve: L("批准", "Approve"),
+      park: L("暂缓", "Park"),
+      reject: L("拒绝", "Reject"),
+      note: L("批注", "Note"),
+    };
+    const openCount = ordered.filter((d) => d.status === "open").length;
+    return `
+      <div class="d-section" data-toc-label="${L("人工批示", "Directives")}">
+        <div class="d-sec-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>🧭 ${L("人工批示", "Human Directives")} ${openCount > 0 ? `<span class="pill pill-p0 mono" style="margin-left:4px;">${openCount} ${L("待处理", "open")}</span>` : ""}</span>
+          ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-primary" data-directive-open="${esc(targetKind)}" data-directive-target="${esc(targetId)}" data-directive-label="${esc(targetLabel || targetId)}">💬 ${L("下达批示", "+ Directive")}</button>` : ""}
+        </div>
+        ${ordered.length ? `
+          <div class="directive-list">
+            ${ordered.map((d) => {
+              const isRes = d.status !== "open";
+              return `
+                <div class="directive-row ${isRes ? "is-resolved" : ""}">
+                  <div class="directive-main">
+                    <div class="directive-meta">
+                      <span class="pill ${isRes ? "pill-muted" : (d.kind === "reject" ? "pill-failed" : (d.kind === "approve" ? "pill-done" : "pill-queued"))}">${kindIcon[d.kind] || "💬"} ${esc(kindLabel[d.kind] || d.kind)}</span>
+                      <span class="mono" style="font-size:10.5px;color:var(--text-3);">${esc(d.author || "human")} · ${esc(fmtClock(d.created_at))}</span>
+                      ${isRes ? `<span class="pill pill-muted">${L("已处理", "Resolved")}</span>` : ""}
+                    </div>
+                    <div class="directive-text">${esc(d.text || "")}</div>
+                    ${d.resolution_note ? `<div class="directive-res">${L("处理说明：", "Resolution: ")}${esc(d.resolution_note)}</div>` : ""}
+                  </div>
+                  ${(!isRes && !ui.staticMode) ? `<button type="button" class="btn btn-sm btn-ghost" data-resolve-directive="${esc(d.id)}">✓ ${L("完成", "Resolve")}</button>` : ""}
+                </div>`;
+            }).join("")}
+          </div>
+        ` : `<div style="font-size:12px;color:var(--text-3);">${L("暂无人工批示（留下的批示将在下轮 Agent 会话启动时置顶注入）", "No human directives yet (directives are injected at the top of the next Agent brief)")}</div>`}
+      </div>`;
+  }
+
+  function wireDrawerDirectives(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll("[data-directive-open]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        LT.openDirectiveModal({
+          kind: "note",
+          target_kind: btn.dataset.directiveOpen || "project",
+          target_id: btn.dataset.directiveTarget || "",
+          target_label: btn.dataset.directiveLabel || "",
+        });
+      });
+    });
+    rootEl.querySelectorAll("[data-resolve-directive]").forEach((btn) => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await LT.resolveDirectiveById(btn.dataset.resolveDirective);
+      });
+    });
+    rootEl.querySelectorAll("[data-switch-harness]").forEach((btn) => {
+      btn.addEventListener("click", () => LT.applyViewMode("harness", { toast: true }));
+    });
+  }
+
   function openBranchDrawer(branchId) {
     const bMap = getBranchMap();
     const b = bMap.get(branchId);
@@ -200,10 +270,13 @@
       ? L(bConflict.note_zh || bConflict.note_en, bConflict.note_en)
       : (b.subtitle || `${L("视图", "View")}: ${b.view_kind || "summary"}`);
 
+    const humanMode = LT.isHumanMode && LT.isHumanMode();
     const linkedIds = Array.isArray(b.node_ids) ? b.node_ids : [];
-    const linkedRowsHtml = linkedIds.map((nid) => {
-      const n = nodeMap.get(nid);
-      if (!n) return "";
+    const linkedNodesAll = linkedIds.map((nid) => nodeMap.get(nid)).filter(Boolean);
+    const milestoneLinked = linkedNodesAll.filter((n) => n.tier !== "raw");
+    const hiddenRawCount = (humanMode && milestoneLinked.length > 0) ? (linkedNodesAll.length - milestoneLinked.length) : 0;
+    const displayLinkedNodes = (humanMode && milestoneLinked.length > 0) ? milestoneLinked : linkedNodesAll;
+    const linkedRowsHtml = displayLinkedNodes.map((n) => {
       const badge = getOutcomeBadge(n);
       const sc = primaryScore(n);
       let deltaTxt = "—";
@@ -237,9 +310,10 @@
         })
         .filter(Boolean)
         .join(" · ");
+      const rawTag = (!humanMode && n.tier === "raw") ? `<span class="pill pill-muted mono" style="margin-left:4px;">raw</span>` : "";
       return `
         <tr data-branch-open-node="${esc(n.id)}" style="cursor:pointer;">
-          <td>${n.highlighted ? `<span class="pill hl-pill hl-${hlColorOf(n.highlight_color)}" style="margin-right:4px;">★</span>` : ""}<span style="font-weight:600;">${esc(plainName(n))}</span> <span class="code-tag">${esc(n.id)}</span></td>
+          <td>${n.highlighted ? `<span class="pill hl-pill hl-${hlColorOf(n.highlight_color)}" style="margin-right:4px;">★</span>` : ""}<span style="font-weight:600;">${esc(plainName(n))}</span> <span class="code-tag">${esc(n.id)}</span>${rawTag}</td>
           <td class="mono" style="font-weight:700;">${esc(fmtPrimaryShort(n))}</td>
           <td class="mono" style="color:var(--text-2);">${esc(deltaTxt)}</td>
           <td><span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span></td>
@@ -247,6 +321,18 @@
         ${secStr ? `<tr data-branch-open-node="${esc(n.id)}" style="cursor:pointer;"><td colspan="4" class="mono" style="font-size:10.5px;color:var(--text-3);padding-top:0;">${esc(secStr)}</td></tr>` : ""}
       `;
     }).join("");
+
+    const parentIds = Array.isArray(b.parent_ids) ? b.parent_ids : (b.parent_id ? [b.parent_id] : []);
+    const extraParents = parentIds.slice(1).filter((pid) => pid && pid !== b.parent_id);
+    const mergeParentsHtml = extraParents.length ? `
+      <div class="merge-parent-row">
+        ${extraParents.map((pid) => {
+          const pb = bMap.get(pid);
+          const lbl = pb ? (pb.title || pid) : pid;
+          return `<button type="button" class="merge-parent-chip" data-drawer-inspect-branch="${esc(pid)}">⊕ ${L("融合父分支", "Merged Parent")}: ${esc(lbl)}</button>`;
+        }).join("")}
+      </div>` : "";
+    const branchDirsHtml = renderEntityDirectivesSection("branch", b.id, b.title || b.id);
 
     const branchBeliefs = getBranchBeliefs(b.id);
     const beliefsHtml = branchBeliefs.length
@@ -261,7 +347,65 @@
 
     let expectedRev = getRev();
 
-    $("drawer-content").innerHTML = `
+    if (humanMode) {
+      const hasTechDetails = Boolean(changes || b.decision_gate || findings.length || b.comparison_table);
+      $("drawer-content").innerHTML = `
+        ${mergeParentsHtml}
+        ${takeaway ? `
+          <div class="drawer-takeaway-card status-${esc(st)}">
+            <div class="drawer-takeaway-k">💡 ${L("核心结论", "Takeaway")}</div>
+            <div class="drawer-takeaway-v">${esc(takeaway)}</div>
+          </div>` : (purpose ? `
+          <div class="d-section">
+            <div class="d-sec-title">🎯 ${L("实验目的", "Purpose")}</div>
+            <div style="font-size:12.5px;color:var(--text-strong);line-height:1.5;">${esc(purpose)}</div>
+          </div>` : "")}
+        ${drawerReports(b)}
+        <div class="d-section">
+          <div class="d-sec-title" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <span>📊 ${L("里程碑结果", "Milestone Results")}</span>
+            ${hiddenRawCount > 0 ? `<span class="pill pill-muted mono">+${hiddenRawCount} ${L("条过程试验已折叠", "raw hidden")}</span>` : ""}
+          </div>
+          ${linkedRowsHtml ? `
+            <div class="card-metric-table-wrap">
+              <table class="card-metric-table">
+                <thead>
+                  <tr>
+                    <th>${L("实验节点", "Run")}</th>
+                    <th>${esc(pm.label)}</th>
+                    <th>${L(`相对${meta.baseline_label}`, `vs ${meta.baseline_label}`)}</th>
+                    <th>${L("结果", "Outcome")}</th>
+                  </tr>
+                </thead>
+                <tbody>${linkedRowsHtml}</tbody>
+              </table>
+            </div>
+          ` : `<div style="font-size:12px;color:var(--text-3);">${L("该分支暂未关联里程碑实验节点", "No milestone runs logged yet")}</div>`}
+        </div>
+        ${branchDirsHtml}
+        ${hasTechDetails ? `
+          <details class="d-section drawer-fold">
+            <summary class="drawer-fold-sum">
+              <span>⚙️ ${L("展开技术细节（改动 / 门槛 / 关键发现）", "Technical Details (Changes / Gate / Findings)")}</span>
+              <span class="pill pill-muted mono">▾</span>
+            </summary>
+            <div class="drawer-fold-body">
+              <div class="kv-grid">
+                ${purpose ? `<span class="kv-k">${L("目的", "Purpose")}</span><div class="kv-v">${esc(purpose)}</div>` : ""}
+                ${changes ? `<span class="kv-k">${L("改动", "Changes")}</span><div class="kv-v">${esc(changes)}</div>` : ""}
+                ${b.decision_gate ? `<span class="kv-k">${L("门槛", "Gate")}</span><div class="kv-v">${esc(stripLeadingLabel(b.decision_gate, "判定门槛"))}</div>` : ""}
+              </div>
+              ${b.comparison_table ? renderComparisonTable(b.comparison_table, { compact: false }) : ""}
+              ${findings.length ? renderFindingsList(findings) : ""}
+            </div>
+          </details>` : ""}
+        <div class="d-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:11.5px;color:var(--text-3);">${L("需要查看完整推理链、信念、过程记录或编辑分支？", "Need full reasoning chain, beliefs, audit log, or edit tools?")}</span>
+          <button type="button" class="btn btn-sm btn-ghost" data-switch-harness="1">🤖 ${L("切至 Harness 视图", "Switch to Harness View")}</button>
+        </div>
+      `;
+    } else {
+      $("drawer-content").innerHTML = `
       ${LT.canEditUi() ? `
         <div class="drawer-actions">
           <button type="button" class="btn btn-sm ${isHlBranch ? "btn-amber" : "btn-ghost"}" id="btn-bi-highlight">${isHlBranch ? `★ ${L("已高亮", "Highlighted")}` : `⭐ ${L("重点高亮", "Highlight")}`}</button>
@@ -270,8 +414,10 @@
           <button type="button" class="btn btn-indigo btn-sm" id="btn-bi-session">👥 ${L("认领 / 交接", "Claim / Handoff")}</button>
           <button type="button" class="btn btn-rose btn-sm" id="btn-bi-delete">🗑️ ${L("删除", "Delete")}</button>
         </div>` : ""}
+      ${mergeParentsHtml}
       ${renderEntityHighlightBar("branch", b)}
       ${drawerReports(b)}
+      ${branchDirsHtml}
 
       ${takeaway ? `
         <div class="drawer-takeaway-card status-${esc(st)}" data-toc-label="${L("核心结论", "Takeaway")}">
@@ -574,7 +720,9 @@
         </div>
       </details>
     `;
+    }
 
+    wireDrawerDirectives($("drawer-content"));
     $("drawer-content").querySelectorAll("[data-branch-open-node]").forEach((row) => {
       row.addEventListener("click", () => openNodeDrawer(row.dataset.branchOpenNode));
     });
@@ -586,7 +734,7 @@
     });
     if (LT.wireHandoffInteractions) LT.wireHandoffInteractions($("drawer-content"));
 
-    if (LT.canEditUi()) {
+    if (!humanMode && LT.canEditUi()) {
       const biHlBtn = $("btn-bi-highlight");
       if (biHlBtn) biHlBtn.onclick = () => toggleBranchHighlight(b.id);
       wireEntityHighlightBar("branch", b);
@@ -1581,7 +1729,66 @@
       m.extra ? `${L("补充", "Extra")}: ${m.extra}` : null,
     ].filter(Boolean).join("  |  ");
 
-    $("drawer-content").innerHTML = `
+    const humanMode = LT.isHumanMode && LT.isHumanMode();
+    const fpChips = [];
+    if (n.tier === "raw") fpChips.push(`<span class="fp-chip mono">tier=raw</span>`);
+    if (n.git_diff_hash) {
+      const shortHash = String(n.git_diff_hash).slice(0, 10);
+      const diffLbl = n.git_diff_status ? `diff:${esc(n.git_diff_status)} · ${esc(shortHash)}` : `diff:${esc(shortHash)}`;
+      fpChips.push(`<span class="fp-chip mono" title="${L("工作区代码 Diff 哈希", "Working tree git diff hash")}">${diffLbl}</span>`);
+    } else if (n.git_diff_status === "clean") {
+      fpChips.push(`<span class="fp-chip is-ok mono" title="${L("工作区干净（无未提交代码改动）", "Clean working tree")}">diff:clean</span>`);
+    } else if (n.git_diff_status) {
+      fpChips.push(`<span class="fp-chip is-warn mono">diff:${esc(n.git_diff_status)}</span>`);
+    }
+    if (n.dataset_hash) fpChips.push(`<span class="fp-chip mono" title="${L("评测集文件哈希", "Dataset fingerprint")}">data:${esc(String(n.dataset_hash).slice(0, 10))}</span>`);
+    if (n.params_hash) fpChips.push(`<span class="fp-chip mono" title="${L("合并超参哈希", "Merged params fingerprint")}">params:${esc(String(n.params_hash).slice(0, 10))}</span>`);
+    if (n.item_results_path) fpChips.push(`<span class="fp-chip is-ok mono" title="${esc(n.item_results_path)}">✓ ${L("支持逐题对比", "Item Diff Ready")}</span>`);
+    if (n.fact_mutated) {
+      const mcnt = Number(n.fact_mutation_count || 1);
+      fpChips.push(`<span class="fp-chip is-warn mono" title="${L("终态实测指标封存后曾被修改", "Sealed terminal metrics were modified after sealing")}">⚠️ ${L(`事实改写 ×${mcnt}`, `Fact Mutated ×${mcnt}`)}</span>`);
+    } else if (n.fact_sealed) {
+      fpChips.push(`<span class="fp-chip is-ok mono" title="${L("终态实测指标已封存且完整", "Terminal measured metrics sealed & intact")}">🔒 ${L("事实已封存", "Fact Sealed")}</span>`);
+    }
+    const fpHtml = fpChips.length ? `<div class="meta-chip-row" style="margin-top:6px;">${fpChips.join("")}</div>` : "";
+    const nodeDirsHtml = renderEntityDirectivesSection("node", n.id, plainName(n));
+
+    if (humanMode) {
+      const filteredCavs = activeCaveats(n);
+      $("drawer-content").innerHTML = `
+        <div class="d-section">
+          <div class="d-sec-title">📊 ${L("实测结果", "Measured Result")}</div>
+          <div class="mono" style="font-size:12.5px;line-height:1.65;">${esc(metricsSummary || L("暂无实测指标", "No measured metrics yet"))}</div>
+          ${n.fact_mutated ? `<div class="card-grave-reason" style="margin-top:6px;">⚠️ ${L(`注意：该终态节点指标在封存后曾被修改（×${Number(n.fact_mutation_count || 1)}），建议切至 Harness 视图核对审计日志。`, `Warning: Sealed terminal metrics were mutated (×${Number(n.fact_mutation_count || 1)}). Check Harness View for audit details.`)}</div>` : ""}
+          ${grave && n.graveyard_reason ? `<div class="card-grave-reason" style="margin-top:6px;">🪦 ${L("作废原因：", "Invalidation Reason: ")}${esc(n.graveyard_reason)}</div>` : ""}
+          ${n.withdrawal_reason ? `<div class="card-grave-reason" style="margin-top:6px;">↩️ ${L("撤回原因：", "Withdrawal Reason: ")}${esc(n.withdrawal_reason)}</div>` : ""}
+          ${n.stop_reason ? `<div class="card-grave-reason" style="margin-top:6px;">⏹️ ${L("停止/失败原因：", "Stop / Failure Reason: ")}${esc(n.stop_reason)}</div>` : ""}
+          ${filteredCavs.length ? `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px;">${filteredCavs.map((c) => `<div style="font-size:11.5px;color:var(--pill-queue-text);background:var(--amber-bg);border:1px solid var(--amber-border);border-radius:5px;padding:4px 8px;">• ${esc(c)}</div>`).join("")}</div>` : ""}
+        </div>
+        ${drawerReports(n, false)}
+        ${nodeDirsHtml}
+        <details class="d-section drawer-fold">
+          <summary class="drawer-fold-sum">
+            <span>⚙️ ${L("展开技术细节（假设 / 配置 / 物理指纹 / 路径）", "Technical Details (Hypothesis / Diff / Fingerprints / Path)")}</span>
+            <span class="pill pill-muted mono">▾</span>
+          </summary>
+          <div class="drawer-fold-body">
+            ${fpHtml}
+            <div class="kv-grid" style="margin-top:6px;">
+              ${n.hypothesis ? `<span class="kv-k">${L("假设", "Hypothesis")}</span><div class="kv-v">${esc(n.hypothesis)}</div>` : ""}
+              ${n.config_diff ? `<span class="kv-k">${L("配置差异", "Config Diff")}</span><div class="kv-v">${formatConfigDiff(n.config_diff)}</div>` : ""}
+              ${n.git_commit ? `<span class="kv-k">Git</span><div class="kv-v mono">${esc(n.git_commit)}${n.git_dirty ? " · dirty" : ""}</div>` : ""}
+              ${(rem.path || rem.queue_dir) ? `<span class="kv-k">${L("路径", "Path")}</span><div class="kv-v mono" style="font-size:11px;word-break:break-all;">${esc(rem.path || rem.queue_dir)}</div>` : ""}
+            </div>
+          </div>
+        </details>
+        <div class="d-section" style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:11.5px;color:var(--text-3);">${L("查看完整可比性元数据、切片拆解或本地编辑？", "Need full comparability audit, breakdowns, or local edit controls?")}</span>
+          <button type="button" class="btn btn-sm btn-ghost" data-switch-harness="1">🤖 ${L("切至 Harness 视图", "Switch to Harness View")}</button>
+        </div>
+      `;
+    } else {
+      $("drawer-content").innerHTML = `
       <div class="drawer-actions">
         ${LT.canEditUi() ? `<button type="button" class="btn btn-sm ${isHlNode ? "btn-amber" : "btn-ghost"}" id="btn-node-highlight">${isHlNode ? `★ ${L("已高亮", "Highlighted")}` : `⭐ ${L("重点高亮", "Highlight")}`}</button>` : ""}
         <button type="button" class="btn btn-primary" id="btn-copy-ctx">📋 ${L("复制对齐上下文", "Copy Run Context")}</button>
@@ -1592,6 +1799,7 @@
       </div>
       ${renderEntityHighlightBar("node", n)}
       ${drawerReports(n, true)}
+      ${nodeDirsHtml}
 
       <div class="d-section" data-toc-label="${L("因果假设", "Hypothesis")}">
         <div class="d-sec-title">${L("因果与假设", "Lineage & Hypothesis")}</div>
@@ -1606,6 +1814,7 @@
       <div class="d-section" data-toc-label="${L("实测指标", "Metrics")}">
         <div class="d-sec-title">${L("实测指标与统计口径", "Measured Metrics & Protocol")}</div>
         <div class="mono" style="font-size:12px;line-height:1.65;">${esc(metricsSummary || L("暂无实测指标", "No measured metrics yet"))}</div>
+        ${fpHtml}
         ${(() => {
           const sig = resolveNodeSignal(n);
           const snrHtml = renderSignalPill(n);
@@ -1875,8 +2084,13 @@
         </div>
       </details>` : ""}
     `;
+    }
 
-    $("btn-copy-ctx").onclick = () => copyText(buildContextCopyText(n), L(`已复制 ${plainName(n)} (${n.id}) 对齐上下文`, `Copied context for ${plainName(n)} (${n.id})`));
+    wireDrawerDirectives($("drawer-content"));
+    const cpCtxBtn = $("btn-copy-ctx");
+    if (cpCtxBtn) {
+      cpCtxBtn.onclick = () => copyText(buildContextCopyText(n), L(`已复制 ${plainName(n)} (${n.id}) 对齐上下文`, `Copied context for ${plainName(n)} (${n.id})`));
+    }
     $("drawer-content").querySelectorAll("[data-copy-art]").forEach((btn) => {
       btn.onclick = () => {
         const art = (n.artifacts || [])[Number(btn.dataset.copyArt)];
@@ -1892,7 +2106,7 @@
       btn.onclick = () => openNodeDrawer(btn.dataset.jumpParent);
     });
 
-    if (LT.canEditUi()) {
+    if (!humanMode && LT.canEditUi()) {
       const runQuickNodeAction = async (buildBody, okMsg, revOverride = null) => {
         const revToUse = revOverride !== null ? revOverride : getRev();
         const body = buildBody(revToUse);

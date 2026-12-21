@@ -75,6 +75,13 @@
     return {
       node_id: id,
       status: String(n.status || ""),
+      dataset_hash: n.dataset_hash || null,
+      git_diff_hash: n.git_diff_hash || null,
+      git_diff_status: n.git_diff_status || null,
+      params_hash: n.params_hash || null,
+      fact_sealed: Boolean(n.fact_sealed),
+      fact_mutated: Boolean(n.fact_mutated),
+      tier: n.tier || "milestone",
       has_score: primaryScore(n) !== null,
       is_excluded: isExcludedNode(n),
       cohort: n.cohort || null,
@@ -116,6 +123,28 @@
     const blockers = [];
     const cautions = [];
 
+    if (ca.dataset_hash && cb.dataset_hash && ca.dataset_hash !== cb.dataset_hash) {
+      blockers.push(L(
+        `数据集物理指纹不同（${ca.dataset_hash} vs ${cb.dataset_hash}）`,
+        `Different dataset fingerprint (${ca.dataset_hash} vs ${cb.dataset_hash})`
+      ));
+    }
+    if (nodeA.git_commit && nodeA.git_commit === nodeB.git_commit && (
+      (ca.git_diff_status ?? null) !== (cb.git_diff_status ?? null)
+      || (ca.git_diff_hash ?? null) !== (cb.git_diff_hash ?? null)
+      || (nodeA.git_dirty ?? null) !== (nodeB.git_dirty ?? null)
+    )) {
+      cautions.push(L(
+        "同一提交下工作区状态或差异指纹不同",
+        "Different working tree state or diff fingerprint at the same commit"
+      ));
+    }
+    if (ca.fact_mutated || cb.fact_mutated) {
+      cautions.push(L(
+        "终态封存后指标曾被人工改写",
+        "Metrics mutated after initial completion seal"
+      ));
+    }
     if (ca.is_excluded || cb.is_excluded) {
       const who = [ca.is_excluded ? nodeA.id : null, cb.is_excluded ? nodeB.id : null].filter(Boolean).join(", ");
       blockers.push(L(`包含已作废或已撤回记录（${who}），严禁宣布胜负`, `Excluded/invalidated/withdrawn run (${who}) cannot be used to declare a winner`));

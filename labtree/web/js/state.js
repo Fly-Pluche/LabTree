@@ -61,6 +61,8 @@ window.LT = window.LT || {};
   const ui = {
     payload: null,
     staticMode: false,
+    viewMode: "human", // "human" | "harness"
+    showRawRuns: false,
     editModeOverride: null,
     projects: [],
     defaultProjectSlug: null,
@@ -267,6 +269,29 @@ window.LT = window.LT || {};
       ? ui.payload.state.beliefs : [];
   }
 
+  function getDirectives() {
+    return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.directives))
+      ? ui.payload.state.directives : [];
+  }
+
+  function getOpenDirectives() {
+    if (ui.payload && Array.isArray(ui.payload.open_directives)) return ui.payload.open_directives;
+    return getDirectives().filter((d) => d && d.status === "open");
+  }
+
+  function getExecutiveSummary() {
+    return (ui.payload && ui.payload.executive_summary && typeof ui.payload.executive_summary === "object")
+      ? ui.payload.executive_summary : null;
+  }
+
+  function getBranchDirectives(branchId) {
+    return getDirectives().filter((d) => d && d.target_kind === "branch" && d.target_id === branchId);
+  }
+
+  function getNodeDirectives(nodeId) {
+    return getDirectives().filter((d) => d && d.target_kind === "node" && d.target_id === nodeId);
+  }
+
   function getComparisonMatrices() {
     return (ui.payload && ui.payload.state && Array.isArray(ui.payload.state.comparison_matrices))
       ? ui.payload.state.comparison_matrices : [];
@@ -351,6 +376,35 @@ window.LT = window.LT || {};
       if (s && s.session_id) m.set(s.session_id, s);
     }
     return m;
+  }
+
+  function initViewModeFromUrlAndStorage() {
+    const params = new URLSearchParams(location.search);
+    const v = String(params.get("view") || "").trim().toLowerCase();
+    if (v === "harness" || v === "human") {
+      ui.viewMode = v;
+      return;
+    }
+    if (["1", "true"].includes(params.get("edit"))) {
+      ui.viewMode = "harness";
+      return;
+    }
+    try {
+      const saved = localStorage.getItem("labtree_view_mode");
+      if (saved === "harness" || saved === "human") {
+        ui.viewMode = saved;
+        return;
+      }
+    } catch {}
+    ui.viewMode = "human";
+  }
+
+  function isHumanMode() {
+    return ui.viewMode !== "harness";
+  }
+
+  function isHarnessMode() {
+    return ui.viewMode === "harness";
   }
 
   function editModeStorageKey(slug = ui.activeProjectSlug) {
@@ -442,6 +496,8 @@ window.LT = window.LT || {};
     scatterDefaults, setCompareCohorts, scatterPrefsStorageKey, loadScatterPrefsForActiveProject,
     saveScatterPrefsForActiveProject, clearScatterPrefsForActiveProject,
     editModeStorageKey, initEditModeFromUrlAndStorage, isReadOnlyUi, canEditUi, parseInitialProjectSlug, apiUrl,
+    initViewModeFromUrlAndStorage, isHumanMode, isHarnessMode,
+    getDirectives, getOpenDirectives, getExecutiveSummary, getBranchDirectives, getNodeDirectives,
     DEFAULT_META,
     NODE_STATUS_META,
     BRANCH_STATUS_META,

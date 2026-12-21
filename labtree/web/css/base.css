@@ -1077,3 +1077,86 @@ body.is-readonly-ui :is(#btn-top-new-branch, #btn-new-branch, .ro-hide, [data-ed
 :is(.hub-switcher-wrap button, .btn-ro-toggle, .report-chip, .report-card .btn):focus-visible {
   outline: 2px solid var(--sky); outline-offset: 1px;
 }
+
+/* ============================================================
+   DUAL-AUDIENCE VIEW MODE (Human Decision View vs Harness View)
+   ============================================================ */
+.view-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  background: var(--nav-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.vm-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 550;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+.vm-btn:hover { color: var(--text); }
+.vm-btn.active {
+  background: var(--nav-active);
+  color: var(--nav-active-text);
+  font-weight: 650;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.16);
+}
+body.mode-human :is(#tab-btn-ops, #btn-sessions, #btn-toggle-edit-mode, #btn-top-new-branch,
+  #btn-memory, #btn-sessions-menu, #btn-copy-brief, #btn-highlights) {
+  display: none !important;
+}
+
+/* Directive Modal & Drawer Directives */
+.directive-modal { width: min(480px, 94vw); }
+.directive-kind-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.dir-kind-opt {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 10px; border-radius: 999px;
+  border: 1px solid var(--border-strong); background: var(--surface-sub);
+  font-size: 12px; cursor: pointer;
+}
+.dir-kind-opt:has(input:checked) {
+  border-color: var(--sky-border); background: var(--sky-bg); color: var(--text-strong); font-weight: 600;
+}
+.dir-kind-opt input { display: none; }
+#directive-text-input {
+  width: 100%; border-radius: 8px; border: 1px solid var(--border-strong);
+  background: var(--input-bg); color: var(--text); padding: 9px 11px; font-size: 12.5px; resize: vertical;
+}
+.directive-list { display: flex; flex-direction: column; gap: 7px; }
+.directive-row {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 8px;
+  padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-sub);
+}
+.directive-row.is-resolved { opacity: 0.72; }
+.directive-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 4px; }
+.directive-meta { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.directive-text { font-size: 12.5px; color: var(--text); line-height: 1.45; overflow-wrap: anywhere; }
+.directive-res { font-size: 11px; color: var(--text-3); }
+
+/* Physical Fingerprint & Paired Diff */
+.fp-chip {
+  display: inline-flex; align-items: center; padding: 2px 7px; border-radius: 5px;
+  background: var(--surface-sub); border: 1px solid var(--border); color: var(--text-2); font-size: 10.5px;
+}
+.fp-chip.is-ok { border-color: var(--emerald-border); background: var(--emerald-bg); color: var(--pill-done-text); }
+.fp-chip.is-warn { border-color: var(--amber-border); background: var(--amber-bg); color: var(--pill-queue-text); }
+.paired-diff-box {
+  margin: 10px 14px 4px; padding: 10px 12px; border-radius: 9px;
+  border: 1px solid var(--border-strong); background: var(--surface-sub);
+  display: flex; flex-direction: column; gap: 7px;
+}
+.paired-diff-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 12.5px; }
+.paired-diff-stats { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-2); }
+.pd-fixed { color: var(--pill-done-text); font-weight: 650; }
+.pd-reg { color: var(--pill-fail-text); font-weight: 650; }
+.paired-id-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; font-size: 11px; color: var(--text-2); }

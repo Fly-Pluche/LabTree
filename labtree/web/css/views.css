@@ -1296,6 +1296,7 @@
   .nav-tab { padding: 0 9px; font-size: 12px; gap: 5px; }
   .toolbar { gap: 5px; }
   .toolbar .btn { padding: 0 8px; }
+  .vm-btn { padding: 3px 6.5px; font-size: 11px; }
 }
 
 @media (max-width: 1240px) {

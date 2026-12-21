@@ -47,6 +47,10 @@
   </nav>
 
   <div class="toolbar">
+    <div class="view-mode-seg" id="view-mode-seg" role="group" aria-label="View Mode">
+      <button type="button" class="vm-btn active" id="btn-mode-human" data-view-mode="human" aria-pressed="true" title="Human Decision View (v)">👤 Human</button>
+      <button type="button" class="vm-btn" id="btn-mode-harness" data-view-mode="harness" aria-pressed="false" title="Harness Inspector View (v)">🤖 Harness</button>
+    </div>
     <button type="button" class="btn btn-ghost sessions-pill" id="btn-sessions" title="Active sessions & handoffs" style="display:none;">
       <span>👥</span>
       <span id="sessions-pill-text">0 Active</span>
@@ -288,6 +292,34 @@
       <div class="glossary-cats" id="glossary-cats"></div>
     </div>
     <div class="rich-modal-body" id="glossary-list-body"></div>
+  </div>
+</div>
+
+<!-- Lightweight Human Directive Modal -->
+<div class="kbd-modal-backdrop" id="directive-modal-backdrop" aria-hidden="true">
+  <div class="rich-modal directive-modal" role="dialog" aria-modal="true" aria-label="Leave Human Directive">
+    <div class="kbd-modal-head">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="directive-modal-title">💬 Leave Human Directive</span>
+        <span class="pill pill-muted mono" id="directive-target-badge">project</span>
+      </div>
+      <button type="button" class="drawer-close" id="directive-modal-close" title="Close (Esc)">×</button>
+    </div>
+    <form id="directive-modal-form" class="rich-modal-body" style="gap:10px;">
+      <input type="hidden" name="target_kind" id="directive-target-kind" value="project" />
+      <input type="hidden" name="target_id" id="directive-target-id" value="" />
+      <div class="directive-kind-row" role="radiogroup" aria-label="Directive Action">
+        <label class="dir-kind-opt"><input type="radio" name="kind" value="approve" /><span>👍 Approve</span></label>
+        <label class="dir-kind-opt"><input type="radio" name="kind" value="park" /><span>⏸ Park</span></label>
+        <label class="dir-kind-opt"><input type="radio" name="kind" value="reject" /><span>✕ Reject</span></label>
+        <label class="dir-kind-opt"><input type="radio" name="kind" value="note" checked /><span>💬 Note</span></label>
+      </div>
+      <textarea id="directive-text-input" name="text" rows="3" required placeholder="Short instruction for the next Harness / Agent session..."></textarea>
+      <div class="rich-modal-foot" style="padding:0;border:none;">
+        <button type="button" class="btn btn-ghost" id="btn-directive-cancel">Cancel</button>
+        <button type="submit" class="btn btn-primary" id="btn-directive-submit">Send to Harness</button>
+      </div>
+    </form>
   </div>
 </div>
 

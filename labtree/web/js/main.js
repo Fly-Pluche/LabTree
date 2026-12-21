@@ -9,6 +9,7 @@
       LT.closeScatterPicker();
       LT.dismissScatterTip();
     }
+    if (tabName === "ops" && LT.isHumanMode()) tabName = "tree";
     if (tabName === "overview" && !hasOverview()) tabName = "tree";
     ui.activeTab = tabName;
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -50,6 +51,7 @@
     const displayTitle = meta.title || st.title || meta.project || st.project || "Experiment Cockpit";
     $("app-title").textContent = displayTitle;
     document.title = displayTitle;
+    syncViewModeUi();
     syncReadOnlyBodyClass();
     renderHub();
 
@@ -163,8 +165,10 @@
     if (ui.tabInitialized) return;
     ui.tabInitialized = true;
     const defTab = getMeta().default_tab;
-    if (defTab === "overview" && hasOverview()) {
+    if (LT.isHarnessMode() && defTab === "overview" && hasOverview()) {
       ui.activeTab = "overview";
+    } else {
+      ui.activeTab = "tree";
     }
     document.querySelector(".page").classList.toggle("is-tree-wide", ui.activeTab === "tree");
     document.querySelectorAll(".nav-tab").forEach((btn) => {
@@ -294,6 +298,85 @@
       // Transient network hiccup; next poll will retry quietly.
     } finally {
       ui.syncChecking = false;
+    }
+  }
+
+  function syncViewModeUi() {
+    const human = LT.isHumanMode();
+    document.body.classList.toggle("mode-human", human);
+    document.body.classList.toggle("mode-harness", !human);
+    const btnH = $("btn-mode-human");
+    const btnA = $("btn-mode-harness");
+    if (btnH) {
+      btnH.classList.toggle("active", human);
+      btnH.setAttribute("aria-pressed", String(human));
+      btnH.textContent = L("👤 决策", "👤 Human");
+      btnH.title = L("人类极简决策视图（快捷键 v）", "Human Decision View (v)");
+    }
+    if (btnA) {
+      btnA.classList.toggle("active", !human);
+      btnA.setAttribute("aria-pressed", String(!human));
+      btnA.textContent = L("🤖 Harness", "🤖 Harness");
+      btnA.title = L("Harness 完整调试与记忆视图（快捷键 v）", "Harness Inspector View (v)");
+    }
+  }
+
+  function hasUnsavedDrawerDraft() {
+    const drawerEl = $("drawer");
+    if (!drawerEl || !drawerEl.classList.contains("open")) return false;
+    return [...drawerEl.querySelectorAll("input, textarea, select")].some((el) => {
+      if (el.type === "hidden" || el.id === "mem-recall-input") return false;
+      if (el.tagName === "SELECT") {
+        return [...el.options].some((o) => o.selected !== o.defaultSelected);
+      }
+      if (el.type === "checkbox" || el.type === "radio") {
+        return el.checked !== el.defaultChecked;
+      }
+      return String(el.value || "") !== String(el.defaultValue || "");
+    });
+  }
+
+  function applyViewMode(mode, { persist = true, toast = false, force = false } = {}) {
+    const next = mode === "harness" ? "harness" : "human";
+    if (next === ui.viewMode && ui.payload) {
+      syncViewModeUi();
+      return;
+    }
+    if (!force && (isUserActivelyEditing() || hasUnsavedDrawerDraft())) {
+      showToast(L("请先保存或关闭当前编辑表单后再切换视图", "Save or close active edit form before switching views"));
+      return;
+    }
+    ui.viewMode = next;
+    if (persist) {
+      try { localStorage.setItem("labtree_view_mode", next); } catch {}
+    }
+    if (next === "human") {
+      ui.diagOpen = false;
+      if (ui.activeTab === "ops") ui.activeTab = "tree";
+      if (["sessions", "memory", "branch_form", "charter_form", "branch_delete", "ghost", "highlights"].includes(ui.drawerMode)) {
+        closeDrawer();
+      }
+    }
+    syncViewModeUi();
+    if (ui.payload) {
+      document.querySelectorAll(".nav-tab").forEach((btn) => {
+        const active = btn.dataset.tab === ui.activeTab;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      document.querySelectorAll(".tab-view").forEach((sec) => {
+        sec.classList.toggle("active", sec.id === `view-${ui.activeTab}`);
+      });
+      const pageEl = document.querySelector(".page");
+      if (pageEl) pageEl.classList.toggle("is-tree-wide", ui.activeTab === "tree");
+      renderAll();
+      if (ui.drawerMode === "branch" && ui.selectedBranchId) openBranchDrawer(ui.selectedBranchId);
+      else if (ui.drawerMode === "node" && ui.selectedNodeId) openNodeDrawer(ui.selectedNodeId);
+    }
+    if (toast) {
+      showToast(next === "human"
+        ? L("👤 已切换至人类决策视图（零杂音）", "👤 Switched to Human Decision View")
+        : L("🤖 已切换至 Harness 完整视图", "🤖 Switched to Harness Inspector View"));
     }
   }
 
@@ -442,6 +525,7 @@
     resetRefreshButton();
     ui.pendingExternalSync = false;
     closeDrawer();
+    closeDirectiveModal();
     closeToolsMenu();
     hideMarkPop();
     openBriefModal(false);
@@ -450,7 +534,7 @@
     LT.closeScatterPicker();
     $("scatter-tooltip").classList.remove("show");
     Object.assign(ui, {
-      ...LT.scatterDefaults(), ovReportArchiveOpen: false, ovReportArchiveFilter: "all",
+      ...LT.scatterDefaults(), ovReportArchiveOpen: false, ovReportArchiveFilter: "all", showRawRuns: false,
       activeProjectSlug: slug, payload: null, branchFilter: "all", axisFilter: null, purposeFilter: "all",
       searchQuery: "", zoom: 1, diffIds: [], scatterX: null, cardDensity: null,
       dismissedError: null, pendingExternalRev: null, lastVersionToken: null, tabInitialized: false,
@@ -519,6 +603,7 @@
       }
       LT.loadScatterPrefsForActiveProject();
       recordPayloadVersion(ui.payload);
+      syncViewModeUi();
       syncReadOnlyBodyClass();
       initLangFromPayload();
       initDefaultTabFromPayload();
@@ -590,8 +675,12 @@
     }
   }
 
+  const DIRECTIVE_READONLY_ENDPOINTS = new Set(["/api/directives", "/api/directives/resolve"]);
+
   async function postJson(endpoint, body, opts = {}) {
-    if (!ui.payload || LT.isReadOnlyUi()) return null;
+    if (!ui.payload || ui.staticMode) return null;
+    const allowRo = Boolean(opts.allowInReadOnly && DIRECTIVE_READONLY_ENDPOINTS.has(endpoint));
+    if (LT.isReadOnlyUi() && !allowRo) return null;
     const { okMsg = L("已保存", "Saved"), onConflict = null, method = "POST" } = opts;
     try {
       const epoch = ui.projectEpoch;
@@ -666,6 +755,105 @@
     }
   }
 
+  async function submitDirective({ kind = "note", target_kind = "project", target_id = "", text = "", author = "human" }) {
+    const cleanText = String(text || "").trim();
+    if (!cleanText || ui.staticMode) return null;
+    const body = { kind, target_kind, text: cleanText, author, expected_rev: getRev() };
+    if (target_id) body.target_id = target_id;
+    return postJson("/api/directives", body, {
+      allowInReadOnly: true,
+      okMsg: L("✓ 批示已同步给 Harness", "✓ Directive sent to Harness"),
+    });
+  }
+
+  async function resolveDirectiveById(id, resolutionNote = "") {
+    if (!id || ui.staticMode) return null;
+    const body = { id, resolution_note: String(resolutionNote || "").trim(), expected_rev: getRev() };
+    return postJson("/api/directives/resolve", body, {
+      allowInReadOnly: true,
+      okMsg: L("✓ 批示已关闭", "✓ Directive resolved"),
+    });
+  }
+
+  let directiveModalEpoch = null;
+  let directiveModalSlug = null;
+
+  function syncDirectiveModalLabels() {
+    const bd = $("directive-modal-backdrop");
+    if (!bd) return;
+    $("directive-modal-title").textContent = L("💬 下达人类批示（直达下一轮 Harness）", "💬 Leave Human Directive");
+    const labels = {
+      approve: L("👍 批准推进", "👍 Approve"),
+      park: L("⏸ 暂缓搁置", "⏸ Park"),
+      reject: L("✕ 停止/拒绝", "✕ Reject"),
+      note: L("💬 批注指令", "💬 Note"),
+    };
+    bd.querySelectorAll(".dir-kind-opt").forEach((lbl) => {
+      const inp = lbl.querySelector("input");
+      const sp = lbl.querySelector("span");
+      if (inp && sp && labels[inp.value]) sp.textContent = labels[inp.value];
+    });
+    const ta = $("directive-text-input");
+    if (ta) {
+      ta.placeholder = L("输入简洁决策指令，下轮 Agent 会话启动将自动置顶收到…", "Short instruction for the next Harness / Agent session...");
+    }
+    const cancelBtn = $("btn-directive-cancel");
+    const submitBtn = $("btn-directive-submit");
+    if (cancelBtn) cancelBtn.textContent = L("取消", "Cancel");
+    if (submitBtn) submitBtn.textContent = L("发送给 Harness", "Send to Harness");
+  }
+
+  function closeDirectiveModal() {
+    directiveModalEpoch = null;
+    directiveModalSlug = null;
+    const bd = $("directive-modal-backdrop");
+    if (bd) {
+      bd.classList.remove("open");
+      bd.setAttribute("aria-hidden", "true");
+    }
+  }
+
+  function openDirectiveModal({ kind = "note", target_kind = "project", target_id = "", target_label = "" } = {}) {
+    if (ui.staticMode) return;
+    const bd = $("directive-modal-backdrop");
+    if (!bd) return;
+    directiveModalEpoch = ui.projectEpoch;
+    directiveModalSlug = ui.activeProjectSlug;
+    syncDirectiveModalLabels();
+    $("directive-target-badge").textContent = target_label || target_id || L("项目全局", "project");
+    $("directive-target-kind").value = target_kind;
+    $("directive-target-id").value = target_id || "";
+    bd.querySelectorAll(".dir-kind-opt input").forEach((inp) => {
+      inp.checked = inp.value === kind;
+    });
+    const ta = $("directive-text-input");
+    if (ta) ta.value = "";
+    bd.classList.add("open");
+    bd.setAttribute("aria-hidden", "false");
+    if (ta) setTimeout(() => ta.focus(), 20);
+  }
+
+  function refreshOpenUiForLang() {
+    if ($("directive-modal-backdrop") && $("directive-modal-backdrop").classList.contains("open")) {
+      syncDirectiveModalLabels();
+      if (!$("directive-target-id").value) {
+        $("directive-target-badge").textContent = getMeta().project || L("项目全局", "project");
+      }
+    }
+    if (!ui.payload || isUserActivelyEditing() || hasUnsavedDrawerDraft()) return;
+    if (ui.drawerMode === "branch" && ui.selectedBranchId && getBranchMap().has(ui.selectedBranchId)) {
+      openBranchDrawer(ui.selectedBranchId);
+    } else if (ui.drawerMode === "node" && ui.selectedNodeId && getNodeMap().has(ui.selectedNodeId)) {
+      openNodeDrawer(ui.selectedNodeId);
+    } else if (ui.drawerMode === "memory") {
+      openMemoryDrawer();
+    } else if (ui.drawerMode === "sessions") {
+      openSessionsDrawer();
+    } else if (ui.drawerMode === "highlights") {
+      openHighlightsDrawer();
+    }
+  }
+
   function renderAll() {
     renderBackgroundViews();
   }
@@ -692,6 +880,36 @@
     if (e.target && e.target.closest && e.target.closest("#tools-menu-wrap")) return;
     closeToolsMenu();
   });
+
+  if ($("btn-mode-human")) $("btn-mode-human").addEventListener("click", () => applyViewMode("human", { toast: true }));
+  if ($("btn-mode-harness")) $("btn-mode-harness").addEventListener("click", () => applyViewMode("harness", { toast: true }));
+  if ($("directive-modal-close")) $("directive-modal-close").addEventListener("click", closeDirectiveModal);
+  if ($("btn-directive-cancel")) $("btn-directive-cancel").addEventListener("click", closeDirectiveModal);
+  if ($("directive-modal-backdrop")) {
+    $("directive-modal-backdrop").addEventListener("click", (e) => {
+      if (e.target === $("directive-modal-backdrop")) closeDirectiveModal();
+    });
+  }
+  if ($("directive-modal-form")) {
+    $("directive-modal-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (directiveModalEpoch !== ui.projectEpoch || directiveModalSlug !== ui.activeProjectSlug) {
+        closeDirectiveModal();
+        showToast(L("项目已切换，原批示弹窗已取消", "Project changed; cancelled stale directive dialog"));
+        return;
+      }
+      const fd = new FormData($("directive-modal-form"));
+      const text = String(fd.get("text") || "").trim();
+      if (!text) return;
+      const res = await submitDirective({
+        kind: String(fd.get("kind") || "note"),
+        target_kind: String(fd.get("target_kind") || "project"),
+        target_id: String(fd.get("target_id") || ""),
+        text,
+      });
+      if (res && res.ok) closeDirectiveModal();
+    });
+  }
 
   document.querySelectorAll(".nav-tab").forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
@@ -803,6 +1021,7 @@
     $("btn-lang").addEventListener("click", () => {
       closeToolsMenu();
       applyLang(ui.lang === "en" ? "zh" : "en");
+      refreshOpenUiForLang();
       showToast(ui.lang === "en" ? "Switched UI to English" : "已切换为中文界面");
     });
   }
@@ -831,7 +1050,9 @@
       if ($("scatter-tooltip").classList.contains("show")) { LT.dismissScatterTip(); return; }
       if (ui.hubMenuOpen) { closeHub(); $("btn-hub-switcher")?.focus(); return; }
       closeToolsMenu();
-      if ($("hl-mark-pop") && $("hl-mark-pop").classList.contains("show")) {
+      if ($("directive-modal-backdrop") && $("directive-modal-backdrop").classList.contains("open")) {
+        closeDirectiveModal();
+      } else if ($("hl-mark-pop") && $("hl-mark-pop").classList.contains("show")) {
         hideMarkPop();
       } else if ($("brief-modal-backdrop") && $("brief-modal-backdrop").classList.contains("open")) {
         openBriefModal(false);
@@ -862,11 +1083,16 @@
       e.preventDefault();
       const bd = $("glossary-modal-backdrop");
       openGlossaryModal(!(bd && bd.classList.contains("open")));
+    } else if (e.key === "v" || e.key === "V") {
+      e.preventDefault();
+      applyViewMode(LT.isHumanMode() ? "harness" : "human", { toast: true });
     } else if (e.key === "h" || e.key === "H") {
+      if (LT.isHumanMode()) return;
       e.preventDefault();
       if (ui.drawerMode === "highlights") closeDrawer();
       else openHighlightsDrawer();
     } else if (e.key === "m" || e.key === "M") {
+      if (LT.isHumanMode()) return;
       e.preventDefault();
       if (ui.drawerMode === "memory") closeDrawer();
       else openMemoryDrawer();
@@ -877,23 +1103,26 @@
     } else if (e.key === "2") {
       switchTab("compare");
     } else if (e.key === "3") {
-      switchTab("ops");
+      if (LT.isHarnessMode()) switchTab("ops");
     } else if (e.key === "4") {
       if (hasOverview()) switchTab("overview");
     } else if (e.key === "t" || e.key === "T") {
       applyTheme(ui.theme === "dark" ? "light" : "dark");
     } else if ((e.key === "l" || e.key === "L") && !getMeta().hide_lang_toggle) {
       applyLang(ui.lang === "en" ? "zh" : "en");
+      refreshOpenUiForLang();
     } else if (e.key === "d" || e.key === "D") {
+      if (LT.isHumanMode()) return;
       e.preventDefault();
       ui.diagOpen = !isDiagPanelOpen();
       if (ui.activeTab !== "tree") switchTab("tree");
       else renderTreeTab();
     } else if (e.key === "c" || e.key === "C") {
+      if (LT.isHumanMode()) return;
       openBriefModal(true);
     } else if (e.key === "r" || e.key === "R") {
       triggerRefresh();
-    } else if ((e.key === "n" || e.key === "N") && LT.canEditUi()) {
+    } else if ((e.key === "n" || e.key === "N") && LT.isHarnessMode() && LT.canEditUi()) {
       e.preventDefault();
       const branches = getBranches();
       openBranchFormDrawer({ mode: "create", defaultParentId: branches.length ? branches[0].id : null });
@@ -930,6 +1159,7 @@
   }, 30000);
 
   Object.assign(LT, {
+    syncViewModeUi, applyViewMode, submitDirective, resolveDirectiveById, openDirectiveModal, closeDirectiveModal,
     syncReadOnlyBodyClass, toggleEditMode, switchProject,
     switchTab,
     renderHeader,
@@ -946,6 +1176,8 @@
     closeToolsMenu,
   });
 
+  LT.initViewModeFromUrlAndStorage();
+  syncViewModeUi();
   LT.initEditModeFromUrlAndStorage();
   $("btn-toggle-edit-mode").addEventListener("click", toggleEditMode);
   const topbar = document.querySelector(".topbar");
