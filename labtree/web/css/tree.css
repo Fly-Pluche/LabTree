@@ -1192,7 +1192,11 @@
 }
 .mini-factor > span:last-child { flex: none; max-width: 60%; }
 .mini-factor .ablation-bool { padding: 0 2px; }
-.mini-factors .ablation-factor-badge { flex: none; padding: 0 4px; font-size: 9px; }
+.mini-factors .ablation-factor-badge, .mini-waterfall .ablation-factor-badge {
+  flex: none;
+  padding: 0 4px;
+  font-size: 9px;
+}
 .mini-val-changed {
   background: var(--sky-bg);
   color: var(--pill-run-text);
@@ -1270,6 +1274,14 @@
   cursor: pointer;
 }
 .waterfall-step:hover { background: var(--card-hover); border-color: var(--sky-border); }
+.waterfall-header {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+}
+.ablation-waterfall .waterfall-header { flex-wrap: wrap; }
+.waterfall-diff { grid-column: 1 / -1; min-width: 0; overflow-wrap: anywhere; }
 .waterfall-label { color: var(--text-strong); font-weight: 600; }
 .waterfall-step .mini-delta, .waterfall-secondary { justify-self: end; min-width: 0; }
 .waterfall-path, .waterfall-note { grid-column: 1 / -1; color: var(--text-3); }

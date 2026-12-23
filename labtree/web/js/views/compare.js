@@ -223,17 +223,19 @@
     const body = rows.map(row => {
       const n = row.node;
       const base = n === control;
-      const pair = pairs.get(n)?.pair;
+      const result = pairs.get(n);
+      const pair = result?.pair;
       const blocked = pair && !pair.comparable;
       const badge = base ? `<span class="ablation-control">${controlLabel}</span>` : blocked
         ? `<span class="cmp-delta warn" title="${esc(pair.blockers.join("\n"))}">⚠ ${L("不可比", "Incomparable")}</span>` : "";
       const { flipped } = row;
       const diff = (!row.values.size || !rows[0].values.size) && n.config_diff
         ? (typeof n.config_diff === "string" ? n.config_diff : JSON.stringify(n.config_diff)) : "—";
-      const delta = base ? "—" : LT.renderAblationDelta(pairs.get(n).score, controlScore, pm, !blocked, { maxAbsDelta });
+      const delta = base ? "—" : LT.renderAblationDelta(result.score, controlScore, pm, !blocked,
+        { maxAbsDelta, noiseBand: result.noiseBand });
       return `<tr data-open-node="${esc(n.id)}" tabindex="0">
-        <td title="${esc(plainName(n))}">${badge} ${esc(plainName(n))}</td>
-        <td>${LT.ablationFactorBadge(flipped)}</td>
+        <td title="${esc(plainName(n))}">${badge} ${esc(plainName(n))}${LT.renderAblationStats(row, pm)}</td>
+        <td>${LT.ablationFactorBadge(flipped, false, row.unrecorded)}</td>
         <td class="mono" title="${esc(fmtPrimaryLabel(n))}">${esc(fmtPrimaryShort(n))}</td>
         <td><span class="ablation-primary-delta">${delta}</span></td>
         ${secs.map(sec => {

@@ -67,6 +67,7 @@
 .ablation-table th.ablation-diff { text-align: left; }
 .ablation-table td.ablation-diff { text-align: left; max-width: 18em; }
 .ablation-primary-delta { display: block; position: relative; }
+.ablation-factor-badge small { color: var(--text-3); font-weight: 500; }
 .ablation-delta-bar {
   position: absolute;
   right: 0;

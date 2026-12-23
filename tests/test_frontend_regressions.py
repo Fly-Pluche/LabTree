@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -110,6 +111,153 @@ class TestFrontendAssetsAndExporter(unittest.TestCase):
         self.assertNotIn('pill pill-plan"', all_js)
         for harness in sorted(SESSION_HARNESSES - {"auto_ingest"}):
             self.assertIn(f'value="{harness}"', all_js, f"Missing harness option {harness} in sessions drawer")
+
+
+@unittest.skipUnless(shutil.which("node"), "node not installed")
+class TestAblationRendering(unittest.TestCase):
+    """Exercise the actual renderers even when a browser cannot launch."""
+
+    def run_js(self, script):
+        setup = """
+            const assert = require("node:assert/strict");
+            global.window = global;
+            global.document = {addEventListener() {}};
+            for (const mod of ["state", "i18n", "format", "handoff", "views/tree", "views/compare"]) {
+                require("./js/" + mod + ".js");
+            }
+            LT.ui.lang = "en";
+            const render = (nodes, ablation, compact = false) => LT.renderAblationCardView(
+                {node_ids: nodes.map(n => n.id), ablation}, new Map(nodes.map(n => [n.id, n])), {compact});
+        """
+        result = subprocess.run(["node", "-e", setup + script], cwd=BUNDLED_WEB_DIR,
+                                text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ablation_unrecorded_and_declared_axes(self):
+        self.run_js(r"""
+            const a = {id: "E27", params: {step0_threshold: .35, num_runs: 3, a: true, b: 2, c: 3, d: 4}};
+            const b = {id: "E27b", params: {step0_threshold: .3, num_runs: 2, extra: false}};
+            const c = {id: "partial", params: {step0_threshold: .35}};
+            const entries = [a, b, c, {}].map(node => ({node}));
+            const {rows, changed, locked} = LT.ablationFactors(entries);
+            assert.deepEqual(rows[1].flipped, ["step0_threshold"]);
+            assert.deepEqual(rows[1].unrecorded.sort(), ["a", "b", "c", "d", "extra"]);
+            assert.deepEqual(rows[2].flipped, []);
+            assert.equal(rows[3].flipped, null);
+            assert.equal(rows[3].unrecorded, null);
+            assert.ok(changed.includes("extra") && !changed.includes("num_runs"));
+            assert.deepEqual(locked, []);
+            const html = render([a,b,c]);
+            assert.match(html, /Flipped: step0_threshold[\s\S]*Unrecorded:/);
+            assert.match(html.replace(/<[^>]*>/g, ""), /🎯 1-factor · \?5/);
+            assert.match(html, />\?4 unrec</);
+            assert.doesNotMatch(html, /Same|7-factor|[\u3400-\u9fff]/);
+            assert.match(render([a,b,c], {}, true), />\?4</);
+            assert.match(render([a,c], {factors: [{key: "step0_threshold"}]}), />Same</);
+            assert.equal(LT.ablationFactors([{node: {}}, {node: a}]).rows[1].unrecorded, null);
+            assert.match(LT.ablationFactorBadge(["x","y","z"]), /3-factor/);
+            LT.ui.lang = "zh";
+            assert.match(render([a,c]), />\?4 未登记</);
+            assert.match(LT.ablationFactorBadge(["x","y"]), /双因子 \(2\)/);
+        """)
+
+    def test_ablation_waterfall_step_overrides_and_escaping(self):
+        self.run_js(r"""
+            const nodes = ["V0","V2","V3"].map((id, i) => ({id, params: {other: i}}));
+            const spec = {
+                factors: [{key: "review_model", label: "review"}, {key: "repair_model", label: "repair"}],
+                rows: nodes.map(({id}, i) => ({node_id: id, values: {
+                    review_model: ["none","small","large"][i], repair_model: i ? "small" : "none"}})),
+                waterfall: [{from: "V0", to: "V2"}, {from: "V2", to: "V3"}],
+                waterfall_title: "Single-factor progression"
+            };
+            const html = render(nodes, spec);
+            const [, first, second] = html.split('class="waterfall-step"');
+            assert.match(first, /⚠ 2-factor/);
+            assert.match(first, /review: none → small · repair: none → small/);
+            assert.match(second, /🎯 1-factor/);
+            assert.match(second, /review: small → large/);
+            assert.doesNotMatch(second, /repair:/);
+            assert.doesNotMatch(html, /Single-factor progression|[\u3400-\u9fff]/);
+            spec.waterfall_title = "单因子阶梯演进";
+            assert.doesNotMatch(render(nodes, spec), /[\u3400-\u9fff]/);
+            const mini = render(nodes, spec, true).split("mini-waterfall")[1];
+            assert.match(mini, /⚠2F/);
+            assert.match(mini, />1F</);
+            assert.doesNotMatch(mini, /review: none/);
+            const attack = '"><img src=x onerror=alert(1)>';
+            spec.factors[0].label = attack;
+            spec.rows[1].values.review_model = attack;
+            spec.rows[0].values.repair_model = false;
+            spec.rows[1].values.repair_model = true;
+            spec.factors.push({key: attack});
+            spec.rows[0].values[attack] = 1;
+            const unsafe = render(nodes, spec).split('class="waterfall-step"')[1];
+            assert.match(unsafe, /repair: ✗ → ✓/);
+            assert.match(unsafe, /&quot;&gt;&lt;img/);
+            assert.doesNotMatch(unsafe, /<img|[\u3400-\u9fff]/);
+        """)
+
+    def test_ablation_noise_bars_and_means(self):
+        self.run_js(r"""
+            const run = (id, passed, sd) => ({id, control_id: "E27", params: {num_runs: 3},
+                metrics: {passed, total: 30, pass_at_1_sd: sd, pass_at_1_mean: passed}});
+            const a = run("E27", 23, 1), b = run("E28", 22.67, 1.1547), c = run("low", 18, 0);
+            const spec = {waterfall: [{from: a.id, to: b.id}],
+                          rows: [{node_id: a.id, stat: "N=3 paired"}, {node_id: b.id}]};
+            const html = render([a,b], spec);
+            assert.equal((html.match(/cmp-delta mono zero" title="[^"]*SD[^"]*">≈ Δ -1.1pp/g) || []).length, 2);
+            assert.match(html, /3.85pp/);
+            assert.doesNotMatch(html, /ablation-delta-bar|waterfall-bar|[\u3400-\u9fff]/);
+            assert.match(html, /N=3 mean/);
+            assert.equal(html.match(/N=3/g).length, 2);
+            spec.rows[0].stat = "N=3 mean";
+            assert.equal(render([a,b], spec).match(/mean/g).length, 2);
+            assert.doesNotMatch(render([a,b], spec, true), /mini-delta-bar|waterfall-bar/);
+            const low = render([a,c], {waterfall: [{from: a.id, to: c.id}]});
+            assert.match(low, /cmp-delta mono neg"[^>]*>Δ -16.7pp/);
+            assert.match(low, /ablation-delta-bar neg/);
+            assert.match(low, /waterfall-bar left neg/);
+            LT.ui.lang = "zh";
+            assert.match(render([a,b], spec), /N=3 均值/);
+            LT.ui.lang = "en";
+            const slot = {querySelectorAll: () => [], querySelector: () => null};
+            global.document = {getElementById: id => id === "compare-ablation-slot" ? slot : null};
+            LT.ui.payload = {nodes: [a,b,c]};
+            LT.renderCohortBar();
+            queueMicrotask(() => {
+                assert.match(slot.innerHTML, /≈ Δ -1.1pp/);
+                assert.match(slot.innerHTML, /N=3 mean/);
+                assert.equal(slot.innerHTML.match(/ablation-delta-bar/g).length, 1);
+                assert.doesNotMatch(slot.innerHTML, /[\u3400-\u9fff]/);
+            });
+        """)
+
+    def test_ablation_noise_units_and_inclusive_boundary(self):
+        self.run_js(r"""
+            const a = {id: "a", metrics: {passed: 23, total: 30, pass_at_1_sd: 1}};
+            const b = {id: "b", metrics: {passed: 22, total: 30}};
+            // Floating-point subtraction can put exactly one task just over 100/30 pp.
+            assert.match(render([a,b]), /≈ Δ -3.3pp/);
+            b.metrics.passed = 24;
+            assert.match(render([a,b]), /≈ Δ \+3.3pp/);
+            b.metrics.passed = 24.001;
+            assert.match(render([a,b]), /ablation-delta-bar pos/);
+            b.metrics.passed = 23.5;
+            b.dataset_hash = "other";
+            a.dataset_hash = "base";
+            assert.doesNotMatch(render([a,b]), /≈|ablation-delta-bar/);
+            const band = pm => {
+                LT.ui.payload = {adapter_meta: {primary_metric: pm}};
+                return LT.ablationComparisons(a, [b]).pairs.get(b).noiseBand;
+            };
+            assert.equal(band({kind: "ratio", format: "number"}), 1/30);
+            b.metrics.total = 31;
+            assert.equal(band({kind: "ratio"}), 0);
+            assert.equal(band({kind: "scalar", key: "passed"}), 1);
+            assert.equal(band({kind: "scalar", key: "pass_rate"}), 0);
+            assert.equal(band({kind: "scalar", key: "loss", label: "Loss"}), 0);
+        """)
 
 
 def _launch_browser(pw):
@@ -371,6 +519,9 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 drawer = page.locator("#drawer-content .ablation-card-view")
                 self.assertEqual(drawer.locator("tbody tr").count(), 4 + extra)
                 self.assertEqual(drawer.locator(".waterfall-step").count(), 3 + extra)
+                self.assertTrue(drawer.locator(".ablation-waterfall").evaluate("""el => [el,
+                    ...el.querySelectorAll('.waterfall-step,.waterfall-header,.waterfall-diff')
+                ].every(e => e.scrollWidth <= e.clientWidth + 1)"""))
                 self.assertEqual(drawer.locator("tbody tr").first.get_attribute("data-open-node"), "A1")
                 self.assertEqual(drawer.locator('[data-open-node="A3"].waterfall-step .waterfall-bar.right.pos').count(), 1)
                 self.assertEqual(drawer.locator('[data-open-node="A2"].waterfall-step .waterfall-bar.left.neg').count(), 1)
@@ -583,7 +734,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertIn("Same", slot.locator('[data-open-node="A5"]').inner_text())
             cross = slot.locator('[data-open-node="B4"]')
             self.assertIn("Incomparable", cross.inner_text())
-            self.assertIn("10-factor", cross.inner_text())
+            self.assertEqual(cross.locator(".ablation-factor-badge").inner_text(), "?10 unrec")
             # cache + size + ten extras, including keys absent on the control.
             self.assertEqual(slot.locator("thead th[title]").count(), 5)
             slot.get_by_role("button", name="Show 7 more factors").click()
@@ -592,7 +743,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertEqual(cross.locator(".ablation-delta-bar").count(), 0)
             page.evaluate("() => { LT.ui.lang = 'zh'; LT.renderScorecard(); }")
             self.assertIn("单因子", single.inner_text())
-            self.assertIn("多因子 (10)", cross.inner_text())
+            self.assertIn("?10 未登记", cross.inner_text())
             slot.locator("select").select_option("B1")
             self.assertEqual(slot.locator("tbody tr").first.get_attribute("data-open-node"), "B1")
             self.assertFalse(errors, errors)
@@ -647,9 +798,11 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertEqual(slot.locator(".ablation-delta-bar").evaluate_all(
                 "bars => bars.map(b => [b.closest('tr').dataset.openNode, b.style.width])"),
                 [["A4", "50%"], ["A2", "100%"]])
-            self.assertIn("10-factor", slot.locator('[data-open-node="A2"]').inner_text())
+            # A6 changes only route among shared keys. The ten one-sided extras still get columns.
+            self.assertIn("?10 unrec", slot.locator('[data-open-node="A2"]').inner_text())
             mixed = slot.locator('[data-open-node="A6"] td').nth(1).locator("span")
-            self.assertIn("11-factor", mixed.inner_text())
+            self.assertEqual(mixed.inner_text(), "🎯 1-factor · ?10")
+            self.assertIn("extra9", mixed.get_attribute("title"))
             self.assertIn("route", mixed.get_attribute("title"))
             self.assertNotIn(description, tiny.inner_text())
             self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
