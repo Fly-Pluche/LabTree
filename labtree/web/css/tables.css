@@ -226,10 +226,15 @@
   overflow-wrap: break-word;
   line-height: 1.35;
 }
-.drawer.has-ablation .ablation-table :is(th, td):not(:first-child) {
+.drawer.has-ablation .ablation-table :is(th, td):not(:first-child, .ablation-diff) {
   padding-inline: 5px;
+  white-space: nowrap;
+}
+.drawer.has-ablation .ablation-table td.ablation-diff {
+  padding-inline: 6px;
+  min-width: 9em;
   white-space: normal;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 .cmp-table tr.cmp-row-sub td:first-child {
   padding-left: 16px;
