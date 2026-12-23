@@ -4,7 +4,8 @@
   flex-wrap: wrap;
   overflow-wrap: anywhere;
 }
-#compare-ablation-slot select {
+#compare-ablation-slot .panel-controls { min-width: 0; }
+#compare-ablation-slot select, .ablation-toggle {
   max-width: 100%;
   padding: 4px 8px;
   font-size: 12px;
@@ -13,19 +14,67 @@
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
 }
+.ablation-toggle {
+  color: var(--text-2);
+  font-size: 11px;
+  cursor: pointer;
+}
+.ablation-toggle:hover, .ablation-toggle[aria-expanded="true"] {
+  color: var(--pill-run-text);
+  background: var(--sky-bg);
+  border-color: var(--sky-border);
+}
+.ablation-locked-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11px;
+}
+.ablation-chip {
+  padding: 2px 6px;
+  max-width: min(24em, 100%);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text-2);
+  background: var(--surface-sub);
+  border-radius: 4px;
+}
 .ablation-scroll { overflow-x: auto; }
 .ablation-table :is(th, td) {
   max-width: 16em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.ablation-table td:first-child {
-  min-width: 10em;
+.cmp-table.ablation-table :is(th, td):first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  min-width: 12.5em;
+  max-width: 18em;
+  white-space: normal;
   overflow-wrap: anywhere;
+  background: var(--bg-elev);
 }
-.ablation-table tbody tr:first-child td { background: var(--surface-sub); }
+.cmp-table.ablation-table th:first-child { background: var(--card); }
+.cmp-table.ablation-table tbody tr:first-child td { background: var(--card); }
+.cmp-table.ablation-table tbody tr:hover td { background: var(--card-hover); }
 .ablation-table tr:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
-.ablation-table td.ablation-diff { text-align: left; max-width: 20em; }
+.ablation-table td.ablation-diff { text-align: left; max-width: 18em; }
+.ablation-primary-delta { display: block; position: relative; }
+.ablation-delta-bar {
+  position: absolute;
+  right: 0;
+  bottom: -4px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--emerald);
+}
+.ablation-delta-bar.neg { background: var(--rose); }
 .ablation-table td.ablation-change {
   background: var(--sky-bg);
   color: var(--pill-run-text);

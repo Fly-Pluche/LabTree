@@ -614,19 +614,45 @@
       String(a.control.id).localeCompare(String(b.control.id), "en"));
   }
 
-  function renderAblationDelta(value, base, metric, comparable = true) {
-    if (!isNum(value) || !isNum(base)) return "—";
-    const diff = value - base;
-    const better = metric.higher_is_better === false ? diff < 0 : diff > 0;
-    const tone = !comparable || diff === 0 ? "zero" : (better ? "pos" : "neg");
-    const label = `Δ ${fmtPrimaryDelta(diff, metric)}`;
-    return `<span class="cmp-delta mono ${tone}" title="${esc(label)}">${esc(label)}</span>`;
+  // Scale each view only against the variants it actually shows.
+  function ablationComparisons(control, variants) {
+    const base = primaryScore(control);
+    let maxAbsDelta = 0;
+    const pairs = new Map();
+    for (const n of variants) {
+      const pair = LT.checkPairComparability(n, control);
+      const score = primaryScore(n);
+      pairs.set(n, { pair, score });
+      if (pair.comparable && isNum(base) && isNum(score)) {
+        maxAbsDelta = Math.max(maxAbsDelta, Math.abs(score - base));
+      }
+    }
+    return { base, pairs, maxAbsDelta };
   }
 
-  function miniDelta(n, anchor) {
+  function renderAblationDelta(value, base, metric, comparable = true, { maxAbsDelta = 0, mini = false } = {}) {
+    if (!isNum(value) || !isNum(base)) return "—";
+    const diff = value - base;
+    const rawNum = fmtPrimaryDelta(diff, metric, { unit: "" });
+    const zero = Math.abs(diff) < 1e-6 || (rawNum !== "—" && Number(rawNum) === 0);
+    const better = metric.higher_is_better === false ? diff < 0 : diff > 0;
+    const tone = !comparable || zero ? "zero" : (better ? "pos" : "neg");
+    const label = `Δ ${fmtPrimaryDelta(zero ? 0 : diff, metric)}`;
+    let bar = "";
+    if (tone !== "zero" && maxAbsDelta > 0) {
+      const width = (Math.abs(diff) / maxAbsDelta) * 100;
+      const percent = mini ? Math.max(8, Math.round(width)) : width;
+      bar = `<span aria-hidden="true" class="${mini ? "mini-delta-bar" : "ablation-delta-bar"} ${tone}" style="width:${esc(percent)}%"></span>`;
+    }
+    return `<span class="cmp-delta mono ${tone}" title="${esc(label)}">${esc(label)}</span>${bar}`;
+  }
+
+  function miniDelta(n, anchor, comparisons) {
     if (!anchor) return "";
-    const pair = LT.checkPairComparability(n, anchor);
-    const delta = renderAblationDelta(primaryScore(n), primaryScore(anchor), getMeta().primary_metric, pair.comparable);
+    const { base, pairs, maxAbsDelta } = comparisons || ablationComparisons(anchor, [n]);
+    const { pair, score } = pairs.get(n);
+    const delta = renderAblationDelta(score, base, getMeta().primary_metric, pair.comparable,
+      comparisons ? { maxAbsDelta, mini: true } : undefined);
     const warning = pair.comparable ? "" : `<span class="mini-warning" title="${esc(pair.blockers.join("\n"))}">⚠</span>`;
     return `<span class="mini-delta">${warning}${delta}</span>`;
   }
@@ -669,6 +695,7 @@
     const { control, variants } = group;
     const rank = n => n.id === b.highlight_node_id ? 0 : (["completed", "done"].includes(n.status) ? 1 : 2);
     const shown = [control, ...variants.sort((a, b) => rank(a) - rank(b)).slice(0, 3)];
+    const comparisons = ablationComparisons(control, shown.slice(1));
     const more = nodes.filter(n => !shown.includes(n)).length;
     const rows = shown.map(n => {
       const score = fmtPrimaryShort(n);
@@ -676,7 +703,7 @@
       return `<button type="button" class="mini-run" data-open-node="${esc(n.id)}" title="${esc(tip)}">
         <span class="mini-name">${esc(plainName(n))}</span>
         <strong class="mono">${esc(score)}</strong>
-        ${n === control ? `<span class="mini-base">${L("基准", "Base")}</span>` : miniDelta(n, control)}
+        ${n === control ? `<span class="mini-base">${L("基准", "Base")}</span>` : miniDelta(n, control, comparisons)}
       </button>`;
     }).join("");
     return `<div class="mini-ablation-strip">${rows}
@@ -2213,6 +2240,7 @@
     fitTreeToViewport,
     wireTreeCanvasInteractions,
     getAblationGroups,
+    ablationComparisons,
     renderAblationDelta,
     renderBirdKpi,
     renderCompactTableSummary,

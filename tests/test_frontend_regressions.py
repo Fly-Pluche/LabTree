@@ -270,6 +270,9 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             nodes[nid]["control_id"] = "A1"
         nodes["A4"]["control_id"] = "A3"
         nodes["A5"]["tier"] = "raw"
+        nodes["A1"]["dataset_hash"] = "original"
+        nodes["A5"]["dataset_hash"] = "different"
+        nodes["A2"]["plain_name"] = "Long variant name " * 12
         nodes["B2"]["control_id"] = "B1"
         main, trial = payload["state"]["branches"]
         main["highlight_node_id"] = "A3"
@@ -302,6 +305,13 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 ids = strip.locator("[data-open-node]").evaluate_all("els => els.map(el => el.dataset.openNode)")
                 self.assertEqual(ids, ["A1", "A3", "A2"] + (["A5"] if mode == "bird" else []))
                 self.assertIn("+22.0pp", strip.inner_text())
+                self.assertEqual(strip.locator(".mini-delta-bar").evaluate_all(
+                    "bars => bars.map(b => [b.closest('.mini-run').dataset.openNode, b.style.width])"),
+                    [["A3", "100%"], ["A2", "91%"]])
+                self.assertTrue(strip.locator(".mini-run").evaluate_all(
+                    "els => els.every(el => el.scrollWidth <= el.clientWidth + 1)"))
+                self.assertGreater(strip.locator('[data-open-node="A2"] .mini-name').evaluate(
+                    "el => el.clientWidth"), 85)
                 self.assertIn("+1", strip.locator("[data-inspect-branch]").inner_text())
                 self.assertTrue(cards.evaluate_all("els => els.every(el => el.scrollWidth <= el.clientWidth + 1)"))
                 self.assertNotRegex(grid.inner_html() + strip.inner_html(), r"[\u3400-\u9fff]")
@@ -356,13 +366,84 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             cross = slot.locator('[data-open-node="B4"]')
             self.assertIn("Incomparable", cross.inner_text())
             self.assertIn("10-factor", cross.inner_text())
-            self.assertIn("(+4)", slot.locator("thead").inner_text())
+            # cache + size + ten extras, including keys absent on the control.
+            self.assertEqual(slot.locator("thead th[title]").count(), 5)
+            slot.get_by_role("button", name="Show 7 more factors").click()
+            self.assertIn("extra9", slot.locator("thead").inner_text())
             self.assertEqual(cross.locator(".cmp-delta.pos, .cmp-delta.neg").count(), 0)
+            self.assertEqual(cross.locator(".ablation-delta-bar").count(), 0)
             page.evaluate("() => { LT.ui.lang = 'zh'; LT.renderScorecard(); }")
             self.assertIn("单因子", single.inner_text())
             self.assertIn("多因子 (10)", cross.inner_text())
             slot.locator("select").select_option("B1")
             self.assertEqual(slot.locator("tbody tr").first.get_attribute("data-open-node"), "B1")
+            self.assertFalse(errors, errors)
+            browser.close()
+
+    def test_ablation_locked_keys_order_bars_and_folding(self):
+        payload = self._focus_payload()
+        payload["adapter_meta"]["primary_metric"] = {"label": "Error", "higher_is_better": False}
+        payload["adapter_meta"]["secondary_metrics"].append({"key": "total", "label": "Total"})
+        a, b, c, d, e = payload["nodes"][:5]
+        fixed = {"cache": True, "seed": 42, "mode": "x" * 24, "note": "y" * 25,
+                 "dry": False, "limit": None, "scale": 1, "overflow": "<tag>"}
+        description = 'route <b>large</b> "only"'
+        a["params"] = {**fixed, "route": "base"}
+        for node in (b, c, d, e):
+            node.update(control_id="A1", params=dict(a["params"]))
+        b["params"].update({f"extra{i}": i for i in range(10)})
+        c["params"]["route"] = description
+        c["metrics"]["passed"] = 60.00001
+        d["metrics"]["passed"] = 50
+        e["metrics"]["passed"] = None
+        payload["nodes"].append({**b, "id": "A6", "dataset_hash": "different",
+                                 "params": {**b["params"], "route": description},
+                                 "metrics": {**b["metrics"], "passed": 5}})
+        a["dataset_hash"] = "original"
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.set_viewport_size({"width": 1280, "height": 900})
+            page.click("#tab-btn-compare")
+            slot = page.locator("#compare-ablation-slot")
+            headers = slot.locator("thead th")
+            core = ["Run", "Factors", "Error", "Δ vs Control", "Cost", "Total"]
+            initial = core + [f"extra{i}" for i in range(5)]
+            self.assertEqual(headers.all_text_contents(), initial)
+            self.assertTrue(headers.nth(3).evaluate(
+                "el => el.getBoundingClientRect().right <= el.closest('.ablation-scroll').getBoundingClientRect().right"))
+            rows = slot.locator("tbody tr")
+            self.assertEqual(rows.evaluate_all("els => els.map(el => el.dataset.openNode)"),
+                             ["A1", "A4", "A3", "A2", "A5", "A6"])
+            self.assertEqual(rows.first.locator("td").first.evaluate("el => getComputedStyle(el).position"), "sticky")
+            locked = slot.locator(".ablation-locked-bar")
+            for token in ("🔒", "Locked", "cache", "✓", "dry", "✗", "seed", "mode", "limit", "(+1)"):
+                self.assertIn(token, locked.inner_text())
+            self.assertIn("overflow", locked.locator('[title*="overflow"]').get_attribute("title"))
+            self.assertNotRegex(locked.inner_html(), r"extra|route|note|<tag>")
+            tiny = slot.locator('[data-open-node="A3"]')
+            self.assertIn("route", tiny.locator("td").nth(1).locator("span").get_attribute("title"))
+            self.assertIn("1-factor", tiny.inner_text())
+            self.assertEqual(tiny.locator("td").nth(3).locator(".cmp-delta.zero").inner_text(), "Δ 0pp")
+            self.assertEqual(slot.locator(".ablation-delta-bar").evaluate_all(
+                "bars => bars.map(b => [b.closest('tr').dataset.openNode, b.style.width])"),
+                [["A4", "50%"], ["A2", "100%"]])
+            self.assertIn("10-factor", slot.locator('[data-open-node="A2"]').inner_text())
+            mixed = slot.locator('[data-open-node="A6"] td').nth(1).locator("span")
+            self.assertIn("11-factor", mixed.inner_text())
+            self.assertIn("route", mixed.get_attribute("title"))
+            self.assertNotIn(description, tiny.inner_text())
+            self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
+            slot.get_by_role("button", name="Show 5 more factors").click()
+            self.assertEqual(headers.all_text_contents(), core + [f"extra{i}" for i in range(10)])
+            slot.get_by_role("button", name="Show long keys (1)").click()
+            self.assertEqual(headers.last.inner_text(), "route")
+            self.assertEqual(tiny.locator("td").last.get_attribute("title"), description)
+            self.assertEqual(tiny.locator("b").count(), 0)
+            self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
+            page.evaluate("() => { LT.ui.projectEpoch++; LT.renderScorecard(); }")
+            self.assertEqual(headers.all_text_contents(), initial)
             self.assertFalse(errors, errors)
             browser.close()
 
