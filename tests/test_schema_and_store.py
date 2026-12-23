@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from labtree.schema import migrate_v3_to_v4, would_create_cycle
+from labtree.schema import migrate_v3_to_v4, normalize_ablation_spec, would_create_cycle
 from labtree.store import (
     CockpitStore,
     ConflictError,
@@ -133,6 +133,32 @@ class TestSchemaAndStore(unittest.TestCase):
             self.store.update_branch({"id": "br_root", "ablation": "bad"})
         self.store.update_branch({"id": "br_root", "ablation": None})
         self.assertNotIn("ablation", self.store.read_state()["branches"][0])
+
+    def test_ablation_missing_cells(self) -> None:
+        cells = [None, [], {}, {"label": " "}, {"label": 1},
+                 {"label": " pending ", "values": {"a\ud800": ["v\ud800", False]}, "reason": " queued ", "score": 99},
+                 {"label": "next", "values": [], "reason": " "}, {"label": "last", "reason": 42}]
+        cells.extend({"label": str(i)} for i in range(14))
+        self.store.update_branch({"id": "br_root", "ablation": {"missing_cells": cells}})
+        spec = self.store.read_state()["branches"][0]["ablation"]
+        self.assertEqual(spec, {"missing_cells": [
+            {"label": "pending", "values": {"a": ["v", False]}, "reason": "queued"},
+            {"label": "next"}, {"label": "last"},
+        ] + [{"label": str(i)} for i in range(9)]})
+        self.assertIsNone(normalize_ablation_spec({"missing_cells": [{"label": " "}]}))
+
+    def test_ablation_display_options(self) -> None:
+        for value, expected in ((-1, 2), (3, 3), (20, 6)):
+            self.assertEqual(normalize_ablation_spec({"card_max_rows": value}), {"card_max_rows": expected})
+        for invalid in (True, False, 3.0, "4"):
+            self.assertIsNone(normalize_ablation_spec({"card_max_rows": invalid, "waterfall_title": "  "}))
+        self.assertEqual(normalize_ablation_spec({
+            "waterfall_title": " " + "x" * 121,
+            "rows": [{"node_id": "a", "stat": " paired "}, {"node_id": "b", "stat": "y" * 121},
+                     {"node_id": "c", "stat": " "}, {"node_id": "d", "stat": 2}],
+        }), {"waterfall_title": "x" * 120,
+             "rows": [{"node_id": "a", "stat": "paired"}, {"node_id": "b", "stat": "y" * 120},
+                      {"node_id": "c"}, {"node_id": "d"}]})
 
     def test_empty_or_malformed_legacy_ablation_is_dropped(self) -> None:
         for spec in (None, [], "old", {}, {"locked": [""], "rows": [None], "factors": "x"}):

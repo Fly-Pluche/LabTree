@@ -247,8 +247,9 @@
   }
 
   /* ---------- Drawer Shell & CAS Conflict Recovery Banner ---------- */
-  function openDrawerShell() {
+  function openDrawerShell({ hasAblation = false } = {}) {
     $("drawer-backdrop").classList.add("open");
+    $("drawer").classList.toggle("has-ablation", hasAblation);
     $("drawer").classList.add("open");
     $("drawer").inert = false;
     $("drawer").setAttribute("aria-hidden", "false");
@@ -266,7 +267,7 @@
     ui.selectedBranchId = null;
     ui.drawerMode = null;
     $("drawer-backdrop").classList.remove("open");
-    $("drawer").classList.remove("open");
+    $("drawer").classList.remove("open", "has-ablation");
     $("drawer").inert = true;
     $("drawer").setAttribute("aria-hidden", "true");
     document.querySelectorAll(".sc-row.is-selected").forEach((r) => r.classList.remove("is-selected"));
@@ -564,7 +565,7 @@
     let expectedRev = getRev();
 
     const hasAblation = b.view_kind === "ablation" ||
-      [b.ablation?.rows, b.ablation?.waterfall].some(items => Array.isArray(items) && items.length);
+      [b.ablation?.rows, b.ablation?.waterfall, b.ablation?.missing_cells].some(items => Array.isArray(items) && items.length);
     const ablation = hasAblation ? LT.renderAblationCardView(b, nodeMap, { compact: false, excludeRaw: humanMode }) : "";
     const ablationSection = ablation ? `
       <div class="d-section" data-toc-label="${L("消融", "Ablation")}">
@@ -1046,7 +1047,7 @@
     buildDrawerToc($("drawer-content"));
     annotateGlossaryTerms($("drawer-content"));
     applyTextHighlights($("drawer-content"), { tab: ui.activeTab, scope_kind: "branch_drawer", scope_id: b.id });
-    openDrawerShell();
+    openDrawerShell({ hasAblation: Boolean(ablationSection) });
   }
 
   /* ---------- Drawer Mode: Sessions & Handoffs ---------- */

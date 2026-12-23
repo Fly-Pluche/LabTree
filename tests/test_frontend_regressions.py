@@ -327,7 +327,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             n["params"] = {"size": 4, "cache": False, "mode": "plain"}
         payload["nodes"][5]["tier"] = "raw"
         branch.update(view_kind="ablation", highlight_node_id="A5", ablation={
-            "control_id": "A2",
+            "control_id": "A2", "card_max_rows": 4,
             "locked": ["seed=1", attack, "split=test", "budget=8"],
             "factors": [{"key": "cache", "label": "Cache" + attack}, {"key": "size", "label": "Width"},
                         {"key": "mode", "label": "Mode"}],
@@ -393,6 +393,111 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertEqual(view.locator(".waterfall-step").count(), 5)
             view.locator('tr[data-open-node="A2"] .ablation-name').click()
             self.assertEqual(page.evaluate("LT.ui.selectedNodeId"), "A2")
+            self.assertFalse(errors, errors)
+            browser.close()
+
+    def test_ablation_coverage_badges_and_drawer_width(self):
+        payload = self._focus_payload()
+        attack = '"><img src=x onerror="alert(1)">'
+        branch = payload["state"]["branches"][0]
+        branch.update(view_kind="ablation", ablation={
+            "factors": [{"key": key} for key in ("cache", "size", "mode")],
+            "missing_cells": [{"label": "Untried" + attack, "values": {"cache": False, "size": 8},
+                               "reason": "Deferred" + attack}],
+        })
+        for n in payload["nodes"][:4]:
+            n["params"] = {"cache": n["id"] in ("A2", "A3"), "size": 8 if n["id"] == "A3" else 4,
+                           "mode": "plain"}
+        payload["nodes"][4]["config_diff"] = "cache=true"
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.click("#tab-btn-tree")
+            card = page.locator('.branch-card.is-human[data-branch-id="main"]')
+            card.evaluate("el => el.style.width = '282px'")
+            mini = card.locator(".mini-ablation-matrix")
+            self.assertEqual(mini.locator(".mini-run").count(), 5)
+            self.assertEqual(mini.locator(".mini-more").count(), 0)
+            badges = mini.locator(".mini-factors .ablation-factor-badge")
+            self.assertEqual(badges.all_text_contents(), ["1F", "⚠2F", "0F"])
+            self.assertEqual(badges.nth(1).get_attribute("title"), "cache, size")
+            self.assertTrue(card.evaluate("""el => [el, ...el.querySelectorAll(
+                '.mini-ablation-view,.mini-run,.mini-factors,.mini-missing,.ablation-locked-bar'
+            )].every(e => e.scrollWidth <= e.clientWidth + 1)"""))
+            self.assertIn("◌ 1 untested · 5/6", mini.inner_text())
+            self.assertNotRegex(card.inner_html(), r"[\u3400-\u9fff]")
+            mini.locator(".mini-missing").click()
+            drawer = page.locator("#drawer")
+            view = drawer.locator(".ablation-card-view")
+            self.assertEqual(drawer.evaluate("e => e.offsetWidth"), 880)
+            self.assertEqual(view.locator(".ablation-coverage").inner_text(), "Coverage 5/6")
+            self.assertEqual(view.locator("th").count(), 8)
+            self.assertTrue(view.locator(".ablation-scroll").evaluate(
+                "el => el.scrollWidth <= el.clientWidth + 1"))
+            self.assertEqual(view.locator("td:first-child .ablation-factor-badge").all_text_contents(),
+                             ["🎯 1-factor", "⚠ 2-factor", "Same"])
+            self.assertEqual(view.locator('tr[data-open-node="A5"] .ablation-factor-badge').count(), 0)
+            missing = view.locator("tbody tr.ablation-missing-row:last-child")
+            self.assertIn("◌ Not run", missing.inner_text())
+            self.assertIn("Untried" + attack, missing.inner_text())
+            self.assertEqual(missing.locator("td").all_text_contents()[1:],
+                             ["✗", "8", "—", "—", "—", "—", "Deferred" + attack])
+            self.assertEqual(missing.locator("td").first.evaluate("e => getComputedStyle(e).borderTopStyle"), "dashed")
+            self.assertEqual(view.locator("img").count(), 0)
+            self.assertNotRegex(view.inner_html(), r"[\u3400-\u9fff]")
+            view.locator('tr[data-open-node="A2"] .ablation-name').click()
+            self.assertEqual(drawer.evaluate("e => e.offsetWidth"), 680)
+            self.assertEqual(page.locator("#drawer.has-ablation").count(), 0)
+            page.evaluate("LT.openBranchDrawer('main'); LT.openBranchDrawer('trial')")
+            self.assertEqual(page.locator("#drawer.has-ablation").count(), 0)
+            page.evaluate("LT.openBranchDrawer('main')")
+            self.assertEqual(page.locator("#drawer.has-ablation").count(), 1)
+            page.evaluate("LT.closeDrawer()")
+            self.assertEqual(page.locator("#drawer.has-ablation").count(), 0)
+            page.evaluate("LT.getBranchMap().get('main').ablation.card_max_rows = 3; LT.renderTreeTab()")
+            self.assertEqual(mini.locator(".mini-run").count(), 3)
+            self.assertIn("+2", mini.locator(".mini-more").inner_text())
+            self.assertFalse(errors, errors)
+            browser.close()
+
+    def test_ablation_live_stats_and_waterfall_origins(self):
+        payload = self._focus_payload()
+        attack = '"><img src=x onerror="alert(1)">'
+        branch = payload["state"]["branches"][0]
+        branch.update(view_kind="ablation", ablation={
+            "rows": [{"node_id": "A1", "stat": "N=3 paired"}, {"node_id": "A2", "stat": "paired" + attack},
+                     {"node_id": "A3", "values": {"num_runs": 99}}],
+            "waterfall_title": "Deltas" + attack,
+            "waterfall": [{"from": "A1", "to": "A2"}, {"from": "A2", "to": "A3"}],
+        })
+        payload["nodes"][0]["params"] = {"num_runs": 3}
+        payload["nodes"][1]["metrics"].update(num_runs=3, pass_at_1_sd=1.1547, missing_bills=2)
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.evaluate("LT.openBranchDrawer('main')")
+            view = page.locator("#drawer-content .ablation-card-view")
+            stats = view.locator('tr[data-open-node="A2"] td:first-child .ablation-stats')
+            self.assertEqual(stats.locator("span").all_text_contents(),
+                             ["N=3", "±1.15", "* 2 missing bill(s)", "paired" + attack])
+            self.assertEqual(stats.locator('[title="pass_at_1_sd"]').inner_text(), "±1.15")
+            self.assertEqual(view.locator('tr[data-open-node="A1"] .ablation-stats').inner_text(), "N=3 paired")
+            self.assertEqual(view.locator('tr[data-open-node="A3"] .ablation-stats').count(), 0)
+            self.assertIn("Deltas" + attack, view.inner_text())
+            self.assertEqual(view.locator(".waterfall-kind").inner_text(), "Continuous chain")
+            self.assertEqual(view.locator("img").count(), 0)
+            self.assertNotRegex(view.inner_html(), r"[\u3400-\u9fff]")
+            page.evaluate("""() => {
+                LT.getBranchMap().get('main').ablation.waterfall[1].from = "A1";
+                Object.assign(LT.getNodeMap().get('A2').metrics, {num_runs: 4, missing_bills: 0});
+                LT.ui.payload.adapter_meta.primary_metric = {key: "loss", label: "Loss"};
+                LT.openBranchDrawer('main');
+            }""")
+            self.assertEqual(view.locator(".waterfall-kind").inner_text(), "Multi-origin deltas")
+            self.assertEqual(stats.locator("span").all_text_contents(), ["N=4", "paired" + attack])
+            self.assertNotRegex(view.inner_html(), r"[\u3400-\u9fff]")
             self.assertFalse(errors, errors)
             browser.close()
 

@@ -226,6 +226,11 @@
   overflow-wrap: break-word;
   line-height: 1.35;
 }
+.drawer.has-ablation .ablation-table :is(th, td):not(:first-child) {
+  padding-inline: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .cmp-table tr.cmp-row-sub td:first-child {
   padding-left: 16px;
   color: var(--text-2);

@@ -179,14 +179,6 @@
   let factorView = {};
   let pendingSlice = false;
 
-  function factorBadge(keys) {
-    if (!keys) return "—";
-    const k = keys.length;
-    const label = k === 0 ? L("同参", "Same") : k === 1 ? L("🎯 单因子", "🎯 1-factor")
-      : L(`⚠ 多因子 (${k})`, `⚠ ${k}-factor`);
-    return `<span class="cmp-delta ${k > 1 ? "warn" : "zero"}" title="${esc(keys.join(", "))}">${esc(label)}</span>`;
-  }
-
   function renderAblationSlice(nodes, nodeMap) {
     const slot = $("compare-ablation-slot");
     if (!slot) return;
@@ -213,7 +205,7 @@
         (pm.higher_is_better === false ? x.score - y.score : y.score - x.score) ||
         String(a.id).localeCompare(String(b.id), "en");
     });
-    const { rows, changed, compact, long, locked, needDiff } = LT.ablationFactors([control, ...ordered].map(node => ({ node })));
+    const { rows, compact, long, locked, needDiff } = LT.ablationFactors([control, ...ordered].map(node => ({ node })));
     const columns = factorView.expanded ? compact.slice() : compact.slice(0, 5);
     if (factorView.showLong) columns.push(...long);
     const more = compact.length - 5;
@@ -235,14 +227,13 @@
       const blocked = pair && !pair.comparable;
       const badge = base ? `<span class="ablation-control">${controlLabel}</span>` : blocked
         ? `<span class="cmp-delta warn" title="${esc(pair.blockers.join("\n"))}">⚠ ${L("不可比", "Incomparable")}</span>` : "";
-      const flipped = !base && rows[0].values.size && row.values.size
-        ? changed.filter(k => row.values.get(k) !== rows[0].values.get(k)) : null;
+      const { flipped } = row;
       const diff = (!row.values.size || !rows[0].values.size) && n.config_diff
         ? (typeof n.config_diff === "string" ? n.config_diff : JSON.stringify(n.config_diff)) : "—";
       const delta = base ? "—" : LT.renderAblationDelta(pairs.get(n).score, controlScore, pm, !blocked, { maxAbsDelta });
       return `<tr data-open-node="${esc(n.id)}" tabindex="0">
         <td title="${esc(plainName(n))}">${badge} ${esc(plainName(n))}</td>
-        <td>${factorBadge(flipped)}</td>
+        <td>${LT.ablationFactorBadge(flipped)}</td>
         <td class="mono" title="${esc(fmtPrimaryLabel(n))}">${esc(fmtPrimaryShort(n))}</td>
         <td><span class="ablation-primary-delta">${delta}</span></td>
         ${secs.map(sec => {

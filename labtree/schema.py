@@ -1080,12 +1080,18 @@ def normalize_ablation_spec(raw: Any) -> dict[str, Any] | None:
     out: dict[str, Any] = {}
     if control := text(raw.get("control_id")):
         out["control_id"] = control[:128]
+    max_rows = raw.get("card_max_rows")
+    if isinstance(max_rows, int) and not isinstance(max_rows, bool):
+        out["card_max_rows"] = max(2, min(6, max_rows))
+    if title := text(raw.get("waterfall_title")):
+        out["waterfall_title"] = title[:120]
     if isinstance(raw.get("locked"), list):
         locked = [s for item in raw["locked"] if (s := text(item))]
         if locked:
             out["locked"] = locked[:12]
 
-    for field, required in (("factors", ("key",)), ("rows", ("node_id",)), ("waterfall", ("from", "to"))):
+    for field, required in (("factors", ("key",)), ("rows", ("node_id",)),
+                            ("missing_cells", ("label",)), ("waterfall", ("from", "to"))):
         if not isinstance(raw.get(field), list):
             continue
         for item in raw[field]:
@@ -1096,6 +1102,9 @@ def normalize_ablation_spec(raw: Any) -> dict[str, Any] | None:
                 continue
             if field == "factors":
                 entry["label"] = text(item.get("label")) or entry["key"]
+            elif field == "missing_cells":
+                if reason := text(item.get("reason")):
+                    entry["reason"] = reason
             else:
                 for k in ("label", "note"):
                     if value := text(item.get(k)):
@@ -1103,9 +1112,13 @@ def normalize_ablation_spec(raw: Any) -> dict[str, Any] | None:
             if field == "rows":
                 if isinstance(item.get("is_control"), bool):
                     entry["is_control"] = item["is_control"]
-                if isinstance(item.get("values"), dict):
-                    entry["values"] = clean_values(item["values"])
+                if stat := text(item.get("stat")):
+                    entry["stat"] = stat[:120]
+            if field in ("rows", "missing_cells") and isinstance(item.get("values"), dict):
+                entry["values"] = clean_values(item["values"])
             out.setdefault(field, []).append(entry)
+            if field == "missing_cells" and len(out[field]) >= 12:
+                break
     return out or None
 
 

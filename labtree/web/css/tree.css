@@ -1148,6 +1148,19 @@
 }
 .mini-ablation-view .ablation-locked-bar > :not(.ablation-chip) { flex: none; }
 .mini-ablation-view .ablation-chip { min-width: 0; padding: 1px 2px; }
+.ablation-coverage { flex: none; color: var(--pill-run-text); background: var(--sky-bg); }
+.mini-missing {
+  min-width: 0;
+  padding: 3px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 10px;
+  cursor: pointer;
+}
+.mini-missing:hover { background: var(--card-hover); border-color: var(--sky); }
 .mini-ablation-matrix .mini-run {
   grid-template-columns: minmax(0, 1fr) fit-content(28%) fit-content(38%);
   gap: 3px 5px;
@@ -1179,6 +1192,7 @@
 }
 .mini-factor > span:last-child { flex: none; max-width: 60%; }
 .mini-factor .ablation-bool { padding: 0 2px; }
+.mini-factors .ablation-factor-badge { flex: none; padding: 0 4px; font-size: 9px; }
 .mini-val-changed {
   background: var(--sky-bg);
   color: var(--pill-run-text);
@@ -1191,6 +1205,34 @@
   white-space: nowrap;
 }
 .ablation-card-view .ablation-diff { min-width: 10em; overflow-wrap: anywhere; }
+.ablation-table tr:has(+ .ablation-missing-row) td { border-bottom: none; }
+.ablation-table .ablation-missing-row td {
+  border-top: 1px dashed var(--border-strong);
+  color: var(--text-3);
+  font-weight: 400;
+}
+.ablation-missing-pill {
+  display: inline-block;
+  padding: 1px 4px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  font-size: 10px;
+}
+.ablation-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  margin-top: 3px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-3);
+}
+.ablation-stats > span, .waterfall-kind {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-sub);
+}
+.ablation-stats .ablation-bills { color: var(--pill-queue-text); background: var(--amber-bg); }
 .ablation-name {
   padding: 0;
   border: 0;
@@ -1208,6 +1250,8 @@
   color: var(--text-2);
 }
 .ablation-waterfall { font-size: 12px; gap: 5px; padding-top: 9px; }
+.ablation-waterfall > strong, .mini-waterfall > strong { overflow-wrap: anywhere; }
+.waterfall-kind { display: inline-block; color: var(--text-3); font-weight: 500; }
 .mini-waterfall > strong { font-size: 10px; }
 .waterfall-step {
   display: grid;
