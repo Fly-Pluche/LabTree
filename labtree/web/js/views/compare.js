@@ -179,72 +179,12 @@
   let factorView = {};
   let pendingSlice = false;
 
-  function ablationParams(node) {
-    const dict = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
-    return { ...dict(node.hyperparams), ...dict(node.params) };
-  }
-
-  function factorText(row, key) {
-    const value = row.params[key];
-    return typeof value === "string" ? value : row.values.get(key);
-  }
-
-  function ablationFactors(nodes) {
-    // A prose-only row supplies no evidence that a fixed parameter was removed.
-    const rows = nodes.map(node => {
-      const params = ablationParams(node);
-      const values = new Map(Object.entries(params).map(([k, v]) => [k, JSON.stringify(v)]));
-      return { node, params, values };
-    });
-    const structured = rows.filter(row => row.values.size);
-    const keys = new Set(structured.flatMap(row => [...row.values.keys()]));
-    const changed = [], locked = [];
-    for (const key of keys) {
-      const first = structured[0];
-      if (structured.some(row => row.values.get(key) !== first.values.get(key))) {
-        changed.push(key);
-      } else if (structured.length >= 2 && factorText(first, key).length <= 24) {
-        const value = first.params[key];
-        locked.push(`${key} = ${typeof value === "boolean" ? (value ? "✓" : "✗") : factorText(first, key)}`);
-      }
-    }
-    const bool = k => structured.every(row => !row.values.has(k) || typeof row.params[k] === "boolean");
-    changed.sort((a, b) => Number(bool(b)) - Number(bool(a)) || a.length - b.length || a.localeCompare(b, "en"));
-    const compact = [], long = [];
-    for (const key of changed) {
-      const short = structured.every(row => !row.values.has(key) ||
-        ((row.params[key] === null || typeof row.params[key] !== "object") && factorText(row, key).length <= 24));
-      (short ? compact : long).push(key);
-    }
-    return { rows, changed, compact, long, locked, needDiff: structured.length < rows.length };
-  }
-
-  function lockedBar(locked) {
-    if (!locked.length) return "";
-    const extra = locked.slice(6);
-    return `<div class="ablation-locked-bar">
-      <span>🔒 ${L("已锁定", "Locked")}</span>
-      ${locked.slice(0, 6).map(text => `<span class="ablation-chip" title="${esc(text)}">${esc(text)}</span>`).join("")}
-      ${extra.length ? `<span title="${esc(extra.join("\n"))}">(+${esc(extra.length)})</span>` : ""}
-    </div>`;
-  }
-
   function factorBadge(keys) {
     if (!keys) return "—";
     const k = keys.length;
     const label = k === 0 ? L("同参", "Same") : k === 1 ? L("🎯 单因子", "🎯 1-factor")
       : L(`⚠ 多因子 (${k})`, `⚠ ${k}-factor`);
     return `<span class="cmp-delta ${k > 1 ? "warn" : "zero"}" title="${esc(keys.join(", "))}">${esc(label)}</span>`;
-  }
-
-  function factorCell(row, key, flipped) {
-    if (!row.values.has(key)) return "<td>—</td>";
-    const v = row.params[key];
-    const text = factorText(row, key);
-    const value = typeof v === "boolean"
-      ? `<span class="ablation-bool ${v ? "on" : "off"}">${v ? "✓" : "✗"}</span>`
-      : esc(text);
-    return `<td class="${flipped ? "ablation-change" : ""}" title="${esc(text)}">${value}</td>`;
   }
 
   function renderAblationSlice(nodes, nodeMap) {
@@ -273,7 +213,7 @@
         (pm.higher_is_better === false ? x.score - y.score : y.score - x.score) ||
         String(a.id).localeCompare(String(b.id), "en");
     });
-    const { rows, changed, compact, long, locked, needDiff } = ablationFactors([control, ...ordered]);
+    const { rows, changed, compact, long, locked, needDiff } = LT.ablationFactors([control, ...ordered].map(node => ({ node })));
     const columns = factorView.expanded ? compact.slice() : compact.slice(0, 5);
     if (factorView.showLong) columns.push(...long);
     const more = compact.length - 5;
@@ -310,7 +250,7 @@
           const change = !base && isNum(v) && isNum(ref) ? LT.renderAblationDelta(v, ref, sec, !blocked) : "";
           return `<td class="mono">${esc(fmtSecondaryVal(n, sec))} ${change}</td>`;
         }).join("")}
-        ${columns.map(k => factorCell(row, k, flipped?.includes(k))).join("")}
+        ${columns.map(k => LT.ablationFactorCell(row, k, flipped?.includes(k))).join("")}
         ${needDiff ? `<td class="ablation-diff" title="${esc(diff)}">${esc(diff)}</td>` : ""}
       </tr>`;
     }).join("");
@@ -321,7 +261,7 @@
         </div>
         <div class="panel-controls">${compactToggle}${longToggle}${picker}</div>
       </div>
-      ${lockedBar(locked)}
+      ${LT.ablationLockedBar(locked)}
       <div class="ablation-scroll">
         <table class="cmp-table is-wide ablation-table">
           <thead><tr>
@@ -331,7 +271,7 @@
             <th>${L("Δ 相对基准", "Δ vs Control")}</th>
             ${secs.map(sec => `<th>${esc(sec.label || sec.key)}</th>`).join("")}
             ${columns.map(k => `<th title="${esc(k)}">${esc(k)}</th>`).join("")}
-            ${needDiff ? `<th>${L("改动", "Diff")}</th>` : ""}
+            ${needDiff ? `<th class="ablation-diff">${L("改动", "Diff")}</th>` : ""}
           </tr></thead>
           <tbody>${body}</tbody>
         </table>

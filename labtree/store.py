@@ -44,6 +44,7 @@ from .schema import (
     VIEW_KINDS,
     finding_to_text,
     norm_path_key,
+    normalize_ablation_spec,
     normalize_axes,
     normalize_belief_record,
     normalize_belief_status,
@@ -161,6 +162,7 @@ ALLOWED_BRANCH_FIELDS = frozenset({
     "highlighted",
     "highlight_color",
     "matrix",
+    "ablation",
     "comparison_table",
     "extra_tables",
     "protocol",
@@ -298,6 +300,16 @@ def _sync_node_facts_unlocked(target, state, body, *, repo_root, stamp, session_
             if k not in before or k not in metrics or before[k] != metrics[k]
         }}
     return {}
+
+
+def _set_ablation(branch: dict[str, Any], value: Any) -> None:
+    if value is not None and not isinstance(value, dict):
+        raise ValidationError("ablation must be an object or null")
+    spec = normalize_ablation_spec(value)
+    if spec is None:
+        branch.pop("ablation", None)
+    else:
+        branch["ablation"] = copy.deepcopy(spec)
 
 
 def _branch_edges(branches, bid, body, current=()):
@@ -613,6 +625,8 @@ class CockpitStore(StateStorage, PayloadProjector):
                 hs = normalize_hygiene_status(body.get("hygiene_status"))
                 if hs:
                     branch["hygiene_status"] = hs
+            if "ablation" in body:
+                _set_ablation(branch, body["ablation"])
             if "comparison_table" in body and body["comparison_table"] is not None:
                 if not isinstance(body["comparison_table"], dict):
                     raise ValidationError("comparison_table must be a JSON object")
@@ -750,6 +764,8 @@ class CockpitStore(StateStorage, PayloadProjector):
                         target.pop("execution_notes", None)
                 elif key == "node_ids":
                     target["node_ids"] = [nid for nid in requested if nid in node_ids_set]
+                elif key == "ablation":
+                    _set_ablation(target, val)
                 elif key in ("matrix", "comparison_table", "protocol"):
                     if val is None or isinstance(val, dict):
                         target[key] = val

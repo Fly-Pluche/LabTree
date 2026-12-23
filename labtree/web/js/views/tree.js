@@ -630,7 +630,7 @@
     return { base, pairs, maxAbsDelta };
   }
 
-  function renderAblationDelta(value, base, metric, comparable = true, { maxAbsDelta = 0, mini = false } = {}) {
+  function renderAblationDelta(value, base, metric, comparable = true, { maxAbsDelta = 0, mini = false, waterfall = false } = {}) {
     if (!isNum(value) || !isNum(base)) return "—";
     const diff = value - base;
     const rawNum = fmtPrimaryDelta(diff, metric, { unit: "" });
@@ -641,10 +641,81 @@
     let bar = "";
     if (tone !== "zero" && maxAbsDelta > 0) {
       const width = (Math.abs(diff) / maxAbsDelta) * 100;
-      const percent = mini ? Math.max(8, Math.round(width)) : width;
-      bar = `<span aria-hidden="true" class="${mini ? "mini-delta-bar" : "ablation-delta-bar"} ${tone}" style="width:${esc(percent)}%"></span>`;
+      const percent = waterfall ? width / 2 : mini ? Math.max(8, Math.round(width)) : width;
+      const barClass = waterfall ? `waterfall-bar ${diff < 0 ? "left" : "right"}` : mini ? "mini-delta-bar" : "ablation-delta-bar";
+      bar = `<span aria-hidden="true" class="${barClass} ${tone}" style="width:${esc(percent)}%"></span>`;
     }
     return `<span class="cmp-delta mono ${tone}" title="${esc(label)}">${esc(label)}</span>${bar}`;
+  }
+
+  function ablationParams(node, overrides) {
+    const dict = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return { ...dict(node.hyperparams), ...dict(node.params), ...dict(overrides) };
+  }
+
+  function factorText(row, key) {
+    const value = row.params[key];
+    return typeof value === "string" ? value : row.values.get(key);
+  }
+
+  function isShortFactor(row, key) {
+    const v = row.params[key];
+    return (v === null || typeof v !== "object") && factorText(row, key).length <= 24;
+  }
+
+  function ablationFactors(entries, { shortOnly = false } = {}) {
+    // A prose-only row supplies no evidence that a fixed parameter was removed.
+    const rows = entries.map(({ node, values: overrides, label, note }) => {
+      const params = ablationParams(node, overrides);
+      const values = new Map(Object.entries(params).map(([k, v]) => [k, JSON.stringify(v)]));
+      return { node, params, values, label, note };
+    });
+    const structured = rows.filter(row => row.values.size);
+    const keys = new Set(structured.flatMap(row => [...row.values.keys()]));
+    const changed = [], locked = [];
+    for (const key of keys) {
+      if (shortOnly && key.length > 24) continue;
+      const first = structured[0];
+      if (structured.some(row => row.values.get(key) !== first.values.get(key))) {
+        changed.push(key);
+      } else if (structured.length >= 2 && (shortOnly ? isShortFactor(first, key) : factorText(first, key).length <= 24)) {
+        const value = first.params[key];
+        locked.push(`${key} = ${typeof value === "boolean" ? (value ? "✓" : "✗") : factorText(first, key)}`);
+      }
+    }
+    const bool = k => structured.every(row => !row.values.has(k) || typeof row.params[k] === "boolean");
+    changed.sort((a, b) => Number(bool(b)) - Number(bool(a)) || a.length - b.length || a.localeCompare(b, "en"));
+    const compact = [], long = [];
+    for (const key of changed) {
+      const short = structured.every(row => !row.values.has(key) || isShortFactor(row, key));
+      (short ? compact : long).push(key);
+    }
+    return { rows, changed, compact, long, locked, needDiff: structured.length < rows.length };
+  }
+
+  function ablationLockedBar(locked, limit = 6) {
+    if (!locked.length) return "";
+    const extra = locked.slice(limit);
+    return `<div class="ablation-locked-bar">
+      <span>🔒 ${L("已锁定", "Locked")}</span>
+      ${locked.slice(0, limit).map(text => `<span class="ablation-chip" title="${esc(text)}">${esc(text)}</span>`).join("")}
+      ${extra.length ? `<span title="${esc(extra.join("\n"))}">(+${esc(extra.length)})</span>` : ""}
+    </div>`;
+  }
+
+  function ablationFactorValue(row, key) {
+    if (!row.values.has(key)) return "—";
+    const v = row.params[key];
+    return typeof v === "boolean"
+      ? `<span class="ablation-bool ${v ? "on" : "off"}">${v ? "✓" : "✗"}</span>`
+      : esc(factorText(row, key));
+  }
+
+  function ablationFactorCell(row, key, flipped) {
+    if (!row.values.has(key)) return "<td>—</td>";
+    const text = factorText(row, key);
+    const value = ablationFactorValue(row, key);
+    return `<td class="${flipped ? "ablation-change" : ""}" title="${esc(text)}">${value}</td>`;
   }
 
   function miniDelta(n, anchor, comparisons) {
@@ -708,6 +779,154 @@
     }).join("");
     return `<div class="mini-ablation-strip">${rows}
       ${more ? `<button type="button" class="mini-more" data-inspect-branch="${esc(b.id)}">+${esc(more)} ${L("更多 / 详情", "more / Details")}</button>` : ""}
+    </div>`;
+  }
+
+  function resolveAblationRows(b, spec, nodeMap, excludeRaw) {
+    const visible = n => n && (!excludeRaw || n.tier !== "raw");
+    const requested = nodeMap.get(spec.control_id);
+    let rows;
+    if (Array.isArray(spec.rows) && spec.rows.length) {
+      rows = spec.rows.map(r => ({ ...r, node: nodeMap.get(r?.node_id) }))
+        .filter(r => r.node && (r.is_control === true || visible(r.node)));
+    } else {
+      const nodes = [...new Set(Array.isArray(b.node_ids) ? b.node_ids : [])].map(id => nodeMap.get(id)).filter(visible);
+      const group = !visible(requested) && getAblationGroups(nodes, nodeMap).find(g => visible(g.control));
+      rows = (group ? [group.control, ...group.variants] : nodes).map(node => ({ node }));
+    }
+    if (!rows.length) return [];
+    const control = rows.find(r => r.is_control === true)
+      || (visible(requested) && (rows.find(r => r.node === requested) || { node: requested }))
+      || rows[0];
+    return [control, ...rows.filter(r => r.node !== control.node)];
+  }
+
+  function ablationMore(id, count, label) {
+    return count > 0 ? `<button type="button" class="mini-more" data-inspect-branch="${esc(id)}">+${esc(count)} ${esc(label)}</button>` : "";
+  }
+
+  function factorChanged(row, base, key) {
+    return row.values.size && base.values.size && row.values.get(key) !== base.values.get(key);
+  }
+
+  function renderMiniAblationMatrix(b, rows, factors) {
+    const [base, ...variants] = rows;
+    const rank = r => r.node.id === b.highlight_node_id ? 0 : (["completed", "done"].includes(r.node.status) ? 1 : 2);
+    const shown = [base, ...variants.sort((a, b) => rank(a) - rank(b)).slice(0, 3)];
+    const comparisons = ablationComparisons(base.node, shown.slice(1).map(r => r.node));
+    const runs = shown.map(row => {
+      const name = row.label || plainName(row.node);
+      const changed = factors.filter(f => factorChanged(row, base, f.key));
+      const chips = changed.length ? changed : factors;
+      const tip = chips.map(f => `${f.label}: ${factorText(row, f.key) ?? "—"}`).join(" · ");
+      return `<button type="button" class="mini-run" data-open-node="${esc(row.node.id)}" title="${esc([name, tip].filter(Boolean).join("\n"))}">
+        <span class="mini-name">${esc(name)}</span>
+        <strong class="mono">${esc(fmtPrimaryShort(row.node))}</strong>
+        ${row === base ? `<span class="mini-base">${L("基准", "Base")}</span>` : miniDelta(row.node, base.node, comparisons)}
+        ${chips.length ? `<span class="mini-factors">
+          ${chips.slice(0, 2).map(({ key, label }) => `<span class="mini-factor${changed.length ? " mini-val-changed" : ""}">
+            <span>${esc(label)}</span> <span>${ablationFactorValue(row, key)}</span>
+          </span>`).join("")}
+          ${chips.length > 2 ? `<span>+${esc(chips.length - 2)}</span>` : ""}
+        </span>` : ""}
+      </button>`;
+    }).join("");
+    return `<div class="mini-ablation-matrix">${runs}
+      ${ablationMore(b.id, rows.length - shown.length, L("更多 / 详情", "more / Details"))}
+    </div>`;
+  }
+
+  function renderAblationTable(rows, factors) {
+    const control = rows[0].node;
+    const { primary_metric: pm, secondary_metrics } = getMeta();
+    const secs = secondary_metrics.slice(0, 2);
+    const notes = rows.some(r => r.note);
+    const { base, pairs, maxAbsDelta } = ablationComparisons(control, rows.slice(1).map(r => r.node));
+    const body = rows.map(row => {
+      const n = row.node;
+      const name = row.label || plainName(n);
+      const result = pairs.get(n);
+      const blocked = result && !result.pair.comparable;
+      const badge = !result ? `<span class="ablation-control">${L("基准", "Control")}</span>` : blocked
+        ? `<span class="cmp-delta warn" title="${esc(result.pair.blockers.join("\n"))}">⚠ ${L("不可比", "Incomparable")}</span>` : "";
+      const delta = result ? renderAblationDelta(result.score, base, pm, !blocked, { maxAbsDelta }) : "—";
+      return `<tr data-open-node="${esc(n.id)}">
+        <td title="${esc(plainName(n))}">${badge} <button type="button" class="ablation-name">${esc(name)}</button></td>
+        ${factors.map(({ key }) => ablationFactorCell(row, key, factorChanged(row, rows[0], key))).join("")}
+        <td class="mono" title="${esc(fmtPrimaryLabel(n))}">${esc(fmtPrimaryShort(n))}</td>
+        <td><span class="ablation-primary-delta">${delta}</span></td>
+        ${secs.map(sec => {
+          const v = n.metrics?.[sec.key], ref = control.metrics?.[sec.key];
+          const change = result && isNum(v) && isNum(ref) ? renderAblationDelta(v, ref, sec, !blocked) : "";
+          return `<td class="mono">${esc(fmtSecondaryVal(n, sec))} ${change}</td>`;
+        }).join("")}
+        ${notes ? `<td class="ablation-diff" title="${esc(row.note || "")}">${esc(row.note || "")}</td>` : ""}
+      </tr>`;
+    }).join("");
+    return `<div class="ablation-scroll"><table class="cmp-table ablation-table">
+      <thead><tr><th>${L("实验", "Run")}</th>
+        ${factors.map(f => `<th title="${esc(f.key)}">${esc(f.label)}</th>`).join("")}
+        <th>${esc(pm.label || L("主指标", "Primary"))}</th>
+        <th>${L("Δ 相对基准", "Δ vs Control")}</th>
+        ${secs.map(sec => `<th>${esc(sec.label || sec.key)}</th>`).join("")}
+        ${notes ? `<th class="ablation-diff">${L("说明", "Note")}</th>` : ""}
+      </tr></thead><tbody>${body}</tbody>
+    </table></div>`;
+  }
+
+  function renderAblationWaterfall(b, nodeMap, control, compact, excludeRaw) {
+    const links = b.ablation?.waterfall;
+    if (!Array.isArray(links)) return "";
+    const visible = n => n && (!excludeRaw || n.tier !== "raw" || n === control);
+    const { primary_metric: pm, secondary_metrics } = getMeta();
+    const steps = [];
+    let maxAbsDelta = 0;
+    for (const link of links) {
+      const from = nodeMap.get(link?.from), to = nodeMap.get(link?.to);
+      if (!visible(from) || !visible(to)) continue;
+      const pair = LT.checkPairComparability(to, from);
+      const base = primaryScore(from), score = primaryScore(to);
+      if (pair.comparable && isNum(score) && isNum(base)) {
+        maxAbsDelta = Math.max(maxAbsDelta, Math.abs(score - base));
+      }
+      steps.push({ link, from, to, pair, base, score });
+    }
+    if (!steps.length) return "";
+    const shown = compact ? steps.slice(0, 3) : steps;
+    const body = shown.map(({ link, from, to, pair, base, score }) => {
+      const names = `${plainName(from)} → ${plainName(to)}`;
+      const scores = `${fmtPrimaryShort(from)} → ${fmtPrimaryShort(to)}`;
+      const warning = pair.comparable ? "" : `<span class="mini-warning" title="${esc(pair.blockers.join("\n"))}">⚠</span>`;
+      const delta = LT.renderAblationDelta(score, base, pm, pair.comparable, { maxAbsDelta, waterfall: true });
+      const sec = !compact && secondary_metrics.find(m => isNum(to.metrics?.[m.key]) && isNum(from.metrics?.[m.key]));
+      return `<button type="button" class="waterfall-step" data-open-node="${esc(to.id)}" title="${esc([link.label, names, scores, link.note].filter(Boolean).join("\n"))}">
+        <span class="waterfall-label">${esc(link.label || names)}</span>
+        <span class="mini-delta">${warning}${delta}</span>
+        ${!compact && link.label ? `<span class="waterfall-path">${esc(names)}</span>` : ""}
+        ${!compact ? `<span class="waterfall-scores mono">${esc(scores)}</span>` : ""}
+        ${sec ? `<span class="waterfall-secondary">${esc(sec.label || sec.key)} ${renderAblationDelta(to.metrics[sec.key], from.metrics[sec.key], sec, pair.comparable)}</span>` : ""}
+        ${!compact && link.note ? `<span class="waterfall-note">${esc(link.note)}</span>` : ""}
+      </button>`;
+    }).join("");
+    return `<div class="${compact ? "mini-waterfall" : "ablation-waterfall"}">
+      <strong>🌊 ${compact ? L("单步增量", "Step Δ") : L("阶梯归因（单步增量）", "Stepwise Attribution (Waterfall)")}</strong>
+      ${body}${ablationMore(b.id, steps.length - shown.length, L("步 / 详情", "steps / Details"))}
+    </div>`;
+  }
+
+  function renderAblationCardView(b, nodeMap, { compact = false, excludeRaw = false } = {}) {
+    const spec = b.ablation || {};
+    const entries = resolveAblationRows(b, spec, nodeMap, excludeRaw);
+    if (!entries.length) return "";
+    const { rows, compact: keys, locked } = ablationFactors(entries, { shortOnly: true });
+    const factors = Array.isArray(spec.factors) && spec.factors.length
+      ? spec.factors.filter(f => f?.key).map(f => ({ key: f.key, label: f.label || f.key }))
+      : keys.map(key => ({ key, label: key }));
+    const constants = Array.isArray(spec.locked) && spec.locked.length ? spec.locked : locked;
+    return `<div class="${compact ? "mini-ablation-view" : "ablation-card-view"}">
+      ${ablationLockedBar(constants, compact ? 3 : constants.length)}
+      ${compact ? renderMiniAblationMatrix(b, rows, factors) : renderAblationTable(rows, factors)}
+      ${renderAblationWaterfall(b, nodeMap, rows[0].node, compact, excludeRaw)}
     </div>`;
   }
 
@@ -1073,7 +1292,9 @@
     const rawCnt = Number(b.raw_node_count || 0);
     const openBranchDirs = LT.getBranchDirectives ? LT.getBranchDirectives(b.id).filter((d) => d.status === "open") : [];
     const reportChips = LT.renderReportChipsHtml(LT.getEntityReports(b), { maxChips: 1, branchId: b.id });
-    const kpiHtml = renderMiniMatrix2x2(b, nodeMap) || renderMiniAblationStrip(b, nodeMap, { excludeRaw: true })
+    const kpiHtml = (b.view_kind === "ablation"
+      ? renderAblationCardView(b, nodeMap, { compact: true, excludeRaw: true })
+      : renderMiniMatrix2x2(b, nodeMap) || renderMiniAblationStrip(b, nodeMap, { excludeRaw: true }))
       || renderBirdKpi(b, nodeMap, { excludeRaw: true });
     const statusPillHtml = LT.renderReconciledBranchStatusPill
       ? LT.renderReconciledBranchStatusPill(b, { short: true })
@@ -1174,7 +1395,9 @@
           ` : ""}
         </div>`;
 
-      const birdKpiHtml = renderMiniMatrix2x2(b, nodeMap) || renderMiniAblationStrip(b, nodeMap)
+      const birdKpiHtml = (viewKind === "ablation"
+        ? renderAblationCardView(b, nodeMap, { compact: true, excludeRaw: false })
+        : renderMiniMatrix2x2(b, nodeMap) || renderMiniAblationStrip(b, nodeMap))
         || renderBirdKpi(b, nodeMap);
       const birdTakeaway = getBranchTakeaway(b);
       const birdPurpose = getBranchPurpose(b);
@@ -1292,7 +1515,9 @@
     const cardTableOpen = !isCompactMode || ui.expandedTables.has(`card:${b.id}`);
     const protoChipsHtml = isCompactMode ? "" : renderProtocolChips(b.protocol, 4);
 
-    if (hasCmpTable && !cardTableOpen) {
+    if (viewKind === "ablation") {
+      dataBlockHtml = renderAblationCardView(b, nodeMap) + protoChipsHtml;
+    } else if (hasCmpTable && !cardTableOpen) {
       dataBlockHtml = [
         renderCompactTableSummary(b),
         renderBranchNodePills(b, nodeMap),
@@ -2241,6 +2466,10 @@
     wireTreeCanvasInteractions,
     getAblationGroups,
     ablationComparisons,
+    ablationFactors,
+    ablationFactorCell,
+    ablationLockedBar,
+    renderAblationCardView,
     renderAblationDelta,
     renderBirdKpi,
     renderCompactTableSummary,

@@ -563,6 +563,15 @@
 
     let expectedRev = getRev();
 
+    const hasAblation = b.view_kind === "ablation" ||
+      [b.ablation?.rows, b.ablation?.waterfall].some(items => Array.isArray(items) && items.length);
+    const ablation = hasAblation ? LT.renderAblationCardView(b, nodeMap, { compact: false, excludeRaw: humanMode }) : "";
+    const ablationSection = ablation ? `
+      <div class="d-section" data-toc-label="${L("消融", "Ablation")}">
+        <div class="d-sec-title">🧪 ${L("消融矩阵", "Ablation Matrix")}</div>
+        ${ablation}
+      </div>` : "";
+
     if (humanMode) {
       const hasTables = Boolean(b.comparison_table || (Array.isArray(b.extra_tables) && b.extra_tables.length));
       const hasTechDetails = Boolean(b.decision_gate || (b.protocol && typeof b.protocol === "object" && Object.keys(b.protocol).length));
@@ -582,6 +591,7 @@
             </div>
           </div>` : ""}
         ${drawerReports(b)}
+        ${ablationSection}
         ${hasTables ? `
           <div class="d-section" data-toc-label="${L("数据对照", "Tables")}">
             <div class="d-sec-title">📊 ${L("实验数据对照表", "Controlled Experimental Results")}</div>
@@ -709,6 +719,7 @@
           ` : ""}
         </div>` : ""}
 
+      ${ablationSection}
       ${(b.comparison_table || (Array.isArray(b.extra_tables) && b.extra_tables.length)) ? `
         <div class="d-section" data-toc-label="${L("数据对照", "Tables")}">
           <div class="d-sec-title">📊 ${L("实验数据对照表（完整明细）", "Controlled Experimental Results")}</div>
@@ -1586,7 +1597,7 @@
               <div class="field">
                 <label>${L("卡片视图 (view_kind)", "Card View Style")}</label>
                 <select name="view_kind">
-                  ${[["summary", L("摘要 + 关键发现", "Summary + Findings")], ["comparison_table", L("对照数据表", "Comparison Table")], ["baseline_bars", L("横向柱状对比", "Baseline Bars")], ["smoke_list", L("紧凑清单", "Smoke List")], ["matrix_2x2", L("2×2 因子矩阵", "2×2 Matrix")], ["metric_table", L("多指标表", "Metric Table")]].map(([k, lbl]) => `
+                  ${[["summary", L("摘要 + 关键发现", "Summary + Findings")], ["comparison_table", L("对照数据表", "Comparison Table")], ["ablation", L("消融矩阵 + 瀑布", "Ablation Matrix + Waterfall")], ["baseline_bars", L("横向柱状对比", "Baseline Bars")], ["smoke_list", L("紧凑清单", "Smoke List")], ["matrix_2x2", L("2×2 因子矩阵", "2×2 Matrix")], ["metric_table", L("多指标表", "Metric Table")]].map(([k, lbl]) => `
                     <option value="${k}" ${curViewKind === k ? "selected" : ""}>${lbl}</option>
                   `).join("")}
                 </select>

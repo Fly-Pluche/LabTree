@@ -318,6 +318,118 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertFalse(errors, errors)
             browser.close()
 
+    def test_ablation_cards_and_drawers(self):
+        payload = self._focus_payload()
+        branch = payload["state"]["branches"][0]
+        attack = '"><img src=x onerror="alert(1)">'
+        for n in payload["nodes"]:
+            n["dataset_hash"] = "v2" if n["id"] in ("A4", "A5") else "v1"
+            n["params"] = {"size": 4, "cache": False, "mode": "plain"}
+        payload["nodes"][5]["tier"] = "raw"
+        branch.update(view_kind="ablation", highlight_node_id="A5", ablation={
+            "control_id": "A2",
+            "locked": ["seed=1", attack, "split=test", "budget=8"],
+            "factors": [{"key": "cache", "label": "Cache" + attack}, {"key": "size", "label": "Width"},
+                        {"key": "mode", "label": "Mode"}],
+            "rows": [{"node_id": "missing"}, {"node_id": "A2", "values": {"cache": True}},
+                     {"node_id": "A1", "is_control": True, "label": "Base" + attack},
+                     {"node_id": "A3", "values": {"size": 8, "mode": "fast"}, "note": "wider" + attack},
+                     {"node_id": "A4"}, {"node_id": "A5", "label": "Long" * 50}, {"node_id": "B1"}],
+            "waterfall": [{"from": "missing", "to": "A2"},
+                          {"from": "A1", "to": "A3", "label": "Grow" + attack, "note": "step" + attack},
+                          {"from": "A3", "to": "A2", "label": "Shrink"},
+                          {"from": "A2", "to": "A4"}, {"from": "A4", "to": "A5"},
+                          {"from": "A5", "to": "B1"}],
+        })
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.click("#tab-btn-tree")
+            for mode, extra in (("human", 1), ("bird", 2)):
+                if mode == "bird":
+                    page.click("#btn-mode-harness")
+                    page.click('[data-density="bird"]')
+                card = page.locator(f'.branch-card.is-{mode}[data-branch-id="main"]')
+                card.evaluate("el => el.style.width = '282px'")
+                mini = card.locator(".mini-ablation-view")
+                self.assertEqual(mini.locator(".mini-run").evaluate_all(
+                    "els => els.map(el => el.dataset.openNode)"), ["A1", "A5", "A2", "A3"])
+                self.assertEqual(mini.locator(".ablation-chip").count(), 3)
+                for label in ("🔒", "(+1)", "✗", "✓", "Δ +20.0pp", "Δ -2.0pp", "⚠"):
+                    self.assertIn(label, mini.inner_text())
+                self.assertEqual(mini.locator(".mini-waterfall .waterfall-step").count(), 3)
+                self.assertEqual(mini.locator(".mini-more").count(), 2)
+                for text in mini.locator(".mini-more").all_text_contents():
+                    self.assertIn(f"+{extra}", text)
+                self.assertEqual(mini.locator("img").count(), 0)
+                self.assertNotRegex(card.inner_html(), r"[\u3400-\u9fff]")
+                self.assertTrue(card.evaluate("""el => [el, ...el.querySelectorAll(
+                    '.mini-ablation-view,.mini-run,.waterfall-step,.ablation-locked-bar'
+                )].every(e => e.scrollWidth <= e.clientWidth + 1)"""))
+                mini.locator(".mini-more").first.click()
+                drawer = page.locator("#drawer-content .ablation-card-view")
+                self.assertEqual(drawer.locator("tbody tr").count(), 4 + extra)
+                self.assertEqual(drawer.locator(".waterfall-step").count(), 3 + extra)
+                self.assertEqual(drawer.locator("tbody tr").first.get_attribute("data-open-node"), "A1")
+                self.assertEqual(drawer.locator('[data-open-node="A3"].waterfall-step .waterfall-bar.right.pos').count(), 1)
+                self.assertEqual(drawer.locator('[data-open-node="A2"].waterfall-step .waterfall-bar.left.neg').count(), 1)
+                blocked = drawer.locator('.waterfall-step[data-open-node="A4"]')
+                self.assertEqual(blocked.locator(".waterfall-bar").count(), 0)
+                self.assertIn("⚠", blocked.inner_text())
+                self.assertIn("+1.0pp", blocked.locator(".mini-delta .zero").inner_text())
+                self.assertEqual(drawer.locator("img").count(), 0)
+                self.assertNotRegex(drawer.inner_html(), r"[\u3400-\u9fff]")
+                for label in ("Locked", "Cache", "Width", "Mode", "fast", "Cost", "Incomparable",
+                              "Stepwise Attribution", "Grow" + attack, "step" + attack, "wider" + attack):
+                    self.assertIn(label, drawer.inner_text())
+                drawer.locator('.waterfall-step[data-open-node="A3"]').click()
+                self.assertEqual(page.evaluate("LT.ui.selectedNodeId"), "A3")
+                page.evaluate("LT.closeDrawer()")
+            page.evaluate("LT.ui.cardDensity = 'detailed'; LT.renderTreeTab()")
+            view = page.locator('.branch-card[data-branch-id="main"] .ablation-card-view')
+            self.assertEqual(view.locator("tbody tr").count(), 6)
+            self.assertEqual(view.locator('tr[data-open-node="A3"] .ablation-change').count(), 2)
+            self.assertEqual(view.locator(".waterfall-step").count(), 5)
+            view.locator('tr[data-open-node="A2"] .ablation-name').click()
+            self.assertEqual(page.evaluate("LT.ui.selectedNodeId"), "A2")
+            self.assertFalse(errors, errors)
+            browser.close()
+
+    def test_ablation_auto_factors_and_live_scores(self):
+        payload = self._focus_payload()
+        branch = payload["state"]["branches"][0]
+        branch["view_kind"] = "ablation"
+        a, b, c, d, *_ = payload["nodes"]
+        a["hyperparams"] = {"seed": 42, "mode": "base", "flag": False, "long": "a" * 30}
+        b.update(control_id="A1", hyperparams=a["hyperparams"], params={"flag": True, "mode": "next"})
+        c.update(control_id="A1", params={"flag": True, "mode": "base", "seed": 42, "long": "b" * 30})
+        d.update(control_id="A1", config_diff="invented=1")
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.evaluate("LT.openBranchDrawer('main')")
+            view = page.locator("#drawer-content .ablation-card-view")
+            self.assertEqual(view.locator("tbody tr").count(), 4)
+            self.assertEqual(view.locator("th").all_text_contents()[1:3], ["flag", "mode"])
+            self.assertIn("seed = 42", view.inner_text())
+            self.assertNotIn("invented", view.inner_text())
+            self.assertNotIn("long", view.inner_text())
+            page.evaluate("""() => {
+                const b = LT.getBranchMap().get("main");
+                b.view_kind = "summary";
+                b.ablation = {waterfall: [{from:"A2", to:"A3", delta:999}]};
+                Object.assign(LT.getNodeMap().get("A3").metrics, {passed:85, cost:17});
+                LT.openBranchDrawer("main");
+            }""")
+            step = view.locator(".waterfall-step")
+            self.assertIn("+5.0pp", step.inner_text())
+            self.assertIn("+7", step.locator(".waterfall-secondary").inner_text())
+            self.assertIn("+25.0pp", view.locator('tr[data-open-node="A3"]').inner_text())
+            self.assertFalse(errors, errors)
+            browser.close()
+
     def test_ablation_slice_structured_factors_and_cohort_refresh(self):
         payload = self._focus_payload()
         a, b, c, d, e, *others = payload["nodes"]
@@ -344,6 +456,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             for label in ("cache", "size", "Δ vs Control"):
                 self.assertIn(label, header)
             self.assertNotIn("fixed", header)
+            self.assertEqual(slot.locator("th.ablation-diff").evaluate("el => getComputedStyle(el).textAlign"), "left")
             self.assertIn("✗", slot.locator('[data-open-node="A1"]').inner_text())
             single = slot.locator('[data-open-node="A2"]')
             for label in ("✓", "1-factor", "+20.0pp"):

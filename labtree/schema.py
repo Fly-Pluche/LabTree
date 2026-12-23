@@ -57,7 +57,7 @@ SESSION_HARNESSES = frozenset({"codex", "antigravity", "claude_code", "cursor", 
 SESSION_STATUSES = frozenset({"active", "idle", "handed_off", "closed"})
 PRIORITY_VALUES = frozenset({"P0", "P1", "baseline", "normal", "low"})
 BRANCH_PRIORITY_VALUES = frozenset({"P0", "P1", "normal", "low"})
-VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_table", "comparison_table", "summary"})
+VIEW_KINDS = frozenset({"baseline_bars", "smoke_list", "matrix_2x2", "metric_table", "comparison_table", "ablation", "summary"})
 BELIEF_STATUSES = frozenset({"hypothesis", "supported", "weakened", "refuted", "superseded"})
 BELIEF_EVIDENCE_KINDS = frozenset({"support", "contradict", "note"})
 MEMORY_EVENT_KINDS = frozenset({"action", "observation", "decision", "caveat", "pivot"})
@@ -1062,6 +1062,53 @@ def normalize_highlight_record(item: Any, default_stamp: str) -> dict[str, Any] 
     }
 
 
+def normalize_ablation_spec(raw: Any) -> dict[str, Any] | None:
+    """Keep display metadata and node references only. Scores belong to the nodes."""
+    if not isinstance(raw, dict) or not raw:
+        return None
+
+    def text(value: Any) -> str:
+        return strip_surrogates(value).strip() if isinstance(value, str) else ""
+
+    def clean_values(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {strip_surrogates(k): clean_values(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean_values(v) for v in value]
+        return strip_surrogates(value) if isinstance(value, str) else value
+
+    out: dict[str, Any] = {}
+    if control := text(raw.get("control_id")):
+        out["control_id"] = control[:128]
+    if isinstance(raw.get("locked"), list):
+        locked = [s for item in raw["locked"] if (s := text(item))]
+        if locked:
+            out["locked"] = locked[:12]
+
+    for field, required in (("factors", ("key",)), ("rows", ("node_id",)), ("waterfall", ("from", "to"))):
+        if not isinstance(raw.get(field), list):
+            continue
+        for item in raw[field]:
+            if not isinstance(item, dict):
+                continue
+            entry: dict[str, Any] = {k: text(item.get(k)) for k in required}
+            if not all(entry.values()):
+                continue
+            if field == "factors":
+                entry["label"] = text(item.get("label")) or entry["key"]
+            else:
+                for k in ("label", "note"):
+                    if value := text(item.get(k)):
+                        entry[k] = value
+            if field == "rows":
+                if isinstance(item.get("is_control"), bool):
+                    entry["is_control"] = item["is_control"]
+                if isinstance(item.get("values"), dict):
+                    entry["values"] = clean_values(item["values"])
+            out.setdefault(field, []).append(entry)
+    return out or None
+
+
 def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict[str, Any]:
     out = copy.deepcopy(branch)
     _load_reports(out)
@@ -1083,6 +1130,10 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
 
     vk = str(out.get("view_kind") or "summary").strip()
     out["view_kind"] = vk if vk in VIEW_KINDS else "summary"
+    if "ablation" in out:
+        spec = normalize_ablation_spec(out.pop("ablation"))
+        if spec:
+            out["ablation"] = spec
 
     sync_branch_aliases(out)
     out["decision_gate"] = strip_surrogates(out.get("decision_gate") or "").strip()

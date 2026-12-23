@@ -101,6 +101,45 @@ class TestSchemaAndStore(unittest.TestCase):
         self.assertEqual(b["changes"], "old change")
         self.assertEqual(b["findings"], ["d1"])
 
+    def test_ablation_branch_persistence_and_validation(self) -> None:
+        spec = {
+            "control_id": "  N_BASE\ud800 ",
+            "locked": [None, "", 3, " seed\ud800 "] + [str(i) for i in range(14)],
+            "factors": [None, {}, {"key": 0}, {"key": " flag ", "label": "\ud800"}],
+            "rows": [False, {"node_id": " "}, {"node_id": " N_BASE ", "is_control": True,
+                     "values": {"flag": False, "mode": "x\ud800"}, "score": 999},
+                     {"node_id": "N2", "label": " v2 ", "note": " test ", "values": []}],
+            "waterfall": [[], {"from": "N2"}, {"from": " ", "to": "N2"},
+                          {"from": " N_BASE", "to": "N2 ", "label": " change ", "delta": 999}],
+        }
+        self.store.create_branch({"id": "br_ab", "title": "Ablation", "view_kind": "ablation", "ablation": spec})
+        branch = next(b for b in self.store.read_state()["branches"] if b["id"] == "br_ab")
+        self.assertEqual(branch["view_kind"], "ablation")
+        self.assertEqual(branch["ablation"], {
+            "control_id": "N_BASE", "locked": ["seed"] + [str(i) for i in range(11)],
+            "factors": [{"key": "flag", "label": "flag"}],
+            "rows": [{"node_id": "N_BASE", "is_control": True, "values": {"flag": False, "mode": "x"}},
+                     {"node_id": "N2", "label": "v2", "note": "test"}],
+            "waterfall": [{"from": "N_BASE", "to": "N2", "label": "change"}],
+        })
+        self.store.update_branch({"id": "br_root", "view_kind": "ablation",
+                                  "ablation": {"control_id": "a" * 200, "rows": [{}]}})
+        root = self.store.read_state()["branches"][0]
+        self.assertEqual(root["view_kind"], "ablation")
+        self.assertEqual(root["ablation"], {"control_id": "a" * 128})
+        with self.assertRaises(ValidationError):
+            self.store.create_branch({"title": "Invalid", "ablation": []})
+        with self.assertRaises(ValidationError):
+            self.store.update_branch({"id": "br_root", "ablation": "bad"})
+        self.store.update_branch({"id": "br_root", "ablation": None})
+        self.assertNotIn("ablation", self.store.read_state()["branches"][0])
+
+    def test_empty_or_malformed_legacy_ablation_is_dropped(self) -> None:
+        for spec in (None, [], "old", {}, {"locked": [""], "rows": [None], "factors": "x"}):
+            with self.subTest(spec=spec):
+                state = migrate_v3_to_v4({"branches": [{"id": "b", "ablation": spec}]})
+                self.assertNotIn("ablation", state["branches"][0])
+
     def test_branch_crud_cas_and_cycle_guard(self) -> None:
         r1 = self.store.create_branch({
             "id": "br_child",

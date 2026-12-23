@@ -64,6 +64,7 @@
 .cmp-table.ablation-table tbody tr:first-child td { background: var(--card); }
 .cmp-table.ablation-table tbody tr:hover td { background: var(--card-hover); }
 .ablation-table tr:focus-visible { outline: 2px solid var(--sky); outline-offset: -2px; }
+.ablation-table th.ablation-diff { text-align: left; }
 .ablation-table td.ablation-diff { text-align: left; max-width: 18em; }
 .ablation-primary-delta { display: block; position: relative; }
 .ablation-delta-bar {
