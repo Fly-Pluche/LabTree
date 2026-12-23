@@ -7,8 +7,7 @@
   /* ---------- TAB 2: 指标对比（Master Matrices + Cohort Filter + Scatter & Scorecard） ---------- */
   let pairedDiffSeq = 0;
 
-  function getVisibleNodes() {
-    const all = getNodes();
+  function getVisibleNodes(all = getNodes()) {
     if (LT.isHumanMode && LT.isHumanMode() && !ui.showRawRuns) {
       const milestones = all.filter((n) => n && n.tier !== "raw");
       if (milestones.length > 0) return milestones;
@@ -78,11 +77,7 @@
   }
 
   function filterNodesByCohort(nodes) {
-    let list = nodes;
-    if (LT.isHumanMode && LT.isHumanMode() && !ui.showRawRuns) {
-      const milestones = list.filter((n) => n && n.tier !== "raw");
-      if (milestones.length > 0) list = milestones;
-    }
+    const list = getVisibleNodes(nodes);
     if (!ui.compareCohorts.length) return list;
     return list.filter(n => ui.compareCohorts.includes(String(n.cohort || "").trim()));
   }
@@ -180,7 +175,141 @@
     applyTextHighlights($("view-compare"), { tab: "compare", scope_kind: "tab", scope_id: "" });
   }
 
+  let selectedControl = null;
+  let pendingSlice = false;
+
+  function ablationParams(node) {
+    const dict = v => v && typeof v === "object" && !Array.isArray(v) ? v : {};
+    return { ...dict(node.hyperparams), ...dict(node.params) };
+  }
+
+  function ablationFactors(nodes) {
+    // A prose-only row supplies no evidence that a fixed parameter was removed.
+    const rows = nodes.map(node => {
+      const params = ablationParams(node);
+      const values = new Map(Object.entries(params).map(([k, v]) => [k, JSON.stringify(v)]));
+      return { node, params, values };
+    });
+    const structured = rows.filter(row => row.values.size);
+    const keys = new Set(structured.flatMap(row => [...row.values.keys()]));
+    const changed = [...keys].filter(k => structured.some(row => row.values.get(k) !== structured[0].values.get(k)));
+    const bool = k => structured.every(row => !row.values.has(k) || typeof row.params[k] === "boolean");
+    changed.sort((a, b) => Number(bool(b)) - Number(bool(a)) || a.length - b.length || a.localeCompare(b, "en"));
+    return { rows, changed, needDiff: structured.length < rows.length };
+  }
+
+  function factorBadge(keys) {
+    if (!keys) return "—";
+    const k = keys.length;
+    const label = k === 0 ? L("同参", "Same") : k === 1 ? L("🎯 单因子", "🎯 1-factor")
+      : L(`⚠ 多因子 (${k})`, `⚠ ${k}-factor`);
+    return `<span class="cmp-delta ${k > 1 ? "warn" : "zero"}" title="${esc(keys.join(", "))}">${esc(label)}</span>`;
+  }
+
+  function factorCell(row, key, flipped) {
+    if (!row.values.has(key)) return "<td>—</td>";
+    const v = row.params[key];
+    const text = typeof v === "string" ? v : row.values.get(key);
+    const value = typeof v === "boolean"
+      ? `<span class="ablation-bool ${v ? "on" : "off"}">${v ? "✓" : "✗"}</span>`
+      : esc(text);
+    return `<td class="${flipped ? "ablation-change" : ""}" title="${esc(text)}">${value}</td>`;
+  }
+
+  function renderAblationSlice(nodes, nodeMap) {
+    const slot = $("compare-ablation-slot");
+    if (!slot) return;
+    const groups = LT.getAblationGroups(nodes, nodeMap);
+    if (!groups.length) {
+      selectedControl = null;
+      slot.innerHTML = "";
+      return;
+    }
+    const chosen = groups.find(g => selectedControl?.epoch === ui.projectEpoch && selectedControl.id === g.control.id);
+    if (!chosen) selectedControl = null;
+    const { control, variants } = chosen || groups[0];
+    const { rows, changed, needDiff } = ablationFactors([control, ...variants]);
+    const columns = changed.slice(0, 8);
+    const hidden = changed.slice(8);
+    const meta = getMeta();
+    const pm = meta.primary_metric;
+    const secs = meta.secondary_metrics.slice(0, 2);
+    const controlLabel = L("基准", "Control");
+    const picker = groups.length > 1 ? `<select aria-label="${esc(controlLabel)}">
+      ${groups.map(g => `<option value="${esc(g.control.id)}" ${g.control === control ? "selected" : ""}>${esc(plainName(g.control))} (${esc(g.variants.length)})</option>`).join("")}
+    </select>` : "";
+    const body = rows.map(row => {
+      const n = row.node;
+      const base = n === control;
+      const pair = base ? null : LT.checkPairComparability(n, control);
+      const blocked = pair && !pair.comparable;
+      const badge = base ? `<span class="ablation-control">${controlLabel}</span>` : blocked
+        ? `<span class="cmp-delta warn" title="${esc(pair.blockers.join("\n"))}">⚠ ${L("不可比", "Incomparable")}</span>` : "";
+      const flipped = !base && rows[0].values.size && row.values.size
+        ? changed.filter(k => row.values.get(k) !== rows[0].values.get(k)) : null;
+      const diff = (!row.values.size || !rows[0].values.size) && n.config_diff
+        ? (typeof n.config_diff === "string" ? n.config_diff : JSON.stringify(n.config_diff)) : "—";
+      const delta = (value, ref, metric) => base ? "—" : LT.renderAblationDelta(value, ref, metric, !blocked);
+      return `<tr data-open-node="${esc(n.id)}" tabindex="0">
+        <td title="${esc(plainName(n))}">${badge} ${esc(plainName(n))}</td>
+        ${columns.map(k => factorCell(row, k, flipped?.includes(k))).join("")}
+        ${needDiff ? `<td class="ablation-diff" title="${esc(diff)}">${esc(diff)}</td>` : ""}
+        <td>${factorBadge(flipped)}</td>
+        <td class="mono" title="${esc(fmtPrimaryLabel(n))}">${esc(fmtPrimaryShort(n))}</td>
+        <td>${delta(primaryScore(n), primaryScore(control), pm)}</td>
+        ${secs.map(sec => {
+          const v = n.metrics?.[sec.key], ref = control.metrics?.[sec.key];
+          const change = !base && isNum(v) && isNum(ref) ? delta(v, ref, sec) : "";
+          return `<td class="mono">${esc(fmtSecondaryVal(n, sec))} ${change}</td>`;
+        }).join("")}
+      </tr>`;
+    }).join("");
+    slot.innerHTML = `<section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">🧪 ${L("消融对照切片", "Ablation Slice")}
+          <span class="panel-hint">${controlLabel} · ${esc(plainName(control))} · ${esc(variants.length)} ${L("个变体", "variants")}</span>
+        </div>${picker}
+      </div>
+      <div class="ablation-scroll">
+        <table class="cmp-table is-wide ablation-table">
+          <thead><tr>
+            <th>${L("实验", "Run")}</th>
+            ${columns.map(k => `<th title="${esc(k)}">${esc(k)}</th>`).join("")}
+            ${needDiff ? `<th>${L("改动", "Diff")}</th>` : ""}
+            <th>${L("因子变化", "Factors")} ${hidden.length ? `<span class="panel-hint" title="${esc(hidden.join(", "))}">(+${esc(hidden.length)})</span>` : ""}</th>
+            <th>${esc(pm.label || L("主指标", "Primary"))}</th>
+            <th>${L("Δ 相对基准", "Δ vs Control")}</th>
+            ${secs.map(sec => `<th>${esc(sec.label || sec.key)}</th>`).join("")}
+          </tr></thead>
+          <tbody>${body}</tbody>
+        </table>
+      </div>
+    </section>`;
+    const select = slot.querySelector("select");
+    if (select) select.onchange = () => {
+      selectedControl = { epoch: ui.projectEpoch, id: select.value };
+      renderAblationSlice(nodes, nodeMap);
+      slot.querySelector("select")?.focus({ preventScroll: true });
+    };
+    slot.querySelectorAll("[data-open-node]").forEach(tr => {
+      tr.onclick = () => LT.openNodeDrawer(tr.dataset.openNode);
+      tr.onkeydown = e => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          tr.click();
+        }
+      };
+    });
+  }
+
   function renderCohortBar() {
+    // A scorecard refresh normally follows in the same turn. Avoid building the table twice.
+    pendingSlice = true;
+    queueMicrotask(() => {
+      if (!pendingSlice) return;
+      pendingSlice = false;
+      renderAblationSlice(filterNodesByCohort(getNodes()), getNodeMap());
+    });
     const bar = $("compare-cohort-bar");
     if (!bar) return;
     const allNodes = getNodes();
@@ -1284,6 +1413,8 @@
     const totalKey = pm.denominator_key || "total";
     const nodeMap = getNodeMap();
     const cohortNodes = filterNodesByCohort(getNodes());
+    pendingSlice = false;
+    renderAblationSlice(cohortNodes, nodeMap);
     const cardHint = $("scorecard-hint");
     if (cardHint) {
       const hasItemDiff = cohortNodes.some((n) => n && n.item_results_path);

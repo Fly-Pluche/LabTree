@@ -976,6 +976,8 @@
 }
 .bird-kpi-line {
   display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -998,7 +1000,7 @@
   align-items: center;
   gap: 5px;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 14em;
 }
 .bird-kpi-label {
   overflow: hidden;
@@ -1010,14 +1012,105 @@
 }
 .bird-kpi-val {
   flex-shrink: 0;
+  max-width: 48%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font-weight: 700;
   color: var(--text-strong);
 }
+.bird-kpi-line > span + span {
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
 .bird-kpi-line .cmp-delta,
 .bird-kpi-line .pill {
-  flex-shrink: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Keep the compact views within the existing tree column and connector widths. */
+.mini-matrix-2x2, .mini-ablation-strip {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  padding: 4px;
+  background: var(--surface-sub);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  font-size: 11px;
+  line-height: 1.3;
+}
+.mini-matrix-2x2 {
+  grid-template-columns: 25% repeat(2, minmax(0, 1fr));
+  text-align: center;
+}
+.mini-axis {
+  align-self: center;
+  color: var(--text-2);
+  font-weight: 600;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.mini-cell, .mini-run, .mini-more {
+  display: grid;
+  align-items: center;
+  min-width: 0;
+  gap: 3px;
+  padding: 4px;
+  color: var(--text-strong);
+  font: inherit;
+  background: var(--bg-elev);
+  border: 1px solid transparent;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.mini-cell {
+  justify-items: center;
+  align-content: center;
+  grid-template-columns: minmax(0, 1fr);
+}
+.mini-cell:disabled { cursor: default; color: var(--text-3); }
+.mini-cell.is-anchor, .mini-run:first-child { border-color: var(--sky-border); }
+.mini-cell:enabled:hover, .mini-run:hover, .mini-more:hover {
+  background: var(--card-hover);
+  border-color: var(--sky);
+}
+.mini-base, .mini-more {
+  color: var(--pill-run-text);
+  font-size: 10px;
+  font-weight: 650;
+  background: var(--sky-bg);
+}
+.mini-base { border-radius: 4px; padding: 1px 5px; }
+.mini-hint { color: var(--text-2); font-size: 10px; }
+.mini-ablation-strip { grid-template-columns: minmax(0, 1fr); }
+.mini-run {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 25%) minmax(0, 36%);
+  justify-items: end;
+}
+.mini-name { justify-self: start; color: var(--text-body); }
+.mini-delta {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 100%;
+}
+.mini-warning { color: var(--pill-queue-text); }
+.mini-delta .cmp-delta { padding: 1px 3px; font-size: 9.5px; }
+.mini-cell > *, .mini-run > *, .mini-delta .cmp-delta {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .bird-summary {
   font-size: 10.8px;

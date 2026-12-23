@@ -599,6 +599,91 @@
     }, { passive: false });
   }
 
+  // Only direct links enter a group. A chained run has a different control.
+  function getAblationGroups(nodes, nodeMap) {
+    const groups = new Map();
+    for (const n of nodes) {
+      const id = n.control_id;
+      if (!id || id === n.id || !nodeMap.has(id)) continue;
+      if (!groups.has(id)) groups.set(id, { control: nodeMap.get(id), variants: [] });
+      groups.get(id).variants.push(n);
+    }
+    return [...groups.values()].filter(g => g.variants.length >= 2).sort((a, b) =>
+      b.variants.length - a.variants.length ||
+      Number(!!b.control.is_baseline) - Number(!!a.control.is_baseline) ||
+      String(a.control.id).localeCompare(String(b.control.id), "en"));
+  }
+
+  function renderAblationDelta(value, base, metric, comparable = true) {
+    if (!isNum(value) || !isNum(base)) return "—";
+    const diff = value - base;
+    const better = metric.higher_is_better === false ? diff < 0 : diff > 0;
+    const tone = !comparable || diff === 0 ? "zero" : (better ? "pos" : "neg");
+    const label = `Δ ${fmtPrimaryDelta(diff, metric)}`;
+    return `<span class="cmp-delta mono ${tone}" title="${esc(label)}">${esc(label)}</span>`;
+  }
+
+  function miniDelta(n, anchor) {
+    if (!anchor) return "";
+    const pair = LT.checkPairComparability(n, anchor);
+    const delta = renderAblationDelta(primaryScore(n), primaryScore(anchor), getMeta().primary_metric, pair.comparable);
+    const warning = pair.comparable ? "" : `<span class="mini-warning" title="${esc(pair.blockers.join("\n"))}">⚠</span>`;
+    return `<span class="mini-delta">${warning}${delta}</span>`;
+  }
+
+  function renderMiniMatrix2x2(b, nodeMap) {
+    const mx = b.matrix;
+    if (b.view_kind !== "matrix_2x2" || !Array.isArray(mx?.cells) || !mx.cells.length) return "";
+    const anchor = nodeMap.get(mx.cells[0]?.[0]);
+    const header = text => `<span class="mini-axis" title="${esc(text)}">${esc(text)}</span>`;
+    let html = header(mx.corner_label || getMeta().matrix_default_corner || L("行\\列", "Row\\Col"));
+    for (let c = 0; c < 2; c++) html += header(mx.cols?.[c] || L(`列 ${c + 1}`, `Col ${c + 1}`));
+    for (let r = 0; r < 2; r++) {
+      html += header(mx.rows?.[r] || L(`行 ${r + 1}`, `Row ${r + 1}`));
+      for (let c = 0; c < 2; c++) {
+        const id = mx.cells[r]?.[c];
+        const n = nodeMap.get(id);
+        const isAnchor = !r && !c;
+        const scored = n && isNum(primaryScore(n));
+        const score = scored ? fmtPrimaryShort(n) : "—";
+        const hint = !scored && (mx.cell_hints?.[id] || (n && nodeStatusLabel(n.status || "queued")));
+        const tip = [plainName(n) || id, score, hint].filter(Boolean).join(" · ");
+        html += `<button type="button" class="mini-cell${isAnchor ? " is-anchor" : ""}" title="${esc(tip)}"
+                     ${n ? `data-open-node="${esc(n.id)}"` : "disabled"}>
+          <strong class="mono">${esc(score)}</strong>
+          ${isAnchor ? `<span class="mini-base">${L("锚点", "Anchor")}</span>` : ""}
+          ${hint ? `<span class="mini-hint">${esc(hint)}</span>` : ""}
+          ${!isAnchor && scored && isNum(primaryScore(anchor)) ? miniDelta(n, anchor) : ""}
+        </button>`;
+      }
+    }
+    return `<div class="mini-matrix-2x2">${html}</div>`;
+  }
+
+  function renderMiniAblationStrip(b, nodeMap, { excludeRaw = false } = {}) {
+    if (b.view_kind === "matrix_2x2" || !Array.isArray(b.node_ids)) return "";
+    const nodes = [...new Set(b.node_ids)].map(id => nodeMap.get(id))
+      .filter(n => n && (!excludeRaw || n.tier !== "raw"));
+    const group = getAblationGroups(nodes, nodeMap).find(g => !excludeRaw || g.control.tier !== "raw");
+    if (!group) return "";
+    const { control, variants } = group;
+    const rank = n => n.id === b.highlight_node_id ? 0 : (["completed", "done"].includes(n.status) ? 1 : 2);
+    const shown = [control, ...variants.sort((a, b) => rank(a) - rank(b)).slice(0, 3)];
+    const more = nodes.filter(n => !shown.includes(n)).length;
+    const rows = shown.map(n => {
+      const score = fmtPrimaryShort(n);
+      const tip = [plainName(n), score, n === control ? "" : `Δ ${L("相对", "vs")} ${plainName(control)}`].filter(Boolean).join(" · ");
+      return `<button type="button" class="mini-run" data-open-node="${esc(n.id)}" title="${esc(tip)}">
+        <span class="mini-name">${esc(plainName(n))}</span>
+        <strong class="mono">${esc(score)}</strong>
+        ${n === control ? `<span class="mini-base">${L("基准", "Base")}</span>` : miniDelta(n, control)}
+      </button>`;
+    }).join("");
+    return `<div class="mini-ablation-strip">${rows}
+      ${more ? `<button type="button" class="mini-more" data-inspect-branch="${esc(b.id)}">+${esc(more)} ${L("更多 / 详情", "more / Details")}</button>` : ""}
+    </div>`;
+  }
+
   function renderBirdKpi(b, nodeMap, { excludeRaw = false } = {}) {
     const ids = Array.isArray(b.node_ids) ? b.node_ids : [];
     const linkedNodesAll = ids.map((nid) => nodeMap.get(nid)).filter(Boolean);
@@ -647,7 +732,7 @@
                 ${rowTitle ? `<span class="bird-kpi-label">${esc(rowTitle)}</span>` : ""}
                 ${mainVal ? `<span class="bird-kpi-val">${esc(mainVal)}</span>` : ""}
               </span>
-              ${deltaVal ? `<span class="cmp-delta ${tone} mono">${esc(deltaVal)}</span>` : ""}
+              ${deltaVal ? `<span class="cmp-delta ${tone} mono" title="${esc(deltaVal)}">${esc(deltaVal)}</span>` : ""}
             </div>`;
         }
       }
@@ -961,7 +1046,8 @@
     const rawCnt = Number(b.raw_node_count || 0);
     const openBranchDirs = LT.getBranchDirectives ? LT.getBranchDirectives(b.id).filter((d) => d.status === "open") : [];
     const reportChips = LT.renderReportChipsHtml(LT.getEntityReports(b), { maxChips: 1, branchId: b.id });
-    const kpiHtml = renderBirdKpi(b, nodeMap, { excludeRaw: true });
+    const kpiHtml = renderMiniMatrix2x2(b, nodeMap) || renderMiniAblationStrip(b, nodeMap, { excludeRaw: true })
+      || renderBirdKpi(b, nodeMap, { excludeRaw: true });
     const statusPillHtml = LT.renderReconciledBranchStatusPill
       ? LT.renderReconciledBranchStatusPill(b, { short: true })
       : `<span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>`;
@@ -1061,7 +1147,8 @@
           ` : ""}
         </div>`;
 
-      const birdKpiHtml = renderBirdKpi(b, nodeMap);
+      const birdKpiHtml = renderMiniMatrix2x2(b, nodeMap) || renderMiniAblationStrip(b, nodeMap)
+        || renderBirdKpi(b, nodeMap);
       const birdTakeaway = getBranchTakeaway(b);
       const birdPurpose = getBranchPurpose(b);
       const birdSummary = birdTakeaway
@@ -2125,6 +2212,8 @@
     setTreeZoom,
     fitTreeToViewport,
     wireTreeCanvasInteractions,
+    getAblationGroups,
+    renderAblationDelta,
     renderBirdKpi,
     renderCompactTableSummary,
     renderBranchCard,

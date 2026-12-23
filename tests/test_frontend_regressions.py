@@ -245,7 +245,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                       "overview": {"reports": ["milestone.html", {"path": "log.csv", "role": "secondary"}]}},
         }
 
-    def _focus_page(self, browser, errors, theme):
+    def _focus_page(self, browser, errors, theme, payload=None):
         page = browser.new_page(viewport={"width": 1440 if theme == "dark" else 390, "height": 900})
         page.set_default_timeout(5000)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -254,7 +254,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
         page.route("**/api/projects", lambda route: route.fulfill(json={
             "ok": True, "default_slug": "first", "projects": [{"slug": "first"}, {"slug": "second"}]}))
         page.route("**/api/meta", lambda route: route.fulfill(json={"ok": False}))
-        page.route("**/api/state", lambda route: route.fulfill(json=self._focus_payload()))
+        page.route("**/api/state", lambda route: route.fulfill(json=payload or self._focus_payload()))
         page.goto(self.base_url, wait_until="networkidle")
         self.assertEqual(page.locator("html").get_attribute("data-theme"), theme)
         return page
@@ -262,6 +262,109 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
     def _check_english(self, page):
         for selector in ("#view-overview", "#view-compare", "#drawer"):
             self.assertNotRegex(page.locator(selector).text_content(), r"[\u3400-\u9fff]")
+
+    def test_mini_ablation_cards_and_long_kpi(self):
+        payload = self._focus_payload()
+        nodes = {n["id"]: n for n in payload["nodes"]}
+        for nid in ("A2", "A3", "A5"):
+            nodes[nid]["control_id"] = "A1"
+        nodes["A4"]["control_id"] = "A3"
+        nodes["A5"]["tier"] = "raw"
+        nodes["B2"]["control_id"] = "B1"
+        main, trial = payload["state"]["branches"]
+        main["highlight_node_id"] = "A3"
+        trial["comparison_table"] = {"columns": ["Run", "Score", "Delta"], "delta_col": 2,
+                                     "rows": [["Common evaluation", "78/100", "+5pp " * 25]]}
+        payload["state"]["branches"].append({
+            "id": "grid", "title": "Grid", "status": "running", "view_kind": "matrix_2x2",
+            "node_ids": ["B1", "B2", "B3"],
+            "matrix": {"corner_label": "A/B", "rows": ["Off", "On"], "cols": ["X", "Y"],
+                       "cells": [["B1", "B2"], ["B3", None]], "cell_hints": {"B3": "Waiting"}},
+        })
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.click("#tab-btn-tree")
+            for mode in ("human", "bird"):
+                if mode == "bird":
+                    page.click("#btn-mode-harness")
+                    page.click('[data-density="bird"]')
+                cards = page.locator(f".branch-card.is-{mode}")
+                ordinary = page.locator(f'.branch-card.is-{mode}[data-branch-id="trial"]')
+                self.assertGreater(ordinary.locator(".bird-kpi-label").evaluate("el => el.clientWidth"), 70)
+                self.assertEqual(ordinary.locator(".mini-ablation-strip").count(), 0)
+                grid = cards.locator(".mini-matrix-2x2")
+                self.assertEqual(grid.locator("[data-open-node]").count(), 3)
+                for label in ("Anchor", "Δ", "-1.0pp", "Waiting", "A/B"):
+                    self.assertIn(label, grid.inner_text())
+                strip = cards.locator(".mini-ablation-strip")
+                ids = strip.locator("[data-open-node]").evaluate_all("els => els.map(el => el.dataset.openNode)")
+                self.assertEqual(ids, ["A1", "A3", "A2"] + (["A5"] if mode == "bird" else []))
+                self.assertIn("+22.0pp", strip.inner_text())
+                self.assertIn("+1", strip.locator("[data-inspect-branch]").inner_text())
+                self.assertTrue(cards.evaluate_all("els => els.every(el => el.scrollWidth <= el.clientWidth + 1)"))
+                self.assertNotRegex(grid.inner_html() + strip.inner_html(), r"[\u3400-\u9fff]")
+            self.assertFalse(errors, errors)
+            browser.close()
+
+    def test_ablation_slice_structured_factors_and_cohort_refresh(self):
+        payload = self._focus_payload()
+        a, b, c, d, e, *others = payload["nodes"]
+        a["hyperparams"] = {"cache": False, "size": 1, "fixed": 42}
+        b.update(control_id="A1", hyperparams=a["hyperparams"], params={"cache": True})
+        c.update(control_id="A1", params={"cache": True, "size": 2, "fixed": 42})
+        d.update(control_id="A1", config_diff='flip <b>flag</b> "only"')
+        e.update(control_id="A1", tier="raw", params=a["hyperparams"])
+        others[1]["control_id"] = "B1"
+        others[2].update(control_id="B1", tier="raw")
+        payload["nodes"].append({
+            **others[1], "id": "B4", "plain_name": "Cross-cohort", "control_id": "A1", "tier": "raw",
+            "params": {**a["hyperparams"], **{f"extra{i}": i for i in range(10)}},
+        })
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            page.click("#tab-btn-compare")
+            slot = page.locator("#compare-ablation-slot")
+            self.assertEqual(slot.locator("tbody tr").count(), 4)
+            self.assertIn("Control", slot.locator("tbody tr").first.inner_text())
+            header = slot.locator("thead").inner_text()
+            for label in ("cache", "size", "Δ vs Control"):
+                self.assertIn(label, header)
+            self.assertNotIn("fixed", header)
+            self.assertIn("✗", slot.locator('[data-open-node="A1"]').inner_text())
+            single = slot.locator('[data-open-node="A2"]')
+            for label in ("✓", "1-factor", "+20.0pp"):
+                self.assertIn(label, single.inner_text())
+            self.assertIn("+9", single.locator(".cmp-delta.neg").inner_text())
+            self.assertIn("2-factor", slot.locator('[data-open-node="A3"]').inner_text())
+            prose = slot.locator('[data-open-node="A4"]')
+            self.assertIn(d["config_diff"], prose.inner_text())
+            self.assertNotIn("factor", prose.inner_text())
+            self.assertEqual(prose.locator("b").count(), 0)
+            self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
+            page.click('[data-cohort="B"]')
+            self.assertEqual(slot.inner_html(), "")
+            page.click("#btn-toggle-raw-runs")
+            self.assertEqual(slot.locator("tbody tr").count(), 3)
+            self.assertNotIn("factor", slot.locator("tbody").inner_text())
+            page.click('[data-cohort="all"]')
+            self.assertEqual(slot.locator("select").input_value(), "A1")
+            self.assertIn("Same", slot.locator('[data-open-node="A5"]').inner_text())
+            cross = slot.locator('[data-open-node="B4"]')
+            self.assertIn("Incomparable", cross.inner_text())
+            self.assertIn("10-factor", cross.inner_text())
+            self.assertIn("(+4)", slot.locator("thead").inner_text())
+            self.assertEqual(cross.locator(".cmp-delta.pos, .cmp-delta.neg").count(), 0)
+            page.evaluate("() => { LT.ui.lang = 'zh'; LT.renderScorecard(); }")
+            self.assertIn("单因子", single.inner_text())
+            self.assertIn("多因子 (10)", cross.inner_text())
+            slot.locator("select").select_option("B1")
+            self.assertEqual(slot.locator("tbody tr").first.get_attribute("data-open-node"), "B1")
+            self.assertFalse(errors, errors)
+            browser.close()
 
     def test_report_hierarchy_archive_and_drawers(self):
         with sync_playwright() as pw:
