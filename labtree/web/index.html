@@ -37,7 +37,7 @@
       🌳 Branch Tree
     </button>
     <button type="button" class="nav-tab" data-tab="compare" role="tab" aria-selected="false" id="tab-btn-compare">
-      📊 Metric Compare
+      🧪 Experiments
     </button>
     <button type="button" class="nav-tab" data-tab="ops" role="tab" aria-selected="false" id="tab-btn-ops">
       <span id="tab-label-ops">🖥️ Queues &amp; Graveyard</span>
@@ -145,9 +145,9 @@
     <div id="compare-warnings-slot"></div>
     <div class="compare-charts-group" id="compare-charts-group">
       <div id="compare-cohort-bar" class="cohort-bar" style="display:none;"></div>
-      <div id="compare-ablation-slot"></div>
+      <div id="wb-bar" class="wb-bar-controls"></div>
       <div id="compare-diff-slot"></div>
-      <div class="compare-grid">
+      <div class="wb-charts-grid">
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
@@ -190,11 +190,23 @@
         </div>
       </div>
 
-      <div class="panel">
+      <div class="panel" id="wb-delta-panel">
+        <div class="panel-head">
+          <span class="panel-title" id="wb-delta-title"></span>
+          <div class="seg" id="wb-metrics"></div>
+        </div>
+        <div class="wb-delta-scroll">
+          <svg id="wb-delta-svg" aria-labelledby="wb-delta-title"></svg>
+        </div>
+      </div>
+      </div>
+
+      <div class="panel" id="wb-runs">
         <div class="panel-head">
           <div class="panel-title">
-            <span id="scorecard-title">Visual Scorecard</span>
-            <span class="panel-hint" id="scorecard-hint">Check 2 runs to diff · click row to inspect</span>
+            <span id="scorecard-title">Runs</span>
+            <div class="seg" id="wb-views"></div>
+            <span class="panel-hint" id="scorecard-hint">Click a row to inspect</span>
           </div>
           <div class="panel-controls">
             <button type="button" class="btn btn-sm btn-ghost" id="btn-sc-group-seeds" style="display:none;" title="Aggregate runs sharing the same group into mean ± std">Group Seeds</button>
@@ -202,22 +214,14 @@
             <div class="seg" id="sc-sort"></div>
           </div>
         </div>
+        <div id="wb-config-info"></div>
         <div class="scorecard-wrap">
           <table class="sc-table">
-            <thead id="scorecard-head">
-              <tr>
-                <th class="sc-diff-col" title="Select 2 runs for side-by-side diff">⇄</th>
-                <th>Experiment</th>
-                <th>Primary vs Baseline</th>
-                <th>Secondary</th>
-                <th>Status &amp; Notes</th>
-              </tr>
-            </thead>
+            <thead id="scorecard-head"></thead>
             <tbody id="scorecard-body"></tbody>
           </table>
         </div>
       </div>
-    </div>
     </div>
   </section>
 

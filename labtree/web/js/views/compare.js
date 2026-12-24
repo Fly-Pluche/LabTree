@@ -2,9 +2,9 @@
 ((LT) => {
   "use strict";
 
-  const { $, HL_COLOR_META, L, NODE_STATUS_META, activeCaveats, annotateGlossaryTerms, applyTextHighlights, effectiveDenom, esc, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtScalarNumber, fmtSecondaryVal, formatConfigDiff, getBaselineNode, getComparisonMatrices, getMeta, getMethodologyWarnings, getNodeMap, getNodes, getOutcomeBadge, hlColorOf, isGraveNode, isNum, isPartialNode, isSmallSampleNode, nodeStatusLabel, plainName, primaryScore, renderComparisonTable, renderSignalPill, ui } = LT;
+  const { $, HL_COLOR_META, L, NODE_STATUS_META, activeCaveats, annotateGlossaryTerms, applyTextHighlights, esc, fmtPrimaryDelta, fmtPrimaryLabel, fmtScalarNumber, fmtSecondaryVal, formatConfigDiff, getBaselineNode, getComparisonMatrices, getMeta, getMethodologyWarnings, getNodeMap, getNodes, getOutcomeBadge, hlColorOf, isGraveNode, isNum, isPartialNode, isSmallSampleNode, nodeStatusLabel, plainName, primaryScore, renderComparisonTable, renderSignalPill, ui } = LT;
 
-  /* ---------- TAB 2: 指标对比（Master Matrices + Cohort Filter + Scatter & Scorecard） ---------- */
+  /* ---------- TAB 2: Experiments ---------- */
   let pairedDiffSeq = 0;
 
   function getVisibleNodes(all = getNodes()) {
@@ -84,7 +84,7 @@
 
   function resolveCohortBaseline(nodes) {
     const globalBase = getBaselineNode();
-    if (!ui.compareCohorts.length || nodes.some(n => n.id === globalBase?.id)) return globalBase;
+    if (nodes.some(n => n.id === globalBase?.id)) return globalBase;
     const explicit = nodes.find((n) => n.is_baseline);
     if (explicit) return explicit;
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
@@ -175,134 +175,79 @@
     applyTextHighlights($("view-compare"), { tab: "compare", scope_kind: "tab", scope_id: "" });
   }
 
-  let selectedControl = null;
-  let factorView = {};
-  let pendingSlice = false;
+  // Resolve against the cohort before applying "Selected only". A hidden reference
+  // still anchors deltas, but a reference from another cohort must never do so.
+  function workbenchContext() {
+    if (ui.wbEpoch !== ui.projectEpoch) Object.assign(ui, LT.workbenchDefaults(ui.projectEpoch));
+    const known = getNodeMap();
+    ui.wbSelectedIds = ui.wbSelectedIds.filter(id => known.has(id));
+    if (!ui.wbSelectedIds.length) ui.wbSelectedOnly = false;
+    const cohort = filterNodesByCohort(getNodes());
+    const pinned = cohort.find(n => n.id === ui.wbBaselineId);
+    if (ui.wbBaselineId !== null && !pinned) {
+      ui.wbBaselineId = null;
+      ui.wbBaselineReset = true;
+    }
+    const base = pinned || resolveCohortBaseline(cohort);
+    const nodes = ui.wbSelectedOnly ? cohort.filter(n => ui.wbSelectedIds.includes(n.id)) : cohort;
+    return { nodes, base };
+  }
 
-  function renderAblationSlice(nodes, nodeMap) {
-    const slot = $("compare-ablation-slot");
-    if (!slot) return;
-    if (factorView.epoch !== ui.projectEpoch) {
-      factorView = { epoch: ui.projectEpoch, expanded: false, showLong: false };
-    }
-    const groups = LT.getAblationGroups(nodes, nodeMap);
-    if (!groups.length) {
-      selectedControl = null;
-      slot.innerHTML = "";
-      return;
-    }
-    const chosen = groups.find(g => selectedControl?.epoch === ui.projectEpoch && selectedControl.id === g.control.id);
-    if (!chosen) selectedControl = null;
-    const { control, variants } = chosen || groups[0];
-    const meta = getMeta();
-    const pm = meta.primary_metric;
-    const secs = meta.secondary_metrics.slice(0, 2);
-    const { base: controlScore, pairs, maxAbsDelta } = LT.ablationComparisons(control, variants);
-    const ordered = [...variants].sort((a, b) => {
-      const x = pairs.get(a), y = pairs.get(b);
-      return Number(y.pair.comparable) - Number(x.pair.comparable) ||
-        Number(isNum(y.score)) - Number(isNum(x.score)) ||
-        (pm.higher_is_better === false ? x.score - y.score : y.score - x.score) ||
-        String(a.id).localeCompare(String(b.id), "en");
-    });
-    const { rows, compact, long, locked, needDiff } = LT.ablationFactors([control, ...ordered].map(node => ({ node })));
-    const columns = factorView.expanded ? compact.slice() : compact.slice(0, 5);
-    if (factorView.showLong) columns.push(...long);
-    const more = compact.length - 5;
-    const toggle = (key, label) => `<button type="button" class="ablation-toggle" data-factor-toggle="${esc(key)}"
-      aria-expanded="${esc(factorView[key])}">${esc(label)}</button>`;
-    const compactToggle = more > 0 ? toggle("expanded", factorView.expanded
-      ? L("收起其余因子", "Show fewer factors") : L(`展开其余 ${more} 个因子`, `Show ${more} more factors`)) : "";
-    const longToggle = long.length ? toggle("showLong", factorView.showLong
-      ? L(`隐藏长描述键 (${long.length})`, `Hide long keys (${long.length})`)
-      : L(`显示长描述键 (${long.length})`, `Show long keys (${long.length})`)) : "";
-    const controlLabel = L("基准", "Control");
-    const picker = groups.length > 1 ? `<select aria-label="${esc(controlLabel)}">
-      ${groups.map(g => `<option value="${esc(g.control.id)}" ${g.control === control ? "selected" : ""}>${esc(plainName(g.control))} (${esc(g.variants.length)})</option>`).join("")}
-    </select>` : "";
-    const body = rows.map(row => {
-      const n = row.node;
-      const base = n === control;
-      const result = pairs.get(n);
-      const pair = result?.pair;
-      const blocked = pair && !pair.comparable;
-      const badge = base ? `<span class="ablation-control">${controlLabel}</span>` : blocked
-        ? `<span class="cmp-delta warn" title="${esc(pair.blockers.join("\n"))}">⚠ ${L("不可比", "Incomparable")}</span>` : "";
-      const { flipped } = row;
-      const diff = (!row.values.size || !rows[0].values.size) && n.config_diff
-        ? (typeof n.config_diff === "string" ? n.config_diff : JSON.stringify(n.config_diff)) : "—";
-      const delta = base ? "—" : LT.renderAblationDelta(result.score, controlScore, pm, !blocked,
-        { maxAbsDelta, noiseBand: result.noiseBand });
-      return `<tr data-open-node="${esc(n.id)}" tabindex="0">
-        <td title="${esc(plainName(n))}">${badge} ${esc(plainName(n))}${LT.renderAblationStats(row, pm)}</td>
-        <td>${LT.ablationFactorBadge(flipped, false, row.unrecorded)}</td>
-        <td class="mono" title="${esc(fmtPrimaryLabel(n))}">${esc(fmtPrimaryShort(n))}</td>
-        <td><span class="ablation-primary-delta">${delta}</span></td>
-        ${secs.map(sec => {
-          const v = n.metrics?.[sec.key], ref = control.metrics?.[sec.key];
-          const change = !base && isNum(v) && isNum(ref) ? LT.renderAblationDelta(v, ref, sec, !blocked) : "";
-          return `<td class="mono">${esc(fmtSecondaryVal(n, sec))} ${change}</td>`;
-        }).join("")}
-        ${columns.map(k => LT.ablationFactorCell(row, k, flipped?.includes(k))).join("")}
-        ${needDiff ? `<td class="ablation-diff" title="${esc(diff)}">${esc(diff)}</td>` : ""}
-      </tr>`;
-    }).join("");
-    slot.innerHTML = `<section class="panel">
-      <div class="panel-head">
-        <div class="panel-title">🧪 ${L("消融对照切片", "Ablation Slice")}
-          <span class="panel-hint">${controlLabel} · ${esc(plainName(control))} · ${esc(variants.length)} ${L("个变体", "variants")}</span>
-        </div>
-        <div class="panel-controls">${compactToggle}${longToggle}${picker}</div>
-      </div>
-      ${LT.ablationLockedBar(locked)}
-      <div class="ablation-scroll">
-        <table class="cmp-table is-wide ablation-table">
-          <thead><tr>
-            <th>${L("实验", "Run")}</th>
-            <th>${L("因子变化", "Factors")}</th>
-            <th>${esc(pm.label || L("主指标", "Primary"))}</th>
-            <th>${L("Δ 相对基准", "Δ vs Control")}</th>
-            ${secs.map(sec => `<th>${esc(sec.label || sec.key)}</th>`).join("")}
-            ${columns.map(k => `<th title="${esc(k)}">${esc(k)}</th>`).join("")}
-            ${needDiff ? `<th class="ablation-diff">${L("改动", "Diff")}</th>` : ""}
-          </tr></thead>
-          <tbody>${body}</tbody>
-        </table>
-      </div>
-    </section>`;
-    slot.querySelectorAll("[data-factor-toggle]").forEach(button => {
-      button.onclick = () => {
-        const key = button.dataset.factorToggle;
-        factorView[key] = !factorView[key];
-        renderAblationSlice(nodes, nodeMap);
-        slot.querySelector(`[data-factor-toggle="${key}"]`)?.focus({ preventScroll: true });
-      };
-    });
-    const select = slot.querySelector("select");
-    if (select) select.onchange = () => {
-      selectedControl = { epoch: ui.projectEpoch, id: select.value };
-      renderAblationSlice(nodes, nodeMap);
-      slot.querySelector("select")?.focus({ preventScroll: true });
+  function runClasses(n, base) {
+    return [n === base ? "is-wb-base" : "", ui.wbSelectedIds.includes(n.id) ? "is-wb-selected" : ""].join(" ");
+  }
+
+  function refreshWorkbench() {
+    renderScatter();
+    renderScorecard();
+  }
+
+  function renderWorkbenchBar(nodes, base) {
+    const count = ui.wbSelectedIds.length;
+    const bar = $("wb-bar");
+    bar.innerHTML = `
+      <strong>${esc(L(`${nodes.length} 个实验`, `${nodes.length} runs`))}</strong>
+      <span>${esc(L(`已选 ${count}`, `${count} selected`))}</span>
+      <span class="wb-reference">${L("分析基准", "Baseline")} · ${base ? `📌 ${esc(plainName(base))}` : L("无", "None")}</span>
+      ${ui.wbBaselineId !== null ? `<button type="button" class="btn btn-sm btn-ghost" id="wb-reset-base">${L("重置自动", "Reset auto")}</button>` : ""}
+      ${ui.wbBaselineReset ? `<span role="status" class="panel-hint">${L("基准不在当前口径，已切回自动基准", "Pinned baseline outside cohort — reset to auto")}</span>` : ""}
+      <div class="panel-controls">
+        <button type="button" class="cohort-pill ${ui.wbSelectedOnly ? "active" : ""}" id="wb-selected-only" aria-pressed="${ui.wbSelectedOnly}" ${count ? "" : "disabled"}>${L("仅看已选", "Selected only")}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="wb-clear" ${count ? "" : "disabled"}>${L("清除选择", "Clear selection")}</button>
+        <button type="button" class="btn btn-sm btn-primary" id="wb-diff" ${count === 2 ? "" : "disabled"}>${L("详细对比 (2)", "Diff 2 Runs")}</button>
+      </div>`;
+    ui.wbBaselineReset = false;
+    if ($("wb-reset-base")) $("wb-reset-base").onclick = () => {
+      ui.wbBaselineId = null;
+      refreshWorkbench();
     };
-    slot.querySelectorAll("[data-open-node]").forEach(tr => {
-      tr.onclick = () => LT.openNodeDrawer(tr.dataset.openNode);
-      tr.onkeydown = e => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          tr.click();
-        }
-      };
-    });
+    $("wb-selected-only").onclick = () => {
+      ui.wbSelectedOnly = !ui.wbSelectedOnly;
+      refreshWorkbench();
+    };
+    $("wb-clear").onclick = () => {
+      ui.wbSelectedIds = [];
+      refreshWorkbench();
+    };
+    $("wb-diff").onclick = () => {
+      if (ui.wbSelectedIds.length !== 2) return;
+      ui.diffIds = [...ui.wbSelectedIds];
+      renderCompareDiffPanel();
+      $("compare-diff-slot").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    };
+    const group = $("compare-charts-group");
+    const highlight = (event, on) => {
+      const target = event.target.closest("[data-wb-node]");
+      if (!target || target.contains(event.relatedTarget)) return;
+      for (const el of group.querySelectorAll("[data-wb-node]")) {
+        if (el.dataset.wbNode === target.dataset.wbNode) el.classList.toggle("is-wb-hovered", on);
+      }
+    };
+    group.onmouseover = e => highlight(e, true);
+    group.onmouseout = e => highlight(e, false);
   }
 
   function renderCohortBar() {
-    // A scorecard refresh normally follows in the same turn. Avoid building the table twice.
-    pendingSlice = true;
-    queueMicrotask(() => {
-      if (!pendingSlice) return;
-      pendingSlice = false;
-      renderAblationSlice(filterNodesByCohort(getNodes()), getNodeMap());
-    });
     const bar = $("compare-cohort-bar");
     if (!bar) return;
     const allNodes = getNodes();
@@ -407,12 +352,12 @@
         <span class="cohort-bar-label">👁️ ${L("对比视图顺序", "View Order")}</span>
         <div class="seg" id="compare-order-seg">
           <button type="button" data-cmp-order="tables" class="${ui.compareOrder === "tables" ? "active" : ""}">📋 ${L("先看全景对照表", "Tables First")}</button>
-          <button type="button" data-cmp-order="charts" class="${ui.compareOrder === "charts" ? "active" : ""}">📊 ${L("先看散点图与记分卡", "Charts First")}</button>
+          <button type="button" data-cmp-order="charts" class="${ui.compareOrder === "charts" ? "active" : ""}">📊 ${L("先看实验工作台", "Charts First")}</button>
         </div>
       </div>
       <div class="compare-jump-links">
         ${hasMatrices ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-matrices-slot">↓ ${L("全景对照表", "Tables")}</button>` : ""}
-        <button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-charts-group">↓ ${L("帕累托散点 & 记分卡", "Scatter & Scorecard")}</button>
+        <button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-charts-group">↓ ${L("实验工作台", "Experiments")}</button>
         ${hasWarnings ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-warnings-slot">↓ ${L("口径提醒", "Caveats")}</button>` : ""}
       </div>
     `;
@@ -496,16 +441,6 @@
       });
     });
 
-    const secHeader = secs.length ? secs.slice(0, 2).map((s) => s.label).join(" / ") : L("补充指标", "Secondary");
-    $("scorecard-head").innerHTML = `
-      <tr>
-        <th class="sc-diff-col" title="${L("勾选 2 个实验做并排对比", "Select 2 runs to diff side-by-side")}">⇄</th>
-        <th>${L("实验方案", "Experiment")}</th>
-        <th>${esc(meta.primary_metric.label)} ${L(`对比${meta.baseline_label}`, `vs ${meta.baseline_label}`)}</th>
-        <th>${esc(secHeader)}</th>
-        <th>${L("状态与口径", "Status & Notes")}</th>
-      </tr>`;
-
     syncYScaleButton(hasActiveScatterPins());
 
     const groupBtn = $("btn-sc-group-seeds");
@@ -529,24 +464,9 @@
     const slot = $("compare-diff-slot");
     if (!slot) return;
     const nodeMap = getNodeMap();
-    ui.diffIds = (ui.diffIds || []).filter((id) => nodeMap.has(id)).slice(0, 2);
-    if (ui.diffIds.length === 0) {
+    if (ui.diffIds.length !== 2 || !ui.diffIds.every(id => nodeMap.has(id))) {
+      ui.diffIds = [];
       slot.innerHTML = "";
-      return;
-    }
-    if (ui.diffIds.length === 1) {
-      const a = nodeMap.get(ui.diffIds[0]);
-      slot.innerHTML = `
-        <div class="panel diff-panel">
-          <div class="panel-head">
-            <div class="panel-title">
-              <span>⇄ ${L("并排 Run Diff", "2-Run Side-by-Side Diff")}</span>
-              <span class="panel-hint">${L(`已选 ${plainName(a)} (${a.id}) — 请在记分卡再勾选 1 个实验进行对比`, `Selected ${plainName(a)} (${a.id}) — check 1 more run in Scorecard to compare`)}</span>
-            </div>
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-diff-clear">${L("取消", "Clear")}</button>
-          </div>
-        </div>`;
-      if ($("btn-diff-clear")) $("btn-diff-clear").onclick = () => { ui.diffIds = []; renderCompareDiffPanel(); renderScorecard(); };
       return;
     }
 
@@ -784,11 +704,11 @@
     return ids.includes(id) ? ids.filter(x => x !== id) : [...ids, id];
   }
 
-  function scatterCandidates(secDef = activeSecondary()) {
+  function scatterCandidates(secDef = activeSecondary(), nodes = workbenchContext().nodes) {
     if (!secDef) return [];
     const xKey = secDef.key;
     const out = [];
-    for (const n of filterNodesByCohort(getNodes())) {
+    for (const n of nodes) {
       const excl = LT.isExcludedNode ? LT.isExcludedNode(n) : isGraveNode(n);
       if (excl && !ui.scatterShowGrave) continue;
       const y = primaryScore(n);
@@ -997,8 +917,7 @@
     const pm = meta.primary_metric;
     const secs = meta.secondary_metrics || [];
     const secDef = secs.find((s) => s.key === ui.scatterX) || secs[0] || null;
-    const allNodes = filterNodesByCohort(getNodes());
-    const base = resolveCohortBaseline(allNodes);
+    const { nodes: allNodes, base } = workbenchContext();
 
     $("btn-scatter-grave").classList.toggle("btn-rose", ui.scatterShowGrave);
     $("btn-scatter-grave").classList.toggle("btn-ghost", !ui.scatterShowGrave);
@@ -1008,7 +927,7 @@
       <span class="legend-item"><span style="color:var(--emerald)">●</span> ${L("完整样本", "Full Eval")}</span>
       <span class="legend-item"><span style="color:var(--sky)">○</span> ${esc(smallLabel)} / ${L("进行中", "Live")}</span>
       <span class="legend-item"><span style="color:var(--rose)">✕</span> ${L("已作废", "Graveyard")}</span>
-      <span class="legend-item"><span class="legend-dash"></span> ${L("帕累托前沿", "Pareto")} / ${esc(meta.baseline_label)}</span>
+      <span class="legend-item"><span class="legend-dash"></span> ${L("帕累托前沿", "Pareto")} / ${L("基准", "Baseline")}</span>
     `;
 
     const W = 560, H = 320;
@@ -1025,7 +944,7 @@
     }
 
     const xKey = secDef.key;
-    const candidates = scatterCandidates(secDef);
+    const candidates = scatterCandidates(secDef, allNodes);
     const activePins = activePinsFor(candidates);
     const pinned = activePins.length > 0;
     const yAuto = ui.scatterYAuto === null ? pinned : Boolean(ui.scatterYAuto);
@@ -1034,7 +953,7 @@
     const visible = candidates.filter(p => !ui.scatterHiddenIds.includes(p.node.id) &&
       (!pinned || activePins.includes(p.node.id)));
     const frontier = frontierFor(visible, secDef, pm);
-    const pts = ui.scatterParetoOnly ? visible.filter(p => frontier.includes(p) || p.node === base || p.node.is_baseline) : visible;
+    const pts = ui.scatterParetoOnly ? visible.filter(p => frontier.includes(p) || p.node === base) : visible;
     $("scatter-count").textContent = L(
       `${pts.length} 个实测点（口径内共 ${allNodes.length} 节点）`,
       `${pts.length}/${allNodes.length} runs plotted`
@@ -1126,9 +1045,7 @@
         const yy = sy(by);
         const byStr = isPercentY ? `${by.toFixed(0)}%` : `${fmtScalarNumber(by)}${pm.unit || ""}`;
         const bName = plainName(base);
-        const bText = (meta.baseline_label && bName.toLowerCase() !== String(meta.baseline_label).trim().toLowerCase())
-          ? `${meta.baseline_label} ${bName} ${byStr}`
-          : `${bName} ${byStr}`;
+        const bText = `${L("基准", "Baseline")} · ${bName} ${byStr}`;
         const bw = estTextW(bText, 6.4);
         const bh = 14;
         const labelOnLeft = !isNum(bx) || sx(bx) > pad.l + pw * 0.45;
@@ -1173,7 +1090,7 @@
       : false;
     const mixed = mixedCohorts || mixedModes || mixedScopes;
     let frontierHtml = "";
-    if ((!mixed || ui.scatterParetoOnly) && frontier.length >= 2) {
+    if (!mixed && frontier.length >= 2) {
       const poly = frontier.map(p => `${sx(p.x).toFixed(1)},${sy(p.y).toFixed(1)}`).join(" ");
       frontierHtml = `<polyline points="${poly}" fill="none" stroke="var(--emerald)" stroke-opacity="0.65" stroke-width="1.6" stroke-dasharray="5 3" />`;
     }
@@ -1183,9 +1100,7 @@
         mixedModes ? L("模拟+实际混合", "simulated + real") : null,
         mixedScopes ? L("局部+整体混合", "local + overall") : null,
       ].filter(Boolean).join(" / ");
-      const note = ui.scatterParetoOnly
-        ? L(`跨条件前沿（${mixReasons}），仅供参考`, `Combined frontier (${mixReasons}), reference only`)
-        : L(`${mixReasons}已隐藏帕累托连线 · 选单一可比口径显示`, `${mixReasons}: select a single comparable scope to draw Pareto frontier`);
+      const note = L(`${mixReasons}已隐藏帕累托连线 · 选单一可比口径显示`, `${mixReasons}: select a single comparable scope to draw Pareto frontier`);
       $("scatter-legend-items").insertAdjacentHTML("beforeend", `<span class="legend-item" style="color:var(--pill-p0-text)">⚠ ${esc(note)}</span>`);
     }
 
@@ -1228,7 +1143,7 @@
     const pointsHtml = renderedPts.map((p) => {
       const cx = p.px, cy = p.py;
       const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
-      const color = p.grave ? "#fb7185" : (p.node.is_baseline ? "#34d399" : sm.color);
+      const color = p.grave ? "#fb7185" : (p.node === base ? "#34d399" : sm.color);
       const lbl = p.node.id;
       const estW = estTextW(lbl, 7.2);
       const estH = 15;
@@ -1285,7 +1200,9 @@
         }
         if (score < bestScore) { bestScore = score; best = cand; }
       }
-      placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
+      if (p.node === base || ui.wbSelectedIds.includes(lbl)) {
+        placedBoxes.push(boxFromLabel(best.lx, best.ly, best.anchor, estW, estH));
+      }
 
       const dist = Math.hypot(best.lx - cx, best.ly - cy);
       const leaderEndX = best.anchor === "start" ? best.lx - 3 : (best.anchor === "end" ? best.lx + 3 : best.lx);
@@ -1300,19 +1217,18 @@
       } else if (p.smoke) {
         marker = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="5.5" fill="var(--scatter-stroke)" stroke="${color}" stroke-width="2" />`;
       } else {
-        marker = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node.is_baseline ? 7.5 : 6.5}" fill="${color}" fill-opacity="0.88" stroke="var(--scatter-stroke)" stroke-width="1.6" />`;
+        marker = `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node === base ? 7.5 : 6.5}" fill="${color}" fill-opacity="0.88" stroke="var(--scatter-stroke)" stroke-width="1.6" />`;
       }
 
       const hlRing = p.node.highlighted
-        ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node.is_baseline ? 11.5 : 10.5}" fill="none" stroke="${HL_COLOR_META[hlColorOf(p.node.highlight_color)].stroke}" stroke-width="2" stroke-dasharray="3 2" />`
+        ? `<circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${p.node === base ? 11.5 : 10.5}" fill="none" stroke="${HL_COLOR_META[hlColorOf(p.node.highlight_color)].stroke}" stroke-width="2" stroke-dasharray="3 2" />`
         : "";
       return `
-        <g class="sc-pt" tabindex="0" role="button" aria-expanded="false" aria-label="${esc(plainName(p.node))}" data-node-id="${esc(p.node.id)}" style="cursor:pointer;">
+        <g class="sc-pt ${runClasses(p.node, base)}" data-wb-node="${esc(lbl)}" tabindex="0" role="button" aria-expanded="false" aria-label="${esc(plainName(p.node))}" data-node-id="${esc(p.node.id)}" style="cursor:pointer;">
           <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13" fill="transparent" />
-          ${leader}
           ${hlRing}
           ${marker}
-          <text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(p.node.highlighted ? `★${lbl}` : lbl)}</text>
+          <g class="wb-point-label">${leader}<text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(p.node.highlighted ? `★${lbl}` : lbl)}</text></g>
         </g>
       `;
     }).join("");
@@ -1397,26 +1313,177 @@
     tip.onfocusout = scheduleDismiss;
   }
 
+  function metricComparison(n, base, metric, primary, comparison) {
+    const read = run => primary ? primaryScore(run) : run?.metrics?.[metric.key];
+    const value = read(n);
+    const ref = read(base);
+    const muted = { tone: "zero", label: "—", title: "", amount: 0 };
+    if (!isNum(value) || LT.isExcludedNode(n) || isPartialNode(n)) return muted;
+    if (!base) {
+      const label = primary ? fmtScalarNumber(value) + (metric.format === "percent" ? "%" : metric.unit || "")
+        : fmtSecondaryVal(n, metric);
+      return { tone: "raw", label, title: label, amount: value };
+    }
+    if (n === base) return { ...muted, label: L("基准", "Baseline") };
+    if (!comparison.pair.comparable) {
+      return { ...muted, label: L("不可比", "Incomparable"), title: comparison.pair.blockers.join("\n") };
+    }
+    if (!isNum(ref) || !isNum(comparison.score) || !isNum(primaryScore(base))) return muted;
+    const diff = value - ref;
+    const zero = Number(fmtPrimaryDelta(diff, metric, { unit: "" })) === 0;
+    const roundoff = Number.EPSILON * Math.max(Math.abs(value), Math.abs(ref));
+    const noise = primary && !zero && comparison.noiseBand > 0 && Math.abs(diff) <= comparison.noiseBand + roundoff;
+    const label = (noise ? "≈ " : "") + fmtPrimaryDelta(diff, metric);
+    const title = noise ? L("描述性 ±1 SD，非显著性检验", "descriptive ±1 SD, not a significance test") : label;
+    const better = metric.higher_is_better === false ? diff < 0 : diff > 0;
+    return { tone: zero || noise ? "zero" : better ? "pos" : "neg", amount: zero || noise ? 0 : diff, label, title, measured: true };
+  }
+
+  function renderDeltaChart(nodes, base, pm, secs, comparisons) {
+    const sec = secs.find(s => s.key === ui.wbDeltaMetric);
+    if (!sec) ui.wbDeltaMetric = null;
+    const metric = sec || pm;
+    $("wb-delta-title").textContent = base ? L("Δ 相对基准", "Δ vs Baseline") : L("指标排名", "Metric Ranking");
+    const pills = $("wb-metrics");
+    pills.innerHTML = [pm, ...secs].map(m => `
+      <button type="button" data-metric="${m === pm ? "" : esc(m.key)}" class="${m === metric ? "active" : ""}"
+        aria-pressed="${m === metric}" title="${esc(m.label)}">${m === pm ? L("主指标", "Primary") : esc(m.label)}</button>`).join("");
+    pills.querySelectorAll("button").forEach(btn => {
+      btn.onclick = () => {
+        ui.wbDeltaMetric = btn.dataset.metric || null;
+        renderDeltaChart(nodes, base, pm, secs, comparisons);
+      };
+    });
+
+    const rows = nodes.map(n => ({ n, ...comparisons.get(n).metrics.get(metric) }));
+    if (!base) {
+      const direction = metric.higher_is_better === false ? 1 : -1;
+      rows.sort((a, b) => Number(b.tone === "raw") - Number(a.tone === "raw") || direction * (a.amount - b.amount));
+    }
+    const max = Math.max(0, ...rows.map(r => Math.abs(r.amount))) || 1;
+    const diverging = base || rows.some(r => r.amount < 0);
+    const origin = diverging ? 300 : 160;
+    const height = Math.max(70, rows.length * 30 + 30);
+    const svg = $("wb-delta-svg");
+    svg.setAttribute("viewBox", `0 0 560 ${height}`);
+    svg.innerHTML = rows.length ? `
+      <line x1="${origin}" y1="22" x2="${origin}" y2="${height - 4}" stroke="var(--border-strong)"/>
+      <text x="${origin}" y="15" text-anchor="middle" fill="var(--text-3)">0</text>
+      ${rows.map(({ n, amount, title, label, tone }, i) => {
+        const width = Math.abs(amount) / max * (440 - origin);
+        const name = plainName(n);
+        const tooltip = [name, n.id, metric.label, label, title !== label ? title : ""].filter(Boolean).join(" · ");
+        return `<g transform="translate(0 ${i * 30 + 24})" class="wb-delta-row ${runClasses(n, base)}"
+            data-wb-node="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(tooltip)}">
+          <title>${esc(tooltip)}</title>
+          <rect class="wb-row-bg" width="560" height="29" rx="4" fill="transparent"/>
+          <text x="10" y="19" fill="var(--text-2)">${esc(name.length > 20 ? name.slice(0, 19) + "…" : name)}</text>
+          ${width ? `<rect class="wb-bar ${tone}" x="${amount < 0 ? origin - width : origin}" y="8" width="${width}" height="13" rx="3"/>` : ""}
+          <text class="mono ${tone}" x="549" y="19" text-anchor="end">${esc(label)}</text>
+        </g>`;
+      }).join("")}` : `<text x="280" y="38" fill="var(--text-3)" text-anchor="middle">${L("当前筛选下暂无实验记录", "No runs match this filter")}</text>`;
+    svg.querySelectorAll("[data-wb-node]").forEach(row => {
+      row.onclick = () => LT.openNodeDrawer(row.dataset.wbNode);
+      row.onkeydown = e => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          row.onclick();
+        }
+      };
+    });
+  }
+
+  function deltaChip(result, max = 0) {
+    const { tone, amount, title, label } = result;
+    const bar = amount && max ? `<span class="wb-micro ${tone}" style="width:${Math.abs(amount) / max * 100}%"></span>` : "";
+    return `<span class="metric-delta mono ${tone}" title="${esc(title)}">${esc(label)}</span>${bar}`;
+  }
+
+  function configView(list, base) {
+    // Include a filtered-out reference for change highlighting only. Missing a
+    // field is never evidence of a flip, even if other rows recorded that field.
+    const order = base ? [base, ...list.filter(n => n !== base)] : list;
+    const { rows, changed } = LT.ablationFactors(order.map(node => ({ node })));
+    const byNode = new Map(rows.map(row => [row.node, row]));
+    const visible = list.map(n => byNode.get(n));
+    const keys = [...new Set(visible.flatMap(row => [...row.values.keys()]))];
+    const varying = changed.filter(k => new Set(visible.filter(r => r.values.has(k)).map(r => r.values.get(k))).size > 1);
+    const chip = (row, key) => {
+      const value = row.params[key];
+      const text = typeof value === "boolean" ? (value ? "✓" : "✗") : typeof value === "string" ? value : row.values.get(key);
+      return `<span class="wb-chip mono">${esc(key)} = ${esc(text)}</span>`;
+    };
+    const info = $("wb-config-info");
+    if (!varying.length) {
+      info.innerHTML = list.length ? `<div class="wb-note">${L("当前实验缺少足够的共同配置字段，暂无法确认单因子变化（可先对比实测结果）", "Not enough shared config fields to confirm single-factor changes (result comparison remains available)")}</div>` : "";
+      return {
+        headers: [L("已记录配置", "Recorded Config")],
+        cells(n) {
+          const row = byNode.get(n);
+          const chips = [...row.values.keys()].map(k => chip(row, k)).join("");
+          return `<td><div class="wb-chips">${chips}</div>${n.config_diff || !chips ? formatConfigDiff(n.config_diff) : ""}</td>`;
+        },
+      };
+    }
+    const common = keys.filter(k => visible.every(r => r.values.has(k) && r.values.get(k) === visible[0].values.get(k)));
+    const columns = ui.wbShowAllConfig ? [...varying, ...keys.filter(k => !varying.includes(k))] : varying;
+    info.innerHTML = `<div class="wb-note">
+      <button type="button" class="btn btn-sm btn-ghost" id="wb-all-config" aria-pressed="${ui.wbShowAllConfig}">
+        ${ui.wbShowAllConfig ? L("仅看差异", "Diff only") : L("显示全部字段", "Show all fields")}</button>
+      ${common.length ? `<details><summary>${L("共同配置", "Shared config")} (${common.length})</summary>
+        <div class="wb-chips">${common.map(k => chip(visible[0], k)).join("")}</div></details>` : ""}
+    </div>`;
+    $("wb-all-config").onclick = () => {
+      ui.wbShowAllConfig = !ui.wbShowAllConfig;
+      renderScorecard();
+    };
+    const showProse = n => n.config_diff && (!base || !byNode.get(n).flipped?.some(k => varying.includes(k)));
+    const prose = list.some(showProse);
+    return {
+      headers: [...columns, ...(prose ? [L("改动说明", "Config notes")] : [])],
+      cells(n) {
+        const row = byNode.get(n);
+        return columns.map(k => LT.ablationFactorCell(row, k, base && row.flipped?.includes(k))).join("")
+          + (prose ? `<td>${showProse(n) ? formatConfigDiff(n.config_diff) : ""}</td>` : "");
+      },
+    };
+  }
+
+  function protocolCells(n, base, pair) {
+    const nc = LT.getNodeComparability(n);
+    const m = n.metrics || {};
+    const repeats = n.params?.num_runs ?? n.hyperparams?.num_runs ?? m.num_runs;
+    const sample = [nc.sample_size != null ? `n=${nc.sample_size}` : "", repeats != null ? `N=${repeats}` : ""];
+    const stats = [isNum(m.pass_at_1_sd) ? `SD ${fmtScalarNumber(m.pass_at_1_sd)}` : "",
+      isNum(m.missing_bills) ? L(`缺账 ${m.missing_bills}`, `${m.missing_bills} missing bills`) : ""];
+    const verdict = !base ? L("无基准", "No baseline") : n === base ? L("基准", "Baseline")
+      : !pair.comparable ? L("不可比", "Incomparable")
+      : !isNum(primaryScore(n)) || !isNum(primaryScore(base)) ? L("缺少得分", "Unscored")
+      : pair.cautions.length ? L("可比，需注意", "Comparable with cautions") : L("可比", "Comparable");
+    const reasons = pair && n !== base ? [...pair.blockers, ...pair.cautions].join("\n") : "";
+    const protocol = [n.git_commit, nc.eval_method, nc.eval_scope, nc.eval_mode, nc.budget].filter(v => v && v !== "unknown");
+    return `<td>${esc(n.cohort || "—")}</td><td>${esc(n.control_id || "—")}</td>
+      <td>${esc(sample.filter(Boolean).join(" · ") || "—")}</td><td>${esc(stats.filter(Boolean).join(" · ") || "—")}</td>
+      <td title="${esc(reasons)}">${esc(verdict)}</td><td>${esc(protocol.join(" · ") || "—")}</td>`;
+  }
+
   function renderScorecard() {
     const secDef = activeSecondary();
     const meta = getMeta();
     const pm = meta.primary_metric;
-    const secs = meta.secondary_metrics || [];
+    const secs = meta.secondary_metrics.slice(0, 2);
     const compKey = pm.completed_key || "completed";
-    const totalKey = pm.denominator_key || "total";
-    const nodeMap = getNodeMap();
-    const cohortNodes = filterNodesByCohort(getNodes());
-    pendingSlice = false;
-    renderAblationSlice(cohortNodes, nodeMap);
-    const cardHint = $("scorecard-hint");
-    if (cardHint) {
-      const hasItemDiff = cohortNodes.some((n) => n && n.item_results_path);
-      cardHint.textContent = hasItemDiff
-        ? L("勾选 2 行看参数差异与逐题修好 (+X) / 回退 (-Y) · 点击行看切片拆解", "Check 2 runs for parameter diff & per-item fixed (+X) / regressed (-Y) · click row for slices")
-        : L("勾选 2 行做并排 Diff · 点击行看切片拆解与详情", "Check 2 runs to diff · click row for slices & details");
+    const { nodes: cohortNodes, base } = workbenchContext();
+    const comparisons = base ? LT.ablationComparisons(base, cohortNodes).pairs : new Map();
+    for (const n of cohortNodes) {
+      const comparison = comparisons.get(n) || {};
+      comparison.metrics = new Map([pm, ...secs].map(metric => [
+        metric, metricComparison(n, base, metric, metric === pm, comparison),
+      ]));
+      comparisons.set(n, comparison);
     }
-    const base = resolveCohortBaseline(cohortNodes);
-    const baseScore = primaryScore(base);
+    renderWorkbenchBar(cohortNodes, base);
+    renderDeltaChart(cohortNodes, base, pm, secs, comparisons);
 
     const isEmptyPlaceholder = (n) => {
       if (primaryScore(n) !== null) return false;
@@ -1440,8 +1507,8 @@
       if (isExcluded(n) || isSmallSampleNode(n) || isPartialNode(n) || isEmptyPlaceholder(n) || isMissingCoreProto(n)) {
         return false;
       }
-      if (base && n.id !== base.id && LT.checkPairComparability) {
-        return LT.checkPairComparability(n, base).comparable;
+      if (base && n !== base) {
+        return comparisons.get(n).pair.comparable;
       }
       return true;
     };
@@ -1460,10 +1527,7 @@
       list = cohortNodes.filter((n) => !isExcluded(n) && !isEmptyPlaceholder(n));
     }
 
-    const sortSec = secs.find((s) => s.key === ui.scSort);
-    const allScores = list.map((n) => primaryScore(n)).filter(isNum);
-    const maxScore = (pm.kind === "ratio" && pm.format === "percent") ? 100 : Math.max(1, ...allScores, baseScore || 0);
-
+    const sortSec = meta.secondary_metrics.find(s => s.key === ui.scSort);
     const isAuxDomain = (n) => Boolean(n && typeof n.metric_kind === "string" && n.metric_kind.trim());
 
     list.sort((a, b) => {
@@ -1484,139 +1548,76 @@
       return pm.higher_is_better === false ? (ra - rb) : (rb - ra);
     });
 
+    const view = ui.wbTableView;
+    const views = $("wb-views");
+    views.innerHTML = [
+      ["results", L("结果", "Results")], ["config", L("配置差异", "Config Diff")], ["protocol", L("评测条件", "Protocol")],
+    ].map(([key, label]) => `<button type="button" data-wb-view="${key}" class="${view === key ? "active" : ""}"
+      aria-pressed="${view === key}">${esc(label)}</button>`).join("");
+    views.querySelectorAll("button").forEach(btn => {
+      btn.onclick = () => {
+        ui.wbTableView = btn.dataset.wbView;
+        renderScorecard();
+      };
+    });
+    $("wb-config-info").innerHTML = "";
+    const config = view === "config" ? configView(list, base) : null;
+    const headers = config ? config.headers : view === "protocol" ? [
+      L("评测口径", "Cohort"), L("原始对照 ID", "Original control_id"), L("样本量 / N", "Sample / N"),
+      L("标准差 / 缺账", "SD / Missing bills"), L("与基准的可比性", "Comparability vs Baseline"), L("提交 / 评测协议", "Commit / Protocol"),
+    ] : [pm.label, L("Δ 相对基准", "Δ vs Baseline"), ...secs.map(s => s.label), L("状态与口径", "Status & Cohort")];
+    const colspan = 3 + headers.length;
+    const head = $("scorecard-head");
+    head.innerHTML = `<tr><th class="sc-diff-col">☑</th><th class="wb-pin-col">📌</th>
+      <th class="wb-name">${L("实验方案", "Experiment")}</th>
+      ${headers.map((label, i) => view === "results" && i === 0
+        ? `<th><button type="button" id="wb-sort-primary">${esc(label)} ${ui.scSort === "primary" ? (pm.higher_is_better === false ? "↑" : "↓") : "↕"}</button></th>`
+        : `<th title="${esc(label)}">${esc(label)}</th>`).join("")}</tr>`;
+    if (view === "results") $("wb-sort-primary").onclick = () => $("sc-sort").querySelector('[data-sort="primary"]').click();
+
     const tbody = $("scorecard-body");
     if (!list.length) {
-      tbody.innerHTML = `<tr><td colspan="5" style="text-align:center;color:var(--text-3);padding:26px;">${L("当前筛选下暂无实验记录", "No runs match this filter")}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${colspan}" class="wb-note">${L("当前筛选下暂无实验记录", "No runs match this filter")}</td></tr>`;
       return;
     }
+    const maxDelta = base ? Math.max(...list.map(n => Math.abs(comparisons.get(n).metrics.get(pm).amount))) : 0;
+    const resultCells = n => {
+      const { metrics } = comparisons.get(n);
+      const badge = getOutcomeBadge(n);
+      const caveats = activeCaveats(n);
+      return `<td class="wb-score mono">${esc(fmtPrimaryLabel(n))}${LT.renderAblationStats({ node: n }, pm)}</td>
+        <td>${base ? deltaChip(metrics.get(pm), maxDelta) : "—"}</td>
+        ${secs.map(s => `<td class="mono">${esc(fmtSecondaryVal(n, s))}
+          ${metrics.get(s).measured
+            ? `<span class="wb-chip">${deltaChip(metrics.get(s))}</span>` : ""}</td>`).join("")}
+        <td><div class="wb-chips">
+          <span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>
+          ${n.cohort ? `<span class="cohort-tag">${esc(n.cohort)}</span>` : ""}
+          ${n.metric_kind ? `<span class="pill pill-planned">${esc(n.metric_kind)}</span>` : ""}
+          ${renderSignalPill(n, { compact: true })}
+          ${n.seed != null ? `<span class="pill pill-muted mono">seed=${esc(n.seed)}</span>` : ""}
+          ${caveats.length ? `<span class="pill pill-queued" title="${esc(caveats.join("\n"))}">⚠ ${L("口径注意", "Caveat")}</span>` : ""}
+        </div></td>`;
+    };
 
     const renderSingleRow = (n, isSeedChild = false) => {
-      const sm = NODE_STATUS_META[n.status] || NODE_STATUS_META.paused;
-      const m = n.metrics || {};
-      const denom = effectiveDenom(n);
-      const score = primaryScore(n);
       const grave = isExcluded(n);
-      const small = isSmallSampleNode(n);
-      const partial = isPartialNode(n);
-      const badge = getOutcomeBadge(n);
-      const nc = LT.getNodeComparability ? LT.getNodeComparability(n) : null;
-
-      let refNode = null;
-      if (n.control_id && nodeMap.has(n.control_id) && n.control_id !== n.id) {
-        refNode = nodeMap.get(n.control_id);
-      } else if (base && n.id !== base.id) {
-        refNode = base;
-      }
-      const refScore = primaryScore(refNode);
-      const pairCmp = (refNode && LT.checkPairComparability) ? LT.checkPairComparability(n, refNode) : { comparable: true, blockers: [], cautions: [] };
-
-      const hasExplicitCtrl = Boolean(n.control_id && refNode && refNode.id === n.control_id);
-      let deltaStr = "";
-      if (score !== null && refNode && refScore !== null && !grave && (!small || hasExplicitCtrl) && !partial) {
-        if (pairCmp.comparable) {
-          const d = score - refScore;
-          const good = pm.higher_is_better === false ? (d < 0) : (d > 0);
-          const cls = Math.abs(d) < 1e-6 ? "zero" : (good ? "pos" : "neg");
-          const ctrlShort = (refNode && (refNode.short_label || refNode.name)) ? plainName(refNode) : n.control_id;
-          const refTag = (n.control_id && (!base || n.control_id !== base.id))
-            ? `<span class="sc-delta-ref" title="${L("对照基准：", "vs ")}${esc(n.control_id)}">vs ${esc(ctrlShort.length > 16 ? n.control_id : ctrlShort)}</span>` : "";
-          deltaStr = `<span class="sc-delta-wrap"><span class="metric-delta mono ${cls}">${esc(fmtPrimaryDelta(d, pm))}</span>${refTag}</span>`;
-        } else {
-          const reasonTip = (pairCmp.blockers || []).join("; ");
-          deltaStr = `<span class="sc-incomp-pill" title="${esc(reasonTip)}">⛔ ${L("不可直接比", "Incomp.")}</span>`;
-        }
-      } else if (partial) {
-        const progTxt = (denom && isNum(m[totalKey]) && denom < m[totalKey])
-          ? `${denom}/${m[totalKey]}`
-          : (nc && nc.sample_size != null ? `n=${nc.sample_size}` : "");
-        deltaStr = `<span class="sc-incomp-pill" title="${L("运行中/部分样本，暂不可与全量样本判胜负", "In-flight / partial run; cannot declare win/loss yet")}">⏳ ${L("进行中·不可判", "In-flight")}${progTxt ? ` (${esc(progTxt)})` : ""}</span>`;
-      } else if (score !== null && !n.is_baseline && !grave && !refNode) {
-        deltaStr = `<span class="sc-incomp-pill is-muted" title="${L("未指定参照基线或配对对照，不直接判胜负", "No baseline or paired control declared")}">${L("无参照", "No ref")}</span>`;
-      }
-
-      const barColor = grave ? "rgba(251,113,133,0.65)" : (n.is_baseline ? "var(--emerald)" : sm.color);
-      const pct = score !== null ? Math.min(100, Math.max(0, (score / maxScore) * 100)) : 0;
-      const sameCohortAsBase = !n.cohort || !base || !base.cohort || n.cohort === base.cohort;
-      const tickScore = refScore !== null ? refScore : (sameCohortAsBase ? baseScore : null);
-      const basePct = tickScore !== null ? Math.min(100, Math.max(0, (tickScore / maxScore) * 100)) : null;
-
-      const scoreMain = fmtPrimaryShort(n);
-      const scoreSub = (pm.kind === "ratio" && pm.format === "percent" && score !== null) ? `${score.toFixed(1)}%` : "";
-
-      const barHtml = score !== null
-        ? `
-          <div class="sc-bar-wrap">
-            <div class="sc-bar-top mono">
-              <span><b>${esc(scoreMain)}</b> ${scoreSub ? `<span style="color:var(--text-2);font-size:11px;">${esc(scoreSub)}</span>` : ""}</span>
-              ${deltaStr}
-            </div>
-            <div class="sc-track">
-              <div class="sc-fill" style="width:${pct.toFixed(1)}%;background:${barColor};"></div>
-              ${basePct !== null ? `<div class="sc-base-tick" style="left:${basePct.toFixed(1)}%;" title="${esc(refNode ? `vs ${refNode.id}` : meta.baseline_label)} ${tickScore.toFixed(2)}"></div>` : ""}
-            </div>
-          </div>`
-        : `<span style="color:var(--text-3);font-size:11.5px;">${esc(nodeStatusLabel(n.status || "paused"))}${isNum(m[compKey]) && isNum(m[totalKey]) ? ` (${m[compKey]}/${m[totalKey]})` : ""}</span>`;
-
-      const secSummary = secs.slice(0, 2).map((s) => fmtSecondaryVal(n, s)).join(" · ") || "—";
-
-      const badges = [];
-      if (isAuxDomain(n)) {
-        badges.push(`<span class="pill pill-planned" title="${L("非主解题榜口径", "Auxiliary pipeline metric")}">🏷️ ${esc(n.metric_kind)}</span>`);
-      }
-      const snrHtml = renderSignalPill(n);
-      if (snrHtml) badges.push(snrHtml);
-      badges.push(`<span class="pill ${esc(badge.cls)}">${esc(badge.text)}</span>`);
-      if (nc && !grave) {
-        if (LT.fmtScopeChip && nc.eval_scope && nc.eval_scope !== "unknown") badges.push(LT.fmtScopeChip(nc.eval_scope));
-        if (LT.fmtModeChip && nc.eval_mode && nc.eval_mode !== "unknown") badges.push(LT.fmtModeChip(nc.eval_mode));
-        if (nc.sample_size != null && !snrHtml.includes("n=")) {
-          badges.push(`<span class="comp-chip mono">n=${esc(nc.sample_size)}</span>`);
-        } else if (nc.has_score && nc.sample_size == null) {
-          badges.push(`<span class="comp-chip is-missing">${L("缺样本量", "No n")}</span>`);
-        }
-        if (nc.budget) {
-          badges.push(`<span class="comp-chip mono" title="${L("预算约束", "Budget")}">${L("预算", "Budget")}: ${esc(String(nc.budget).slice(0, 22))}</span>`);
-        }
-      }
-      if (n.seed !== undefined && n.seed !== null && n.seed !== "") {
-        badges.push(`<span class="pill pill-muted mono">seed=${esc(n.seed)}</span>`);
-      }
-      const nodeCaveats = activeCaveats(n);
-      const confLabel = n.confidence_label || "";
-      if (!grave && confLabel && confLabel !== badge.text) {
-        badges.push(`<span class="pill pill-muted">${esc(confLabel)}</span>`);
-      }
-      if (!grave && nodeCaveats.length && !confLabel.includes("口径注意") && !confLabel.includes("Caveat")) {
-        badges.push(`<span class="pill pill-queued" title="${esc(nodeCaveats.join("; "))}">⚠️ ${L("口径注意", "Caveat")}</span>`);
-      }
-
-      const isHlNode = Boolean(n.highlighted);
-      const nHlColor = hlColorOf(n.highlight_color);
-      const isDiffChecked = (ui.diffIds || []).includes(n.id);
-      return `
-        <tr class="sc-row ${isSeedChild ? "sc-seed-child" : ""} ${grave ? "is-grave" : ""} ${isHlNode ? `is-highlighted hl-${nHlColor}` : ""} ${ui.selectedNodeId === n.id ? "is-selected" : ""}" data-node-id="${esc(n.id)}">
-          <td class="sc-diff-col">
-            <input type="checkbox" class="sc-diff-cb" data-diff-node="${esc(n.id)}" ${isDiffChecked ? "checked" : ""} aria-label="Diff ${esc(n.id)}" />
-          </td>
-          <td>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span class="dot ${sm.dot}"></span>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                ${isHlNode ? `<span class="pill hl-pill hl-${nHlColor}" title="${esc(n.highlight_note || L("重点高亮节点", "Highlighted node"))}">★</span>` : ""}
-                <span style="font-weight:600;${grave ? "text-decoration:line-through;" : ""}">${esc(plainName(n))}</span>
-                <span class="code-tag">${esc(n.id)}</span>
-                ${secDef && (!grave || ui.scatterShowGrave) && primaryScore(n) !== null && isNum(n.metrics?.[secDef.key]) ? `<button type="button" class="sc-pin-btn" data-pin-node="${esc(n.id)}">🎯</button>` : ""}
-                ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">👑</span>` : ""}
-                ${n.priority === "P0" && !grave ? `<span class="pill pill-p0">P0</span>` : ""}
-                ${ui.compareCohorts.length !== 1 && n.cohort ? `<span class="cohort-tag">${esc(n.cohort)}</span>` : ""}
-              </div>
-            </div>
-          </td>
-          <td>${barHtml}</td>
-          <td class="mono" style="color:var(--text-2);white-space:nowrap;">${esc(secSummary)}</td>
-          <td><div style="display:flex;gap:4px;flex-wrap:wrap;">${badges.join("")}</div></td>
-        </tr>
-      `;
+      const canFocus = secDef && (!grave || ui.scatterShowGrave) && isNum(primaryScore(n)) && isNum(n.metrics?.[secDef.key]);
+      const pinLabel = L("设为分析基准", "Pin as baseline");
+      const highlight = n.highlighted ? `is-highlighted hl-${hlColorOf(n.highlight_color)}` : "";
+      const cells = config ? config.cells(n) : view === "protocol" ? protocolCells(n, base, comparisons.get(n).pair) : resultCells(n);
+      return `<tr class="sc-row ${runClasses(n, base)} ${isSeedChild ? "sc-seed-child" : ""} ${grave ? "is-grave" : ""} ${highlight} ${ui.selectedNodeId === n.id ? "is-selected" : ""}"
+          data-node-id="${esc(n.id)}" data-wb-node="${esc(n.id)}">
+        <td class="sc-diff-col"><input type="checkbox" class="sc-diff-cb" data-diff-node="${esc(n.id)}"
+          ${ui.wbSelectedIds.includes(n.id) ? "checked" : ""} aria-label="${L("选择", "Select")} ${esc(n.id)}"></td>
+        <td class="wb-pin-col"><button type="button" class="wb-pin" title="${pinLabel}" aria-label="${pinLabel} ${esc(n.id)}"
+          aria-pressed="${n === base}" data-wb-pin="${esc(n.id)}">${n === base ? "📌" : "☆"}</button></td>
+        <td class="wb-name">
+          ${n.highlighted ? `<span title="${esc(n.highlight_note)}">★</span>` : ""}
+          <strong>${esc(plainName(n))}</strong> <span class="code-tag">${esc(n.id)}</span>
+          ${canFocus ? `<button type="button" class="sc-pin-btn" data-pin-node="${esc(n.id)}">🎯</button>` : ""}
+          ${n.priority === "P0" && !grave ? '<span class="pill pill-p0">P0</span>' : ""}
+        </td>${cells}</tr>`;
     };
 
     if (ui.scGroupSeeds) {
@@ -1645,27 +1646,12 @@
         const unit = pm.format === "percent" ? "%" : (pm.unit || "");
         const meanStr = mean !== null ? `${mean.toFixed(dec)} ± ${std.toFixed(dec)}${unit} (n=${vals.length})` : "—";
         const expanded = ui.expandedSeedGroups.has(grpName);
-        const pct = mean !== null ? Math.min(100, Math.max(0, (mean / maxScore) * 100)) : 0;
         rowsHtml.push(`
           <tr class="sc-group-row" data-seed-group="${esc(grpName)}">
-            <td class="sc-diff-col">${expanded ? "▾" : "▸"}</td>
-            <td>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <span class="pill pill-planned mono">group</span>
-                <span>${esc(grpName)}</span>
-                <span class="pill pill-muted mono">${grpNodes.length} seeds</span>
-              </div>
-            </td>
-            <td>
-              <div class="sc-bar-wrap">
-                <div class="sc-bar-top mono"><b>${esc(meanStr)}</b></div>
-                <div class="sc-track"><div class="sc-fill" style="width:${pct.toFixed(1)}%;background:var(--indigo);"></div></div>
-              </div>
-            </td>
-            <td class="mono" style="color:var(--text-3);">${L("点击展开各 seed", "Click to expand")}</td>
-            <td><span class="pill pill-done">${L("多种子均值±标准差", "Multi-seed mean±std")}</span></td>
-          </tr>
-        `);
+            <td colspan="${colspan}">${expanded ? "▾" : "▸"} ${esc(grpName)}
+              <span class="pill pill-muted mono">${esc(L(`${grpNodes.length} 个种子`, `${grpNodes.length} seeds`))}</span>
+              ${L("多种子均值±标准差", "Multi-seed mean±std")} · ${esc(meanStr)}</td>
+          </tr>`);
         if (expanded) {
           for (const sn of grpNodes) rowsHtml.push(renderSingleRow(sn, true));
         }
@@ -1680,9 +1666,9 @@
         const t = comparabilityTier(n);
         if (hasTier0 && t !== prevTier) {
           if (t === 1) {
-            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="5" style="font-size:11px;color:var(--pill-queue-text);background:var(--amber-bg);padding:6px 10px;font-weight:600;">⚠️ ${L("以下为进行中 / 跨口径 / 局部或缺失口径记录 — 仅展示事实，不与上方同口径有效结果混排优胜", "In-flight, cross-protocol, local, or missing-metadata runs — facts only, not ranked against comparable full runs above")}</td></tr>`);
+            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="${colspan}" style="font-size:11px;color:var(--pill-queue-text);background:var(--amber-bg);padding:6px 10px;font-weight:600;">⚠️ ${L("以下为进行中 / 跨口径 / 局部或缺失口径记录 — 仅展示事实，不与上方同口径有效结果混排优胜", "In-flight, cross-protocol, local, or missing-metadata runs — facts only, not ranked against comparable full runs above")}</td></tr>`);
           } else if (t === 2) {
-            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="5" style="font-size:11px;color:var(--pill-fail-text);background:var(--rose-bg);padding:6px 10px;font-weight:600;">🪦 ${L("以下为已作废 / 已撤回记录 — 严禁引用或判胜负", "Invalidated / Withdrawn runs — excluded from comparisons")}</td></tr>`);
+            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="${colspan}" style="font-size:11px;color:var(--pill-fail-text);background:var(--rose-bg);padding:6px 10px;font-weight:600;">🪦 ${L("以下为已作废 / 已撤回记录 — 严禁引用或判胜负", "Invalidated / Withdrawn runs — excluded from comparisons")}</td></tr>`);
           }
         }
         prevTier = t;
@@ -1695,26 +1681,19 @@
       updatePinButton(btn);
       btn.onclick = e => { e.stopPropagation(); togglePin(btn.dataset.pinNode); };
     });
-    tbody.querySelectorAll(".sc-diff-cb").forEach((cb) => {
-      cb.addEventListener("click", (e) => e.stopPropagation());
-      cb.addEventListener("change", () => {
-        const nid = cb.dataset.diffNode;
-        if (cb.checked) {
-          const next = (ui.diffIds || []).filter((x) => x !== nid);
-          next.push(nid);
-          ui.diffIds = next.slice(-2);
-        } else {
-          ui.diffIds = (ui.diffIds || []).filter((x) => x !== nid);
-        }
-        renderCompareDiffPanel();
-        renderScorecard();
-        if (ui.diffIds.length === 2) {
-          const diffEl = $("compare-diff-panel") || $("compare-diff-slot");
-          if (diffEl && typeof diffEl.scrollIntoView === "function") {
-            diffEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          }
-        }
-      });
+    tbody.querySelectorAll("[data-wb-pin]").forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        ui.wbBaselineId = btn.dataset.wbPin;
+        refreshWorkbench();
+      };
+    });
+    tbody.querySelectorAll(".sc-diff-cb").forEach(cb => {
+      cb.onclick = e => e.stopPropagation();
+      cb.onchange = () => {
+        ui.wbSelectedIds = toggled(ui.wbSelectedIds, cb.dataset.diffNode);
+        refreshWorkbench();
+      };
     });
     tbody.querySelectorAll(".sc-group-row").forEach((tr) => {
       tr.addEventListener("click", () => {

@@ -443,6 +443,7 @@ class TestBrowserE2E(unittest.TestCase):
             self.assertGreaterEqual(cbs.count(), 2)
             cbs.nth(0).check()
             cbs.nth(1).check()
+            page.click("#wb-diff")
             page.wait_for_selector("#compare-charts-group #compare-diff-panel")
             self.assertIn("METRICS DIFF", page.locator("#compare-diff-panel").inner_text().upper())
             self.assertIsNone(cjk_re.search(page.locator("#view-compare").inner_text()), "Unexpected CJK in English Compare tab")

@@ -82,6 +82,10 @@ class TestFrontendAssetsAndExporter(unittest.TestCase):
             self.assertNotIn('href="/static/', html)
             self.assertNotIn('src="/static/', html)
             self.assertIn("window.__STATIC_SNAPSHOT__", html)
+            self.assertIn('id="wb-delta-svg"', html)
+            self.assertIn('id="wb-views"', html)
+            self.assertNotIn("compare-ablation-slot", html)
+            self.assertNotRegex(html, r'<(?:script|link) [^>]*(?:src|href)="https?://')
             self.assertIn("window.LT", html)
 
             # Legacy single-file project overrides (.experiments/static/styles.css & app.js) are honored
@@ -122,10 +126,27 @@ class TestAblationRendering(unittest.TestCase):
             const assert = require("node:assert/strict");
             global.window = global;
             global.document = {addEventListener() {}};
-            for (const mod of ["state", "i18n", "format", "handoff", "views/tree", "views/compare"]) {
+            for (const mod of ["state", "i18n", "format", "handoff", "overlays", "views/tree", "views/compare"]) {
                 require("./js/" + mod + ".js");
             }
             LT.ui.lang = "en";
+            const workbench = nodes => {
+                const elements = new Map();
+                const el = id => {
+                    if (!elements.has(id)) elements.set(id, {
+                        style: {}, classList: {toggle() {}, remove() {}}, setAttribute() {},
+                        querySelectorAll: () => [], querySelector: () => null, closest: () => ({}),
+                        contains: () => false, replaceChildren() {}, insertAdjacentHTML() {},
+                    });
+                    return elements.get(id);
+                };
+                global.document = {getElementById: el, querySelector: () => null};
+                LT.ui.payload = {nodes, adapter_meta: {secondary_metrics: [
+                    {key: "cost", label: "Cost", higher_is_better: false}]}};
+                LT.ui.scFilter = "all";
+                LT.renderScorecard();
+                return el;
+            };
             const render = (nodes, ablation, compact = false) => LT.renderAblationCardView(
                 {node_ids: nodes.map(n => n.id), ablation}, new Map(nodes.map(n => [n.id, n])), {compact});
         """
@@ -221,16 +242,15 @@ class TestAblationRendering(unittest.TestCase):
             LT.ui.lang = "zh";
             assert.match(render([a,b], spec), /N=3 均值/);
             LT.ui.lang = "en";
-            const slot = {querySelectorAll: () => [], querySelector: () => null};
-            global.document = {getElementById: id => id === "compare-ablation-slot" ? slot : null};
-            LT.ui.payload = {nodes: [a,b,c]};
-            LT.renderCohortBar();
-            queueMicrotask(() => {
-                assert.match(slot.innerHTML, /≈ Δ -1.1pp/);
-                assert.match(slot.innerHTML, /N=3 mean/);
-                assert.equal(slot.innerHTML.match(/ablation-delta-bar/g).length, 1);
-                assert.doesNotMatch(slot.innerHTML, /[\u3400-\u9fff]/);
-            });
+            a.is_baseline = true;
+            const el = workbench([a,b,c]);
+            for (const id of ["scorecard-body", "wb-delta-svg"]) {
+                assert.match(el(id).innerHTML, /≈.*-1.1pp/);
+                assert.match(el(id).innerHTML, /descriptive ±1 SD, not a significance test/);
+                assert.doesNotMatch(el(id).innerHTML, /[\u3400-\u9fff]/);
+            }
+            assert.match(el("scorecard-body").innerHTML, /N=3 mean/);
+            assert.equal(el("wb-delta-svg").innerHTML.match(/class="wb-bar /g).length, 1);
         """)
 
     def test_ablation_noise_units_and_inclusive_boundary(self):
@@ -686,7 +706,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertFalse(errors, errors)
             browser.close()
 
-    def test_ablation_slice_structured_factors_and_cohort_refresh(self):
+    def test_workbench_views_baseline_pin_multiselect_and_hover(self):
         payload = self._focus_payload()
         a, b, c, d, e, *others = payload["nodes"]
         a["hyperparams"] = {"cache": False, "size": 1, "fixed": 42}
@@ -696,125 +716,89 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
         e.update(control_id="A1", tier="raw", params=a["hyperparams"])
         others[1]["control_id"] = "B1"
         others[2].update(control_id="B1", tier="raw")
-        payload["nodes"].append({
-            **others[1], "id": "B4", "plain_name": "Cross-cohort", "control_id": "A1", "tier": "raw",
-            "params": {**a["hyperparams"], **{f"extra{i}": i for i in range(10)}},
-        })
         with sync_playwright() as pw:
             browser = _launch_browser(pw)
             errors = []
             page = self._focus_page(browser, errors, "dark", payload)
             page.click("#tab-btn-compare")
-            slot = page.locator("#compare-ablation-slot")
-            self.assertEqual(slot.locator("tbody tr").count(), 4)
-            self.assertIn("Control", slot.locator("tbody tr").first.inner_text())
-            header = slot.locator("thead").inner_text()
-            for label in ("cache", "size", "Δ vs Control"):
-                self.assertIn(label, header)
-            self.assertNotIn("fixed", header)
-            self.assertEqual(slot.locator("th.ablation-diff").evaluate("el => getComputedStyle(el).textAlign"), "left")
-            self.assertIn("✗", slot.locator('[data-open-node="A1"]').inner_text())
-            single = slot.locator('[data-open-node="A2"]')
-            for label in ("✓", "1-factor", "+20.0pp"):
-                self.assertIn(label, single.inner_text())
-            self.assertIn("+9", single.locator(".cmp-delta.neg").inner_text())
-            self.assertIn("2-factor", slot.locator('[data-open-node="A3"]').inner_text())
-            prose = slot.locator('[data-open-node="A4"]')
-            self.assertIn(d["config_diff"], prose.inner_text())
-            self.assertNotIn("factor", prose.inner_text())
-            self.assertEqual(prose.locator("b").count(), 0)
-            self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
+            self.assertEqual(page.locator("#compare-ablation-slot").count(), 0)
+            self.assertEqual(page.locator("#wb-delta-svg .wb-delta-row").count(), 4)
+            # Default Results view works cleanly without sparse param columns
+            self.assertNotIn("cache", page.locator("#scorecard-head").inner_text())
+            self.assertNotIn("unrec", page.locator("#wb-runs").inner_text())
+            # Arbitrary 3-run multi-select (no .slice(-2) cap) + Selected only
+            for nid in ("A1", "A2", "A3"):
+                page.locator(f'.sc-diff-cb[data-diff-node="{nid}"]').check()
+            self.assertIn("3 selected", page.locator("#wb-bar").inner_text())
+            self.assertTrue(page.locator("#wb-diff").is_disabled())
+            page.click("#wb-selected-only")
+            self.assertEqual(page.locator("#scorecard-body .sc-row").count(), 3)
+            self.assertEqual(page.locator(".sc-pt").count(), 3)
+            self.assertEqual(page.locator("#wb-delta-svg .wb-delta-row").count(), 3)
+            # Pin A2 as analysis baseline -> updates bar, delta chart, and table
+            page.locator('[data-wb-pin="A2"]').click()
+            self.assertIn("Run A2", page.locator("#wb-bar .wb-reference").inner_text())
+            # Hover CSS cross-highlight across row, scatter point, and delta bar
+            page.locator('#scorecard-body [data-wb-node="A3"]').hover()
+            self.assertGreaterEqual(page.locator('#scatter-svg .is-wb-hovered[data-wb-node="A3"]').count(), 1)
+            self.assertEqual(page.locator('#wb-delta-svg .is-wb-hovered[data-wb-node="A3"]').count(), 1)
+            # Exactly 2 selected enables Diff 2 Runs
+            page.click("#wb-selected-only")
+            page.locator('.sc-diff-cb[data-diff-node="A3"]').uncheck()
+            self.assertFalse(page.locator("#wb-diff").is_disabled())
+            page.click("#wb-diff")
+            page.wait_for_selector("#compare-diff-panel")
+            # Config Diff aligned matrix mode with shared strip & Show all fields
+            page.click('#wb-views [data-wb-view="config"]')
+            headers = page.locator("#scorecard-head").inner_text()
+            for lbl in ("cache", "size"):
+                self.assertIn(lbl, headers)
+            self.assertNotIn("fixed", headers)
+            # A4 omitted params, so Shared config must NOT falsely claim fixed is locked across all 4 rows
+            self.assertNotIn("Shared config", page.locator("#wb-config-info").inner_text())
+            self.assertIn("flip <b>flag</b>", page.locator('#scorecard-body [data-wb-node="A4"]').inner_text())
+            self.assertEqual(page.locator('#scorecard-body [data-wb-node="A4"] b').count(), 0)
+            page.click("#wb-all-config")
+            self.assertIn("fixed", page.locator("#scorecard-head").inner_text())
+            # Filtering to A1+A2 (both have size=1 and fixed=42) shows honest Shared config (2)
+            page.click("#wb-selected-only")
+            self.assertIn("Shared config (2)", page.locator("#wb-config-info").inner_text())
+            page.click("#wb-selected-only")
+            # Conditions view
+            page.click('#wb-views [data-wb-view="protocol"]')
+            self.assertIn("Cohort", page.locator("#scorecard-head").inner_text())
+            # Cohort switch resets out-of-cohort pinned baseline cleanly
             page.click('[data-cohort="B"]')
-            self.assertEqual(slot.inner_html(), "")
-            page.click("#btn-toggle-raw-runs")
-            self.assertEqual(slot.locator("tbody tr").count(), 3)
-            self.assertNotIn("factor", slot.locator("tbody").inner_text())
-            page.click('[data-cohort="all"]')
-            self.assertEqual(slot.locator("select").input_value(), "A1")
-            self.assertIn("Same", slot.locator('[data-open-node="A5"]').inner_text())
-            cross = slot.locator('[data-open-node="B4"]')
-            self.assertIn("Incomparable", cross.inner_text())
-            self.assertEqual(cross.locator(".ablation-factor-badge").inner_text(), "?10 unrec")
-            # cache + size + ten extras, including keys absent on the control.
-            self.assertEqual(slot.locator("thead th[title]").count(), 5)
-            slot.get_by_role("button", name="Show 7 more factors").click()
-            self.assertIn("extra9", slot.locator("thead").inner_text())
-            self.assertEqual(cross.locator(".cmp-delta.pos, .cmp-delta.neg").count(), 0)
-            self.assertEqual(cross.locator(".ablation-delta-bar").count(), 0)
-            page.evaluate("() => { LT.ui.lang = 'zh'; LT.renderScorecard(); }")
-            self.assertIn("单因子", single.inner_text())
-            self.assertIn("?10 未登记", cross.inner_text())
-            slot.locator("select").select_option("B1")
-            self.assertEqual(slot.locator("tbody tr").first.get_attribute("data-open-node"), "B1")
+            self.assertIn("reset to auto", page.locator("#wb-bar").inner_text())
+            self.assertNotRegex(page.locator("#view-compare").inner_text(), r"[\u3400-\u9fff]")
             self.assertFalse(errors, errors)
             browser.close()
 
-    def test_ablation_locked_keys_order_bars_and_folding(self):
+    def test_workbench_sparse_disjoint_config_and_xss(self):
         payload = self._focus_payload()
-        payload["adapter_meta"]["primary_metric"] = {"label": "Error", "higher_is_better": False}
-        payload["adapter_meta"]["secondary_metrics"].append({"key": "total", "label": "Total"})
-        a, b, c, d, e = payload["nodes"][:5]
-        fixed = {"cache": True, "seed": 42, "mode": "x" * 24, "note": "y" * 25,
-                 "dry": False, "limit": None, "scale": 1, "overflow": "<tag>"}
-        description = 'route <b>large</b> "only"'
-        a["params"] = {**fixed, "route": "base"}
-        for node in (b, c, d, e):
-            node.update(control_id="A1", params=dict(a["params"]))
-        b["params"].update({f"extra{i}": i for i in range(10)})
-        c["params"]["route"] = description
-        c["metrics"]["passed"] = 60.00001
-        d["metrics"]["passed"] = 50
-        e["metrics"]["passed"] = None
-        payload["nodes"].append({**b, "id": "A6", "dataset_hash": "different",
-                                 "params": {**b["params"], "route": description},
-                                 "metrics": {**b["metrics"], "passed": 5}})
-        a["dataset_hash"] = "original"
+        a, b, c = payload["nodes"][:3]
+        a.update(params={"arm": "E10_pure_large"}, config_diff="Pure large <script>bad()</script> baseline")
+        b.update(params={"step0_threshold": 0.35}, config_diff='Step0 <b>tau</b> = 0.35')
+        c.update(params={"winner": "B1", "mid_traj_mode": "dm_guided"}, config_diff="Pure 4B B1 policy")
+        payload["nodes"] = [a, b, c]
         with sync_playwright() as pw:
             browser = _launch_browser(pw)
             errors = []
             page = self._focus_page(browser, errors, "dark", payload)
-            page.set_viewport_size({"width": 1280, "height": 900})
             page.click("#tab-btn-compare")
-            slot = page.locator("#compare-ablation-slot")
-            headers = slot.locator("thead th")
-            core = ["Run", "Factors", "Error", "Δ vs Control", "Cost", "Total"]
-            initial = core + [f"extra{i}" for i in range(5)]
-            self.assertEqual(headers.all_text_contents(), initial)
-            self.assertTrue(headers.nth(3).evaluate(
-                "el => el.getBoundingClientRect().right <= el.closest('.ablation-scroll').getBoundingClientRect().right"))
-            rows = slot.locator("tbody tr")
-            self.assertEqual(rows.evaluate_all("els => els.map(el => el.dataset.openNode)"),
-                             ["A1", "A4", "A3", "A2", "A5", "A6"])
-            self.assertEqual(rows.first.locator("td").first.evaluate("el => getComputedStyle(el).position"), "sticky")
-            locked = slot.locator(".ablation-locked-bar")
-            for token in ("🔒", "Locked", "cache", "✓", "dry", "✗", "seed", "mode", "limit", "(+1)"):
-                self.assertIn(token, locked.inner_text())
-            self.assertIn("overflow", locked.locator('[title*="overflow"]').get_attribute("title"))
-            self.assertNotRegex(locked.inner_html(), r"extra|route|note|<tag>")
-            tiny = slot.locator('[data-open-node="A3"]')
-            self.assertIn("route", tiny.locator("td").nth(1).locator("span").get_attribute("title"))
-            self.assertIn("1-factor", tiny.inner_text())
-            self.assertEqual(tiny.locator("td").nth(3).locator(".cmp-delta.zero").inner_text(), "Δ 0pp")
-            self.assertEqual(slot.locator(".ablation-delta-bar").evaluate_all(
-                "bars => bars.map(b => [b.closest('tr').dataset.openNode, b.style.width])"),
-                [["A4", "50%"], ["A2", "100%"]])
-            # A6 changes only route among shared keys. The ten one-sided extras still get columns.
-            self.assertIn("?10 unrec", slot.locator('[data-open-node="A2"]').inner_text())
-            mixed = slot.locator('[data-open-node="A6"] td').nth(1).locator("span")
-            self.assertEqual(mixed.inner_text(), "🎯 1-factor · ?10")
-            self.assertIn("extra9", mixed.get_attribute("title"))
-            self.assertIn("route", mixed.get_attribute("title"))
-            self.assertNotIn(description, tiny.inner_text())
-            self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
-            slot.get_by_role("button", name="Show 5 more factors").click()
-            self.assertEqual(headers.all_text_contents(), core + [f"extra{i}" for i in range(10)])
-            slot.get_by_role("button", name="Show long keys (1)").click()
-            self.assertEqual(headers.last.inner_text(), "route")
-            self.assertEqual(tiny.locator("td").last.get_attribute("title"), description)
-            self.assertEqual(tiny.locator("b").count(), 0)
-            self.assertNotRegex(slot.inner_html(), r"[\u3400-\u9fff]")
-            page.evaluate("() => { LT.ui.projectEpoch++; LT.renderScorecard(); }")
-            self.assertEqual(headers.all_text_contents(), initial)
+            # Default Results view has zero sparse param noise
+            res_txt = page.locator("#wb-runs").inner_text()
+            self.assertNotIn("unrec", res_txt)
+            self.assertNotIn("step0_threshold", res_txt)
+            # Config Diff switches cleanly to recorded config list + config_diff fallback
+            page.click('#wb-views [data-wb-view="config"]')
+            self.assertIn("Not enough shared config fields", page.locator("#wb-config-info").inner_text())
+            cfg_body = page.locator("#scorecard-body")
+            for token in ("arm = E10_pure_large", "step0_threshold = 0.35", "winner = B1", "mid_traj_mode = dm_guided",
+                          "Pure large <script>bad()</script> baseline", "Step0 <b>tau</b> = 0.35", "Pure 4B B1 policy"):
+                self.assertIn(token, cfg_body.inner_text())
+            self.assertEqual(cfg_body.locator("script, b").count(), 0)
+            self.assertNotRegex(page.locator("#view-compare").inner_text(), r"[\u3400-\u9fff]")
             self.assertFalse(errors, errors)
             browser.close()
 
@@ -881,7 +865,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                 self.assertEqual(page.evaluate("LT.ui.compareCohorts"), ["A", "B"])
                 page.click("#btn-scatter-pareto-only")
                 self.assertEqual(points.count(), 5)
-                self.assertEqual(page.locator("#scatter-svg polyline").count(), 1)
+                self.assertEqual(page.locator("#scatter-svg polyline").count(), 0)
                 page.click("#btn-scatter-pareto-only")
                 page.click("#btn-scatter-picker")
                 page.click('[data-picker-act="frontier"]')
@@ -1706,6 +1690,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         # Live 2-Run Paired Item Diff + Fact Seal table + out-of-order response protection
                         page.locator('.sc-diff-cb[data-diff-node="M_BASE"]').check()
                         page.locator('.sc-diff-cb[data-diff-node="M_CAND"]').check()
+                        page.click("#wb-diff")
                         page.wait_for_selector("#paired-diff-slot .paired-diff-head", timeout=5000)
                         pd_txt = page.locator("#paired-diff-slot").inner_text()
                         self.assertIn("McNemar exact", pd_txt)
@@ -1790,6 +1775,7 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         page2.click("#tab-btn-compare")
                         page2.locator('.sc-diff-cb[data-diff-node="M_BASE"]').check()
                         page2.locator('.sc-diff-cb[data-diff-node="M_CAND"]').check()
+                        page2.click("#wb-diff")
                         page2.wait_for_selector("#compare-diff-panel")
                         self.assertEqual(page2.locator("#paired-diff-slot").count(), 0)
                         self.assertEqual(snap_net, [])

@@ -11,7 +11,7 @@ window.LT = window.LT || {};
     tab_labels: {
       overview: "🧭 Onboarding",
       tree: "🌳 Branch Tree",
-      compare: "📊 Compare",
+      compare: "🧪 Experiments",
       ops: "🖥️ Ops & Graveyard",
     },
     primary_metric: {
@@ -105,7 +105,7 @@ window.LT = window.LT || {};
     scSort: "primary",
     scGroupSeeds: false,
     expandedSeedGroups: new Set(),
-    diffIds: [],
+    ...workbenchDefaults(0),
     memoryTab: "beliefs", // "beliefs" | "recall" | "reflect"
     memoryQuery: "",
     selectedNodeId: null,
@@ -224,7 +224,8 @@ window.LT = window.LT || {};
     return {
       ...DEFAULT_META,
       ...raw,
-      tab_labels: { ...DEFAULT_META.tab_labels, ...(raw.tab_labels || {}) },
+      tab_labels: { ...DEFAULT_META.tab_labels, ...(raw.tab_labels || {}),
+        compare: LT.L("🧪 实验工作台", DEFAULT_META.tab_labels.compare) },
       primary_metric: mergedPm,
       secondary_metrics: Array.isArray(raw.secondary_metrics) ? raw.secondary_metrics : DEFAULT_META.secondary_metrics,
     };
@@ -446,6 +447,15 @@ window.LT = window.LT || {};
     return `/p/${encodeURIComponent(slug)}${ep}`;
   }
 
+  // Unlike scatter preferences, analysis choices live only for this project epoch.
+  function workbenchDefaults(epoch) {
+    return {
+      wbEpoch: epoch, wbSelectedIds: [], wbBaselineId: null, wbBaselineReset: false,
+      wbDeltaMetric: null, wbTableView: "results", wbSelectedOnly: false,
+      wbShowAllConfig: false, diffIds: [],
+    };
+  }
+
   function scatterDefaults() {
     return {
       compareCohort: "all", compareCohorts: [], cohortMultiMode: false, cohortUserExplicit: false,
@@ -464,7 +474,7 @@ window.LT = window.LT || {};
   }
 
   function loadScatterPrefsForActiveProject() {
-    Object.assign(ui, scatterDefaults());
+    Object.assign(ui, scatterDefaults(), workbenchDefaults(ui.projectEpoch));
     try {
       const p = JSON.parse(localStorage.getItem(scatterPrefsStorageKey()));
       if (!p || ![p.cohorts, p.pinnedIds, p.hiddenIds].every(a => Array.isArray(a) && a.every(v => typeof v === "string"))
@@ -493,7 +503,7 @@ window.LT = window.LT || {};
   }
 
   Object.assign(LT, {
-    scatterDefaults, setCompareCohorts, scatterPrefsStorageKey, loadScatterPrefsForActiveProject,
+    workbenchDefaults, scatterDefaults, setCompareCohorts, scatterPrefsStorageKey, loadScatterPrefsForActiveProject,
     saveScatterPrefsForActiveProject, clearScatterPrefsForActiveProject,
     editModeStorageKey, initEditModeFromUrlAndStorage, isReadOnlyUi, canEditUi, parseInitialProjectSlug, apiUrl,
     initViewModeFromUrlAndStorage, isHumanMode, isHarnessMode,

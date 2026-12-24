@@ -1,4 +1,4 @@
-/* ---------- TAB 2: METRICS COMPARE ---------- */
+/* ---------- TAB 2: EXPERIMENTS ---------- */
 .panel {
   background: var(--bg-elev);
   border: 1px solid var(--border);
@@ -18,10 +18,37 @@
 .panel-title { font-size: 13.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
 .panel-hint { font-size: 11.5px; color: var(--text-3); font-weight: 400; }
 .panel-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.compare-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 16px; }
-
-
-@media (max-width: 1100px) { .compare-grid { grid-template-columns: 1fr; } }
+#compare-diff-slot:empty { display: none; }
+.wb-bar-controls {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px;
+  color: var(--text-2); font-size: 12px; padding: 0 4px;
+}
+.wb-bar-controls strong, .wb-reference { color: var(--text); overflow-wrap: anywhere; }
+.wb-bar-controls .panel-controls { margin-left: auto; }
+.wb-bar-controls button:disabled { cursor: default; opacity: .48; }
+.wb-charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+#compare-charts-group :is(.panel-title, .seg) { flex-wrap: wrap; max-width: 100%; }
+#compare-charts-group .seg button { overflow-wrap: anywhere; }
+#wb-delta-panel { display: flex; flex-direction: column; min-width: 0; }
+.wb-delta-scroll { overflow: auto; max-height: 460px; padding: 8px 12px; }
+#wb-delta-svg { display: block; width: 100%; min-width: 460px; font-size: 12px; }
+.wb-delta-row { cursor: pointer; }
+.wb-delta-row .pos { fill: var(--emerald); }
+.wb-delta-row .neg { fill: var(--rose); }
+.wb-delta-row .zero { fill: var(--text-3); }
+.wb-delta-row .raw { fill: var(--sky); }
+.wb-delta-row.is-wb-base .wb-row-bg { fill: var(--emerald-bg); }
+.wb-delta-row.is-wb-selected .wb-row-bg { fill: var(--sky-bg); }
+.wb-delta-row:is(.is-wb-hovered, :focus-visible) .wb-row-bg { fill: var(--sky-border); }
+.sc-pt .wb-point-label { display: none; pointer-events: none; }
+.sc-pt:is(.is-wb-selected, .is-wb-hovered, .is-wb-base, :focus-visible) .wb-point-label { display: inline; }
+.sc-pt:is(.is-wb-selected, .is-wb-hovered) > circle:first-child { stroke: var(--sky); stroke-width: 1.5; }
+.sc-pt.is-wb-hovered > circle:first-child { fill: var(--sky-bg); stroke-width: 3; }
+@media (max-width: 1000px) {
+  .wb-charts-grid { grid-template-columns: minmax(0, 1fr); }
+  .wb-bar-controls .panel-controls { margin-left: 0; }
+  .wb-delta-scroll { max-height: 340px; }
+}
 
 .seg {
   display: inline-flex;
@@ -88,11 +115,6 @@
 .sc-row:hover { background: rgba(56, 189, 248, 0.06); }
 .sc-row.is-selected { background: rgba(56, 189, 248, 0.11); }
 .sc-row.is-grave td { opacity: 0.68; }
-.sc-bar-wrap { display: flex; flex-direction: column; gap: 4px; min-width: 152px; }
-.sc-bar-top { display: flex; align-items: baseline; justify-content: space-between; gap: 3px 8px; flex-wrap: wrap; }
-.sc-track { position: relative; height: 6px; background: rgba(148, 163, 184, 0.13); border-radius: 99px; }
-.sc-fill { height: 100%; border-radius: 99px; }
-.sc-base-tick { position: absolute; top: -2px; bottom: -2px; width: 1.5px; background: var(--emerald); opacity: 0.85; }
 .metric-delta { font-size: 10.5px; font-weight: 600; }
 .metric-delta.pos { color: var(--emerald); }
 .metric-delta.neg { color: var(--rose); }

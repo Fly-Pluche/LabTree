@@ -1,29 +1,4 @@
 /* ---------- Controlled Experimental Comparison Tables & Rich Scientific Details ---------- */
-#compare-ablation-slot:empty { display: none; }
-#compare-ablation-slot .panel-title {
-  flex-wrap: wrap;
-  overflow-wrap: anywhere;
-}
-#compare-ablation-slot .panel-controls { min-width: 0; }
-#compare-ablation-slot select, .ablation-toggle {
-  max-width: 100%;
-  padding: 4px 8px;
-  font-size: 12px;
-  color: var(--text-strong);
-  background: var(--surface-sub);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-}
-.ablation-toggle {
-  color: var(--text-2);
-  font-size: 11px;
-  cursor: pointer;
-}
-.ablation-toggle:hover, .ablation-toggle[aria-expanded="true"] {
-  color: var(--pill-run-text);
-  background: var(--sky-bg);
-  border-color: var(--sky-border);
-}
 .ablation-locked-bar {
   display: flex;
   flex-wrap: wrap;
@@ -659,20 +634,6 @@
   color: var(--text-3);
   font-weight: 500;
 }
-.sc-delta-wrap {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.sc-delta-ref {
-  font-size: 9.5px;
-  color: var(--text-3);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
 /* Node Inspector: Stat Grid, Breakdown Mini-Bars, Failure Modes, Artifacts */
 .stat-grid {
   display: grid;
@@ -837,6 +798,35 @@
   border-color: var(--sky-border);
 }
 
+
+/* Experiments: shared run rows and config details */
+.wb-note, .wb-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+.wb-note { padding: 10px 16px; color: var(--text-2); font-size: 12px; gap: 12px; }
+.wb-note summary { cursor: pointer; }
+.wb-note details[open] summary { margin-bottom: 6px; }
+.wb-chip {
+  display: inline-block; font-size: 11px; color: var(--text-2); background: var(--surface-sub);
+  padding: 2px 6px; border: 1px solid var(--border); border-radius: 5px; overflow-wrap: anywhere;
+}
+#wb-runs .wb-pin-col { width: 32px; text-align: center; padding: 0 3px; }
+.wb-pin, #wb-sort-primary { font: inherit; color: inherit; background: transparent; border: none; cursor: pointer; padding: 0; }
+.wb-pin { color: var(--text-3); font-size: 17px; width: 26px; height: 26px; }
+.wb-pin:hover, #wb-sort-primary:hover { color: var(--sky); }
+#wb-runs .wb-name { position: sticky; left: 0; min-width: 160px; max-width: 240px; background: var(--bg-elev); }
+#wb-runs th.wb-name { z-index: 3; }
+#wb-runs td.wb-name { z-index: 1; }
+#wb-runs td { overflow-wrap: anywhere; }
+#wb-runs th { max-width: 250px; overflow: hidden; text-overflow: ellipsis; }
+#wb-runs td[title] { max-width: 300px; }
+#wb-runs .sc-row.is-wb-base { background: var(--emerald-bg); }
+#wb-runs .sc-row.is-wb-selected { background: var(--sky-bg); }
+#wb-runs .sc-row.is-wb-hovered { background: var(--sky-border); }
+#wb-runs .is-wb-hovered .wb-name { color: var(--pill-run-text); }
+#wb-runs .ablation-change { color: var(--pill-run-text); background: var(--sky-bg); font-weight: 600; }
+.wb-score, .wb-score + td, .wb-score ~ .mono { white-space: nowrap; }
+.wb-micro { display: block; height: 4px; border-radius: 4px; margin-top: 4px; }
+.wb-micro.pos { background: var(--emerald); }
+.wb-micro.neg { background: var(--rose); }
 
 /* 2-Run Side-by-Side Diff */
 .sc-diff-col { width: 28px; text-align: center; padding-left: 8px !important; padding-right: 4px !important; }

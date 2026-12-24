@@ -166,9 +166,9 @@
     const grBtn = $("btn-scatter-grave");
     if (grBtn) grBtn.textContent = L("含已作废", "Show Graveyard");
     const cardTitle = $("scorecard-title");
-    if (cardTitle) cardTitle.textContent = L("视觉记分卡", "Visual Scorecard");
+    if (cardTitle) cardTitle.textContent = L("实验记录", "Runs");
     const cardHint = $("scorecard-hint");
-    if (cardHint) cardHint.textContent = L("勾选 2 行做 Diff · 点击行下钻详情", "Check 2 runs to diff · click row to inspect");
+    if (cardHint) cardHint.textContent = L("点击行查看详情", "Click a row to inspect");
     if (ui.payload) LT.renderAll();
   }
 
