@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .schema import COMPARISON_FIELDS, comparison_metadata
 from .store import CockpitStore, ValidationError
 
 _ID_CANDIDATES = ("id", "run_id", "node_id", "exp_id", "name", "run")
@@ -22,6 +23,7 @@ _COMMIT_CANDIDATES = ("git_commit", "commit", "sha")
 _COMMAND_CANDIDATES = ("command", "cmd")
 _PARAM_PREFIXES = ("param.", "params.", "hp.", "hparam.", "cfg.", "config.")
 _METRIC_PREFIXES = ("metric.", "metrics.", "eval.", "val_", "test_", "train_")
+_RUN_FIELDS = frozenset((*COMPARISON_FIELDS, "is_baseline", "config_diff", "params", "hyperparams"))
 _RESERVED_META = frozenset(
     _ID_CANDIDATES
     + _STATUS_CANDIDATES
@@ -34,7 +36,7 @@ _RESERVED_META = frozenset(
     + _COMMIT_CANDIDATES
     + _COMMAND_CANDIDATES
     + ("timestamp", "created_at", "updated_at", "stage", "parents", "caveats")
-)
+) | _RUN_FIELDS
 
 
 def _coerce_scalar(raw: Any) -> Any:
@@ -55,6 +57,43 @@ def _coerce_scalar(raw: Any) -> Any:
         return float(s)
     except ValueError:
         return s
+
+
+def _decode_object(value: Any) -> Any:
+    """Allow JSON objects in CSV cells, keeping plain text budgets intact."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        try:
+            return json.loads(value)
+        except ValueError:
+            pass
+    return value
+
+
+def _run_fields(row: dict[str, Any], *, mapped: set[str] | None = None) -> dict[str, Any]:
+    """Read declared comparison inputs separately from automatically detected metrics."""
+    raw = {
+        k.lower(): v for k, v in row.items()
+        if k.lower() in _RUN_FIELDS and not (mapped and k in mapped)
+        and v is not None and not (isinstance(v, str) and not v.strip())
+    }
+    if "sample_size" in raw:
+        raw["sample_size"] = _coerce_scalar(raw["sample_size"])
+    if "budget" in raw:
+        raw["budget"] = _decode_object(raw["budget"])
+    out = comparison_metadata(raw)
+    if isinstance(raw.get("config_diff"), str):
+        out["config_diff"] = raw["config_diff"].strip()
+    baseline = _coerce_scalar(raw.get("is_baseline"))
+    if isinstance(baseline, (bool, int)) and baseline in (0, 1):
+        out["is_baseline"] = bool(baseline)
+    for alias in ("hyperparams", "params"):
+        params = _decode_object(raw.get(alias))
+        if isinstance(params, dict):
+            out.setdefault("params", {}).update({
+                str(k): v if isinstance(v, (dict, list)) else _coerce_scalar(v)
+                for k, v in params.items() if v is not None
+            })
+    return out
 
 
 def parse_simple_yaml(text: str) -> Any:
@@ -153,21 +192,16 @@ def _row_to_run_record(
         rid = f"{default_prefix}_{row_idx:03d}"
 
     metrics: dict[str, Any] = {}
-    params: dict[str, Any] = {}
-
     if isinstance(row.get("metrics"), dict):
         for mk, mv in row["metrics"].items():
             val = _coerce_scalar(mv)
             if val is not None:
                 metrics[str(mk)] = val
-    raw_p = row.get("params") if isinstance(row.get("params"), dict) else row.get("hyperparams")
-    if isinstance(raw_p, dict):
-        for pk, pv in raw_p.items():
-            if pv is not None:
-                params[str(pk)] = _coerce_scalar(pv)
-
     explicit_m = set(metric_cols or [])
     explicit_p = set(param_cols or [])
+    mapped = (used_meta | explicit_m | explicit_p) - {"params", "hyperparams"}
+    fields = _run_fields(row, mapped=mapped)
+    params = fields.pop("params", {})
 
     for k, raw_v in row.items():
         if k in used_meta or k in ("metrics", "params", "hyperparams"):
@@ -196,6 +230,7 @@ def _row_to_run_record(
             params[k] = val
 
     rec: dict[str, Any] = {
+        **fields,
         "id": rid,
         "status": str(row.get(c_status) or "completed").strip() if c_status else "completed",
         "metrics": metrics,
@@ -285,14 +320,19 @@ def _parse_hydra_dir(root: Path, hydra_dirs: list[Path], *, default_branch: str 
                             params[ok.lstrip("+~").strip()] = _coerce_scalar(ov.strip())
 
         metrics: dict[str, Any] = {}
+        fields: dict[str, Any] = {}
         for mname in ("metrics.json", "summary.json", "results.json", "eval_summary.json"):
             mf = run_dir / mname
             if mf.is_file():
                 try:
                     mobj = json.loads(mf.read_text(encoding="utf-8", errors="ignore"))
                     if isinstance(mobj, dict):
+                        fields = _run_fields(mobj)
+                        params = {**fields.pop("params", {}), **params}
                         src_m = mobj.get("metrics") if isinstance(mobj.get("metrics"), dict) else mobj
                         for mk, mv in src_m.items():
+                            if src_m is mobj and mk.lower() in _RUN_FIELDS:
+                                continue
                             if isinstance(mv, (int, float)) and not isinstance(mv, bool):
                                 metrics[str(mk)] = mv
                 except (OSError, json.JSONDecodeError):
@@ -301,6 +341,7 @@ def _parse_hydra_dir(root: Path, hydra_dirs: list[Path], *, default_branch: str 
 
         rel_id = str(run_dir.relative_to(root)).replace("/", "_").strip("._-") or f"hydra_{idx:03d}"
         rec: dict[str, Any] = {
+            **fields,
             "id": f"hydra_{rel_id}" if rel_id.isdigit() else rel_id,
             "title": " ".join(overrides[:3]) if overrides else rel_id,
             "plain_name": " ".join(overrides[:2])[:48] if overrides else rel_id,

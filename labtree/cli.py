@@ -347,6 +347,11 @@ def build_parser() -> argparse.ArgumentParser:
     run_log_common.add_argument("--short-label", default=None, help="Short pill label (<=28 chars)")
     run_log_common.add_argument("--cohort", default=None, help="Comparison cohort slice for Compare tab & Pareto scatter")
     run_log_common.add_argument("--control-id", default=None, help="Paired baseline/control node ID")
+    run_log_common.add_argument("--eval-method", help="Evaluation protocol used for this run")
+    run_log_common.add_argument("--eval-mode", help="Evaluation environment, e.g. real or simulated")
+    run_log_common.add_argument("--eval-scope", help="Evaluation scope, e.g. full or local")
+    run_log_common.add_argument("--budget", help="Fixed evaluation budget, excluding actual spend")
+    run_log_common.add_argument("--sample-size", type=int, help="Number of evaluation samples")
     run_log_common.add_argument("--pivot-badge", default=None, help="Causality / highlight badge")
     run_log_common.add_argument("--hypothesis", default=None, help="Experiment hypothesis")
     run_log_common.add_argument("--config-diff", default=None, help="Key config diff vs baseline")
@@ -720,6 +725,7 @@ def _execute_log_run(args: argparse.Namespace, store: CockpitStore, as_json: boo
     for field in (
         "title", "plain_name", "short_label", "notes", "seed", "group", "external_url",
         "parents", "stage", "stage_label", "cohort", "control_id", "pivot_badge",
+        "eval_method", "eval_mode", "eval_scope", "budget", "sample_size",
         "hypothesis", "config_diff", "caveats", "artifacts", "session_id",
         "tier", "dataset_path", "item_results_path", "parent_ids", "expected_branch_rev",
     ):

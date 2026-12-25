@@ -28,6 +28,28 @@ class TestLabTreeMCPServer(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_run_declares_and_forwards_comparison_fields(self) -> None:
+        server = LabTreeMCPServer(self.tmp)
+        fields = dict(
+            cohort="D01", control_id="B1", config_diff="增加预算", is_baseline=False,
+            eval_method="pass@1", eval_mode="real", eval_scope="full", sample_size=12,
+            budget={"tokens": 128}, params={"temperature": 0},
+        )
+        run = next(t for t in server.tools if t["name"] == "labtree_run")
+        props = run["inputSchema"]["properties"]
+        self.assertFalse(fields.keys() - props.keys())
+        self.assertEqual(props["config_diff"]["type"], "string")
+        result = server.call_tool("labtree_run", {"action": "log", "id": "cmp", **fields})
+        self.assertFalse(result["isError"], result)
+        node = result["structuredContent"]["node"]
+        self.assertEqual({k: node[k] for k in fields}, fields)
+        result = server.call_tool("labtree_run", {"action": "update", "id": "cmp",
+                                  "sample_size": 24, "extra": {"budget": {"tokens": 256}}})
+        self.assertFalse(result["isError"], result)
+        updated = next(n for n in CockpitStore(self.tmp).read_state()["nodes"] if n["id"] == "cmp")
+        self.assertEqual(updated["sample_size"], 24)
+        self.assertEqual(updated["budget"], {"tokens": 256})
+
     def test_directives_and_branch_revisions(self):
         srv = LabTreeMCPServer(self.tmp)
         self.assertEqual(len(srv.tools), 7)

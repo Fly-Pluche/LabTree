@@ -166,6 +166,12 @@ class TestSchemaAndStore(unittest.TestCase):
                 state = migrate_v3_to_v4({"branches": [{"id": "b", "ablation": spec}]})
                 self.assertNotIn("ablation", state["branches"][0])
 
+    def test_node_patch_preserves_numeric_evaluation_metadata(self) -> None:
+        self.store.log_run({"id": "trial", "status": "running"})
+        self.store.update_node({"action": "update", "id": "trial", "sample_size": 30, "budget": {"gpu": 1}})
+        n = next(n for n in self.store.read_state()["nodes"] if n["id"] == "trial")
+        self.assertEqual((n["sample_size"], n["budget"]), (30, {"gpu": 1}))
+
     def test_branch_crud_cas_and_cycle_guard(self) -> None:
         r1 = self.store.create_branch({
             "id": "br_child",

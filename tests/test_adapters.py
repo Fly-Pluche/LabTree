@@ -188,6 +188,56 @@ class TestAdapters(unittest.TestCase):
         self.assertEqual(parsed["ghost_queues"][0]["id"], "q_ghost")
         self.assertEqual(parsed["ghost_queues"][0]["status"], "paused")
 
+    def test_local_json_comparison_fields_on_adoption(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = CockpitStore(root / ".experiments", adapter=LocalJsonAdapter(base_dir=root / ".experiments"))
+            fields = dict(
+                cohort="D01", config_diff="增加预算", params={"lr": 0.1}, eval_mode="real",
+                eval_scope="full", eval_method="pass@1", budget={"tokens": 256}, sample_size=20,
+            )
+            for name in ("single", "batch"):
+                run_dir = root / "runs" / name
+                run_dir.mkdir(parents=True)
+                extra = {"is_baseline": True} if name == "batch" else {"control_id": "batch"}
+                (run_dir / "summary.json").write_text(json.dumps({"score": 0.75, **fields, **extra}))
+            live = store.refresh_remote()["data"]
+            self.assertEqual(len(live["discovered_nodes"]), 2)
+            self.assertEqual(live["discovered_nodes"][0]["metrics"], {"score": 0.75})
+            store.update_node({"id": "single", "action": "adopt_discovered", "cohort": "D02"})
+            self.assertEqual(store.adopt_all_discovered({})["adopted_ids"], ["batch"])
+            state = store.read_state()
+            nodes = {n["id"]: n for n in state["nodes"]}
+            self.assertEqual(nodes["single"]["control_id"], "batch")
+            self.assertEqual({k: nodes["single"][k] for k in fields}, {**fields, "cohort": "D02"})
+            self.assertEqual({k: nodes["batch"][k] for k in fields}, fields)
+            self.assertTrue(nodes["batch"]["is_baseline"])
+            self.assertEqual(state["north_star"]["baseline_id"], "batch")
+
+    def test_local_json_live_fills_missing_comparison_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = CockpitStore(root / ".experiments", adapter=LocalJsonAdapter(base_dir=root / ".experiments"))
+            store.log_run({"id": "base", "is_baseline": True, "metrics": {"score": 0.5}})
+            store.log_run({"id": "trial", "status": "running", "cohort": "local"})
+            for name in ("base", "trial"):
+                run_dir = root / "runs" / name
+                run_dir.mkdir(parents=True)
+                (run_dir / "summary.json").write_text(json.dumps({
+                    "score": 0.75, "control_id": "base", "cohort": "from_summary", "is_baseline": True,
+                    "params": {"k": 3}, "budget": 25, "sample_size": 10, "config_diff": "增加检索",
+                }))
+            nodes = {n["id"]: n for n in store.refresh_remote()["data"]["nodes"]}
+            self.assertEqual(nodes["trial"]["metrics"], {"score": 0.75})
+            self.assertEqual(nodes["trial"]["cohort"], "local")
+            self.assertEqual(nodes["trial"]["control_id"], "base")
+            self.assertEqual(nodes["trial"]["params"], {"k": 3})
+            self.assertEqual(nodes["trial"]["sample_size"], 10)
+            self.assertFalse(nodes["trial"]["is_baseline"])
+            self.assertTrue(nodes["base"]["is_baseline"])
+            self.assertNotIn("sample_size", nodes["base"])
+            self.assertEqual(nodes["base"]["metrics"], {"score": 0.5})
+
     def test_local_json_adapter_example_and_ledger_hints(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="labtree-test-local-"))
         try:

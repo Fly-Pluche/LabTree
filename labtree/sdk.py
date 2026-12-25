@@ -140,6 +140,14 @@ def log_run(
     parents: list[str] | None = None,
     stage: str | None = None,
     is_baseline: bool | None = None,
+    control_id: str | None = None,
+    cohort: str | None = None,
+    config_diff: str | None = None,
+    eval_method: str | None = None,
+    eval_mode: str | None = None,
+    eval_scope: str | None = None,
+    budget: dict[str, Any] | str | int | float | None = None,
+    sample_size: int | float | None = None,
     hypothesis: str | None = None,
     pivot_badge: str | None = None,
     dir: str | Path | None = None,
@@ -163,6 +171,9 @@ def log_run(
         title=title, plain_name=plain_name, notes=notes, caveats=caveats, seed=seed,
         group=group, external_url=external_url, command=command, git_commit=git_commit,
         git_dirty=git_dirty, parents=parents, stage=stage, is_baseline=is_baseline,
+        control_id=control_id, cohort=cohort, config_diff=config_diff,
+        eval_method=eval_method, eval_mode=eval_mode, eval_scope=eval_scope,
+        budget=budget, sample_size=sample_size,
         hypothesis=hypothesis, pivot_badge=pivot_badge, session_id=session_id, expected_rev=expected_rev,
     )
     return store.log_run({**fingerprint, **body}, include_data=False)
@@ -209,6 +220,15 @@ class RunContext:
         command: str | None = None,
         parents: list[str] | None = None,
         stage: str | None = None,
+        is_baseline: bool | None = None,
+        control_id: str | None = None,
+        cohort: str | None = None,
+        config_diff: str | None = None,
+        eval_method: str | None = None,
+        eval_mode: str | None = None,
+        eval_scope: str | None = None,
+        budget: dict[str, Any] | str | int | float | None = None,
+        sample_size: int | float | None = None,
         hypothesis: str | None = None,
         dir: str | Path | None = None,
         session_id: str | None = None,
@@ -233,6 +253,15 @@ class RunContext:
         self.command = command if command is not None else _default_command_str()
         self.parents = list(parents) if parents else None
         self.stage = stage
+        self.is_baseline = is_baseline
+        self.control_id = control_id
+        self.cohort = cohort
+        self.config_diff = config_diff
+        self.eval_method = eval_method
+        self.eval_mode = eval_mode
+        self.eval_scope = eval_scope
+        self.budget = budget
+        self.sample_size = sample_size
         self.hypothesis = hypothesis
         self.dir = dir
         self.session_id = session_id
@@ -315,6 +344,10 @@ class RunContext:
             git_dirty=self.git_dirty,
             parents=self.parents,
             stage=self.stage,
+            is_baseline=self.is_baseline, control_id=self.control_id,
+            cohort=self.cohort, config_diff=self.config_diff,
+            eval_method=self.eval_method, eval_mode=self.eval_mode, eval_scope=self.eval_scope,
+            budget=self.budget, sample_size=self.sample_size,
             hypothesis=self.hypothesis,
             session_id=self.session_id,
         )
@@ -349,6 +382,15 @@ def run(
     command: str | None = None,
     parents: list[str] | None = None,
     stage: str | None = None,
+    is_baseline: bool | None = None,
+    control_id: str | None = None,
+    cohort: str | None = None,
+    config_diff: str | None = None,
+    eval_method: str | None = None,
+    eval_mode: str | None = None,
+    eval_scope: str | None = None,
+    budget: dict[str, Any] | str | int | float | None = None,
+    sample_size: int | float | None = None,
     hypothesis: str | None = None,
     dir: str | Path | None = None,
     session_id: str | None = None,
@@ -373,6 +415,9 @@ def run(
         command=command,
         parents=parents,
         stage=stage,
+        is_baseline=is_baseline, control_id=control_id, cohort=cohort, config_diff=config_diff,
+        eval_method=eval_method, eval_mode=eval_mode, eval_scope=eval_scope,
+        budget=budget, sample_size=sample_size,
         hypothesis=hypothesis,
         dir=dir,
         session_id=session_id,

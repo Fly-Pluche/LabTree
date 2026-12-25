@@ -48,6 +48,8 @@ labtree init --dir /path/to/repo --project <Name> \
 ```
 `labtree init` defaults to `--detail-level lite` for new projects. Choose `--detail-level full` for ongoing presentation updates. Existing projects without `detail_level` in `project.json` retain `full`. For read-only remote clusters, select `--adapter ssh_readonly` (see [references/adapter-and-sync-guide.md](references/adapter-and-sync-guide.md)).
 
+Both modes open a live project summary by default, even without runs. Set the primary metric and its direction once. Let the UI derive the tables from logged runs. Reserve `overview.decision_board` for curated comparisons or approved reports.
+
 ### 3. Log or Batch-Import Runs & Structure Branches
 - **Batch import** existing CSV/JSONL/summary.json/Hydra `multirun/` outputs:
   ```bash
@@ -91,11 +93,12 @@ Whenever `.experiments/state.json` exists, agents (Codex, Claude Code, Cursor, A
    - CLI: `labtree session claim --session-id "<Agent>:<id>" --branch <bid> --intent "..."`
    - MCP: `labtree_claim(action="claim", session_id="...", branch_ids=[...])`
 3. **Track Runs and Keep the Cockpit Current**:
-   - **Both modes** — scripts log raw metrics at 0 LLM tokens via local `auto_ingest` from `runs/*/summary.json` or `labtree.log_run(...)`. `labtree log` / `labtree_run(action="log")` creates missing branches and maintains `north_star.active_node_id`. Track the following automatically:
-     - Every real/aborted run as a node: `labtree log --branch <bid> ...` / `labtree node invalidate ...` / MCP `labtree_run`.
+   - **Both modes** — log every completed or aborted run once using the SDK, enabled auto-adoption, `labtree log` or `labtree_run(action="log")`. Reuse the run ID for updates. Invalidate bad results with `labtree node invalidate`. Check the compact receipt.
+     - Record raw metrics, evaluation conditions, budget, `cohort`, explicit `control_id`, and a plain sentence in `config_diff`. Include matching `params` keys on both arms, including disabled modules. Attribute a change to one module only under matched conditions. Treat combined changes as a bundle and flag missing evidence.
+     - The dashboard computes deltas from completed runs. Skip full-table reads, model calls and report rewrites. Update the delivery snapshot only after confirmation.
      - Branch changes & concise findings: `labtree branch create|update|add-finding` / MCP `labtree_branch` (`list` returns compact summaries; use `action="get", id=<bid>` for one full branch — never dump `state.json`).
      - Key actions & beliefs: `labtree retain` / `labtree belief upsert` / MCP `labtree_event`.
-   - **Lite (new project default)** skips routine presentation updates. **Full** (`--detail-level full` or legacy projects with no setting) keeps `overview`, `glossary`, `north_star` and `comparison_table` current. Send incremental patches via `labtree cockpit update --from-file -` or MCP `labtree_event(action="update_cockpit", patch={...})`. Use `overview.upsert_sections`, `overview.upsert_handoffs` and a `glossary` merge to preserve other sessions’ work.
+   - **Lite (new project default)** skips routine presentation updates. **Full** (`--detail-level full` or legacy projects with no setting) updates `overview`, `glossary`, `north_star` and `comparison_table` when goals, findings or terminology change. Send incremental patches via `labtree cockpit update --from-file -` or MCP `labtree_event(action="update_cockpit", patch={...})`. Use `overview.upsert_sections`, `overview.upsert_handoffs` and a `glossary` merge to preserve other sessions’ work.
    - **Reports (both modes)** — use `--reports-json` or MCP `reports` to set roles. Mark only human-facing milestone reports and final deliverables as `role: "primary"`, preferably in HTML. Keep only the top milestone reports in `overview.reports`. Never list the same report as `.html`, `.md`, and `.csv` on a branch card or put exploratory drafts on the Overview page. Attach raw CSV/JSON tables, duplicate exports, and exploratory Markdown drafts to the branch or node as `role: "secondary"` for branch drawers and collapsed archives.
      - For links without an explicit role, use `--report "Title=reports/.../report.html"`. Link existing outputs without creating extra tracking files. Sandboxed local HTTP serves them at `/p/<slug>/reports/<rel_path>` or `/reports/<rel_path>`, preserving relative assets and avoiding `file://` errors.
    - **Shell `$` safety**: Never pass `$` currency strings (`$0.307`, `$4.27`) in bash/zsh double quotes; use MCP or `--from-file -` with single-quoted heredocs (`<<'EOF'`). On global CAS conflict (exit `2`), refresh `rev` via `labtree brief --json`; on `--expected-branch-rev` conflict, use `current_branch_rev` from the conflict payload or `labtree branch list --json`.

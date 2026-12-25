@@ -659,10 +659,11 @@ class HandoffBrowserE2ETests(unittest.TestCase):
             self.assertNotIn("Confirmed", uncal_row_txt)
             page.locator('input.sc-diff-cb[data-diff-node="N_BEAM"]').click()
             page.locator('input.sc-diff-cb[data-diff-node="N_QUANT_SIM"]').click()
+            page.locator("#wb-diff").click()
             self.assertTrue(page.locator(".diff-comp-banner.is-blocker").is_visible())
 
             # Open N_UNCAL node drawer -> project default eval_method must be flagged as unconfirmed, never verified
-            page.locator('#scorecard-body tr[data-node-id="N_UNCAL"] td').nth(1).click()
+            page.locator('#scorecard-body tr[data-node-id="N_UNCAL"] .wb-name strong').click()
             page.wait_for_selector("#drawer.open")
             uncal_drawer_txt = page.locator("#drawer-content").inner_text()
             self.assertTrue("未确认" in uncal_drawer_txt or "Unconfirmed" in uncal_drawer_txt)

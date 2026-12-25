@@ -56,11 +56,14 @@
     renderHub();
 
     const ovBtn = $("tab-btn-overview");
+    const human = LT.isHumanMode();
     if (ovBtn) {
       ovBtn.style.display = hasOverview() ? "inline-flex" : "none";
-      ovBtn.textContent = meta.tab_labels.overview || DEFAULT_META.tab_labels.overview;
+      ovBtn.textContent = human && meta.tab_labels.overview === DEFAULT_META.tab_labels.overview
+        ? L("🧭 项目背景", DEFAULT_META.tab_labels.overview) : meta.tab_labels.overview || DEFAULT_META.tab_labels.overview;
     }
-    $("tab-btn-tree").textContent = meta.tab_labels.tree || DEFAULT_META.tab_labels.tree;
+    $("tab-btn-tree").textContent = human && meta.tab_labels.tree === DEFAULT_META.tab_labels.tree
+      ? L("🌳 方案与分支", "🌳 Results & Tree") : meta.tab_labels.tree || DEFAULT_META.tab_labels.tree;
     $("tab-btn-compare").textContent = meta.tab_labels.compare || DEFAULT_META.tab_labels.compare;
     $("tab-label-ops").textContent = meta.tab_labels.ops || DEFAULT_META.tab_labels.ops;
 
@@ -538,7 +541,9 @@
     $("scatter-tooltip").classList.remove("show");
     Object.assign(ui, {
       ...LT.scatterDefaults(), ovReportArchiveOpen: false, ovReportArchiveFilter: "all", showRawRuns: false,
-      activeProjectSlug: slug, payload: null, branchFilter: "all", axisFilter: null, purposeFilter: "all",
+      activeProjectSlug: slug, payload: null, decisionChoice: null, decisionSummary: true, decisionSort: "pick",
+      decisionPanel: null, liveAll: false,
+      branchFilter: "all", axisFilter: null, purposeFilter: "all",
       searchQuery: "", zoom: 1, diffIds: [], scatterX: null, cardDensity: null,
       dismissedError: null, pendingExternalRev: null, lastVersionToken: null, tabInitialized: false,
       hlFilterColor: "all", hlFilterTab: "all", glossaryScope: "all", glossaryCategory: "all",

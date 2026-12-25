@@ -42,6 +42,7 @@ from .schema import (
     PRIORITY_VALUES,
     SESSION_HARNESSES,
     VIEW_KINDS,
+    comparison_metadata,
     finding_to_text,
     norm_path_key,
     normalize_ablation_spec,
@@ -1262,7 +1263,7 @@ class CockpitStore(StateStorage, PayloadProjector):
             "stage": stage,
             "status": "invalidated" if status == "invalidated" else status,
             "priority": priority,
-            "is_baseline": bool(body.get("is_baseline", False)),
+            "is_baseline": False,
             "is_graveyard": status == "invalidated",
             "graveyard_reason": str(body.get("graveyard_reason") or "").strip() or None,
             "parents": parents,
@@ -1279,6 +1280,7 @@ class CockpitStore(StateStorage, PayloadProjector):
             "notes": str(body.get("notes") or src.get("notes") or "").strip(),
             "needs_causality": needs_causality,
         }
+        new_node.update(comparison_metadata({**src, **body}))
         _merge_params(new_node, src)
         facts = {k: src[k] for k in (*FACT_FIELDS, "git_commit", "git_dirty", "seed") if k in src}
         facts.update(body)
@@ -1292,6 +1294,11 @@ class CockpitStore(StateStorage, PayloadProjector):
             new_node["local_status_updated_at"] = stamp
 
         nodes.append(new_node)
+        if body.get("is_baseline") is True or (
+            "is_baseline" not in body and src.get("is_baseline") is True
+            and not state.get("north_star", {}).get("baseline_id") and not any(n.get("is_baseline") for n in nodes)
+        ):
+            _sync_node_branches(state, new_node, {"is_baseline": True})
 
         branch_id = str(body.get("branch_id") or "").strip()
         if branch_id:
@@ -1443,6 +1450,11 @@ class CockpitStore(StateStorage, PayloadProjector):
                 target["needs_causality"] = bool(val)
             elif key == "config_diff":
                 target["config_diff"] = val
+            elif key in ("sample_size", "budget"):
+                if val is None:
+                    target.pop(key, None)
+                else:
+                    target.update(comparison_metadata({key: val}))
             elif key in ("cohort", "control_id"):
                 if val is None or (isinstance(val, str) and not val.strip()):
                     target[key] = None
@@ -1917,6 +1929,7 @@ class CockpitStore(StateStorage, PayloadProjector):
                     "sections",
                     "dataset_map",
                     "decision_matrix",
+                    "decision_board",
                     "engineering_handoff",
                     "diagrams",
                 ):
@@ -2290,12 +2303,17 @@ class CockpitStore(StateStorage, PayloadProjector):
                     "notes": str(item.get("notes") or "").strip(),
                     "needs_causality": not bool(item.get("pivot_badge")),
                 }
+                new_node.update(comparison_metadata(item))
                 facts = {**item, "tier": body.get("tier", item.get("tier"))}
                 _sync_node_facts_unlocked(new_node, state, facts, repo_root=self._repo_root(), stamp=stamp,
                                           session_id=session_id, harness=harness, action="node.adopt_all")
                 if item.get("remote_updated_at"):
                     new_node["remote_updated_at"] = item["remote_updated_at"]
                 nodes.append(new_node)
+                # A discovered record must never silently replace the project's baseline.
+                if (item.get("is_baseline") is True and not state.get("north_star", {}).get("baseline_id")
+                        and not any(n.get("is_baseline") for n in nodes)):
+                    _set_baseline(state, new_node, True)
                 existing_ids.add(nid)
                 if rkey:
                     existing_rkeys.add(rkey)

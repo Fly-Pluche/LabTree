@@ -211,6 +211,7 @@ class TestHotReloadAndWritePaths(unittest.TestCase):
             "overview": {
                 "headline": "M6 Delivery Summary",
                 "summary": "Cloud spend $0.307/task",
+                "decision_board": {"methods": {"BASE_V0": "Unmodified reference"}},
                 "upsert_sections": [
                     {"id": "sec_m6", "title": "M6 Results", "bullets": ["E10: 26/30 ($0.307)"]},
                 ],
@@ -238,6 +239,7 @@ class TestHotReloadAndWritePaths(unittest.TestCase):
         st1 = store.read_state()
         self.assertIn("$0.307", st1["north_star"]["p0_question"])
         self.assertEqual(st1["overview"]["headline"], "M6 Delivery Summary")
+        self.assertEqual(st1["overview"]["decision_board"]["methods"]["BASE_V0"], "Unmodified reference")
         self.assertEqual(st1["overview"]["sections"][0]["id"], "sec_m6")
         self.assertEqual(st1["overview"]["engineering_handoff"][0]["label"], "M6 R2/R3")
         self.assertTrue(any(s["id"] == "stage_m6" for s in st1["stages"]))

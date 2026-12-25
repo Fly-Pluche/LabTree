@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import csv
 import io
 import json
 import shutil
@@ -26,6 +27,59 @@ class TestV03Features(unittest.TestCase):
 
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_sdk_run_comparison_fields(self) -> None:
+        fields = dict(
+            cohort="D01", control_id="base", config_diff="降低学习率", is_baseline=False,
+            params={"lr": 0.01}, eval_method="pass@1", eval_mode="simulated",
+            eval_scope="local", budget={"tokens": 500}, sample_size=10,
+        )
+        opts = dict(dir=self.tmp, auto_git=False)
+        with labtree.run("base", is_baseline=True, **opts) as base:
+            base.log(score=0.7)
+        labtree.log_run("once", metrics={"score": 0.8}, **fields, **opts)
+        with labtree.run("tracked", **fields, **opts) as ctx:
+            ctx.log(score=0.9, flush=True)
+            self.assertEqual(ctx.last_result["node"]["control_id"], "base")
+        labtree.log_run("once", notes="verified", **opts)
+        nodes = {n["id"]: n for n in CockpitStore(self.tmp).read_state()["nodes"]}
+        self.assertTrue(nodes["base"]["is_baseline"])
+        self.assertNotIn("sample_size", nodes["base"])
+        for name in ("once", "tracked"):
+            self.assertEqual({k: nodes[name][k] for k in fields}, fields)
+
+    def test_import_comparison_fields_stay_out_of_metrics_and_params(self) -> None:
+        store = CockpitStore(self.tmp)
+        fields = dict(
+            cohort="001", control_id="000", config_diff="减少检索次数", is_baseline=False,
+            eval_method="pass@1", eval_mode="real", eval_scope="full", sample_size=0,
+            budget={"steps": 5}, params={"retriever": {"k": 4}, "scores": [1, 2]},
+        )
+        csv_path = self.tmp / "runs.csv"
+        with csv_path.open("w", encoding="utf-8", newline="") as f:
+            writer = csv.DictWriter(f, ["id", "score", *fields])
+            writer.writeheader()
+            writer.writerow({"id": "000", "score": 0.4, "is_baseline": "true"})
+            writer.writerow({"id": "csv", "score": 0.5, **fields,
+                             "params": json.dumps(fields["params"]), "budget": json.dumps(fields["budget"])})
+        preview = import_runs(store, csv_path, dry_run=True)["preview"]
+        self.assertNotIn("sample_size", preview[0])
+        self.assertNotIn("control_id", preview[0])
+        self.assertIs(preview[1]["is_baseline"], False)
+        mapped = import_runs(store, csv_path, metric_cols=["sample_size"], dry_run=True)["preview"][1]
+        self.assertNotIn("sample_size", mapped)
+        self.assertEqual(mapped["metrics"], {"sample_size": 0})
+        jsonl = self.tmp / "runs.jsonl"
+        jsonl.write_text(json.dumps({"id": "jsonl", "score": 0.5, **fields}) + "\n")
+        summary = self.tmp / "summary.json"
+        summary.write_text(json.dumps({"id": "summary", "metrics": {"score": 0.5}, **fields}))
+        for path in (csv_path, jsonl, summary):
+            self.assertTrue(import_runs(store, path)["ok"])
+        nodes = {n["id"]: n for n in store.read_state()["nodes"]}
+        self.assertTrue(nodes["000"]["is_baseline"])
+        for name in ("csv", "jsonl", "summary"):
+            self.assertEqual(nodes[name]["metrics"], {"score": 0.5})
+            self.assertEqual({k: nodes[name][k] for k in fields}, fields)
 
     def test_scalar_init_sdk_run_context_and_invalidation(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):
@@ -330,12 +384,14 @@ class TestV03Features(unittest.TestCase):
         runs_dir = self.tmp / "runs"
         (runs_dir / "auto_r1").mkdir(parents=True, exist_ok=True)
         (runs_dir / "auto_r1" / "summary.json").write_text(
-            json.dumps({"id": "AUTO_R1", "status": "completed", "val_loss": 0.44}),
+            json.dumps({"id": "AUTO_R1", "status": "completed", "val_loss": 0.44,
+                        "cohort": "D01", "control_id": "JSONL_R1", "sample_size": 30}),
             encoding="utf-8",
         )
         jsonl_path = self.tmp / "stream.jsonl"
         jsonl_path.write_text(
-            json.dumps({"id": "JSONL_R1", "val_loss": 0.39, "lr": 3e-4}) + "\n",
+            json.dumps({"id": "JSONL_R1", "val_loss": 0.39, "lr": 3e-4,
+                        "cohort": "D01", "sample_size": 30}) + "\n",
             encoding="utf-8",
         )
 
@@ -358,9 +414,12 @@ class TestV03Features(unittest.TestCase):
 
         fp1 = store.get_sync_fingerprint()
         self.assertNotEqual(fp0["version_token"], fp1["version_token"])
-        node_ids = {n["id"] for n in (store.read_state().get("nodes") or [])}
-        self.assertIn("AUTO_R1", node_ids)
-        self.assertIn("JSONL_R1", node_ids)
+        nodes = {n["id"]: n for n in store.read_state()["nodes"]}
+        self.assertEqual(nodes["AUTO_R1"]["control_id"], "JSONL_R1")
+        for name in ("AUTO_R1", "JSONL_R1"):
+            self.assertEqual(nodes[name]["cohort"], "D01")
+            self.assertEqual(nodes[name]["sample_size"], 30)
+            self.assertNotIn("sample_size", nodes[name]["metrics"])
 
         # Idempotent second pass with unchanged files must not bump rev or re-import
         st2 = worker.run_once()

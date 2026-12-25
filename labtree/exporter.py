@@ -39,6 +39,7 @@ WEB_JS_FILES: tuple[str, ...] = (
     "js/svg-diagrams.js",
     "js/overlays.js",
     "js/views/overview.js",
+    "js/views/decision.js",
     "js/views/tree.js",
     "js/views/compare.js",
     "js/views/ops.js",

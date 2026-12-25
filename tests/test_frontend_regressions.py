@@ -431,6 +431,232 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
         for selector in ("#view-overview", "#view-compare", "#drawer"):
             self.assertNotRegex(page.locator(selector).text_content(), r"[\u3400-\u9fff]")
 
+    def test_node_backed_summary_keeps_protocols_separate_and_updates_automatically(self):
+        payload = self._focus_payload()
+        payload["adapter_meta"]["secondary_metrics"] = [
+            {"key": "calls", "label": "Calls", "higher_is_better": False},
+        ]
+        for n in payload["nodes"]:
+            n["metrics"]["calls"] = n["metrics"].pop("cost")
+        payload["nodes"][2]["status"] = "withdrawn"
+        payload["nodes"][3]["metric_kind"] = "data quality"
+        payload["nodes"][4]["tier"] = "raw"
+        payload["state"]["overview"]["decision_board"] = {
+            "resource_key": "calls", "labels": {"A2": "Candidate"}, "methods": {"A2": "Change model"},
+            "panels": [
+                {"id": "training", "role": "Candidate", "label": "Original", "scope": "100 tasks",
+                 "baseline": "A1", "recommendation": "A2", "takeaway": "Original two runs"},
+                {"id": "tests", "role": "Pilot", "label": "Pilot", "scope": "Other tasks",
+                 "baseline": "B1", "recommendation": "B2"},
+            ],
+        }
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            table = page.locator(".board-comparison")
+            self.assertEqual(table.locator("[data-panel-run]").count(), 2)
+            self.assertIn("Change model", table.inner_text())
+            self.assertIn("Calls", table.inner_text())
+            self.assertNotIn("$", table.inner_text())
+            self.assertIn("+20.0", table.inner_text())
+            page.click('[data-board-panel="tests"]')
+            self.assertIn("Run B1", table.inner_text())
+            self.assertNotIn("Run A1", table.inner_text())
+            page.evaluate("""() => {
+                Object.assign(LT.getNodeMap().get("B3"), {
+                    status: "completed", config_diff: "Add review", control_id: "B1",
+                    metrics: {passed: 86, completed: 100, total: 100, calls: 2}
+                });
+                LT.renderTreeTab();
+            }""")
+            self.assertIn("Add review", table.inner_text())
+            self.assertIn("+7.0", table.locator('[data-panel-run="B3"]').inner_text())
+            page.click('[data-board-sort="cost"]')
+            self.assertIn("Run B3", table.locator("tbody tr").first.inner_text())
+            page.click('[data-board-page="group"] >> nth=0')
+            self.assertEqual(page.locator("#decision-cohort").input_value(), "B")
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_live_table_updates_on_completion_without_rewriting_delivery(self):
+        # Real server, no mocked API responses. A changed run must appear while
+        # the page stays open, without waiting for another model-written report.
+        board = {"recommendation": "A", "baseline": "A", "scope": "Review",
+                 "trials": 90, "rows": [{"id": "A", "label": "Archived", "passed": 67, "clean": 67, "cost": 4}]}
+        self.store.update_cockpit({"overview": {"decision_board": board}})
+        common = dict(cohort="full", eval_method="suite", eval_scope="full",
+                      eval_mode="real", budget="1h", sample_size=30)
+        self.store.log_run(dict(common, id="ref", params={"review": False}, metrics={"val_loss": 0.5}))
+        self.store.log_run(dict(common, id="trial", status="running", control_id="ref",
+                                params={"review": True}, config_diff="Ask a reviewer"))
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            page = browser.new_page()
+            page.goto(self.base_url, wait_until="networkidle")
+            trial = page.locator('[data-result-id="trial"]')
+            self.assertEqual(trial.count(), 0)
+            self.store.log_run({"id": "trial", "status": "completed", "metrics": {"val_loss": 0.45}})
+            # Wait for normal automatic polling. No manual refresh or synthetic event.
+            trial.wait_for(state="visible", timeout=12500)
+            self.assertIn("Ask a reviewer", trial.inner_text())
+            self.assertIn("-0.05", trial.inner_text())
+            self.assertIn("review", trial.inner_text())
+            self.assertGreater(trial.locator(".is-gain").count(), 0)
+            self.assertIn("-0.05", page.locator('[data-effect-id="trial"]').inner_text())
+            self.assertIn("74.4%", page.locator(".board-table").first.inner_text())
+            self.store.log_run({"id": "trial", "metrics": {"val_loss": 0.52}})
+            page.evaluate("LT.checkForExternalUpdates({force:true})")
+            self.assertIn("+0.02", trial.inner_text())
+            self.assertEqual(page.locator('[data-effect-id="trial"]').count(), 0)
+            self.store.update_node({"action": "update", "id": "trial", "status": "invalidated"})
+            page.evaluate("LT.checkForExternalUpdates({force:true})")
+            self.assertEqual(trial.count(), 0)
+            self.assertEqual(self.store.read_state()["overview"]["decision_board"], board)
+            browser.close()
+
+    def test_live_effects_require_one_observed_change_and_matching_protocol(self):
+        p = self._focus_payload()
+        for n in p["nodes"]:
+            n.update(control_id="A1", eval_method="suite", eval_mode="real", eval_scope="full",
+                     budget="60min", params={"review": True, "repair": False})
+        nodes = {n["id"]: n for n in p["nodes"]}
+        nodes["A1"]["params"]["review"] = False
+        nodes["A3"]["params"]["repair"] = True
+        del nodes["A4"]["params"]["repair"]
+        nodes["A5"]["tier"] = "raw"
+        nodes["B2"]["status"] = "invalidated"
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", p)
+            page.click("[data-live-all]")
+            self.assertIn("+20.0 pp", page.locator('[data-effect-id="A2"]').inner_text())
+            self.assertIn("Turn on review", page.locator('[data-result-id="A2"]').inner_text())
+            self.assertIn("Multiple changes", page.locator('[data-result-id="A3"]').inner_text())
+            self.assertIn("Incomplete parameters", page.locator('[data-result-id="A4"]').inner_text())
+            self.assertIn("Different cohorts", page.locator('[data-result-id="B1"]').inner_text())
+            self.assertEqual(page.locator("[data-effect-id]").count(), 1)
+            self.assertEqual(page.locator('[data-result-id="B2"],[data-result-id="B3"],[data-result-id="A5"]').count(), 0)
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_project_summary_uses_report_population_and_cohort_methods(self):
+        payload = self._focus_payload()
+        payload["nodes"][4]["status"] = "withdrawn"
+        payload["state"]["overview"]["decision_board"] = {
+            "recommendation": "A2", "baseline": "A1", "trials": 90, "scope": "30 tasks, three rounds",
+            "methods": {"A1": "Original model", "A2": "Delegate search <img src=x onerror=alert(1)>"},
+            "rows": [
+                {"id": "A2", "label": "Router", "passed": 68, "clean": 64, "cost": 2.5},
+                {"id": "A1", "label": "Original", "passed": 67, "clean": 67, "cost": 4.0},
+                {"id": "A5", "label": "Withdrawn", "passed": 90, "clean": 90, "cost": 0},
+            ],
+            "progress": [{"branch_id": "main", "label": "Main evaluation"}],
+            "effects": [{"label": "Review", "context": "Subset", "trials": 12, "before": 2,
+                         "after": 6, "ref": "Control vs review", "branch_id": "main"}],
+        }
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "dark", payload)
+            table = page.locator(".board-table").first
+            table.wait_for(state="visible")
+            self.assertEqual(table.locator("tbody tr").count(), 2)
+            self.assertIn("+1.1", table.inner_text())
+            self.assertIn("-37.5%", table.inner_text())
+            self.assertIn("+33.3", page.locator(".board-effects").inner_text())
+            self.assertEqual(page.locator(".board-report img").count(), 0)
+            page.click('[data-board-sort="clean"]')
+            self.assertIn("A1", table.locator("tbody tr").first.inner_text())
+            self.assertIn("-3.3", table.inner_text())
+            page.click('[data-board-sort="cost"]')
+            self.assertIn("A2", table.locator("tbody tr").first.inner_text())
+            page.locator(".board-progress button").click()
+            page.wait_for_selector("#drawer.open")
+            page.click("#drawer-close")
+            page.locator('.board-nav [data-board-page="group"]').click()
+            self.assertIn("Delegate search", page.locator(".decision-table").inner_text())
+            self.assertIn("80/100", page.locator(".decision-table").inner_text())
+            self.assertEqual(page.locator(".decision-table img").count(), 0)
+            page.click('[data-board-page="summary"]')
+            page.set_viewport_size({"width": 390, "height": 844})
+            self.assertLessEqual(page.locator(".board-report").bounding_box()["width"], 390)
+            self.assertEqual(errors, [])
+            browser.close()
+
+    def test_decision_brief_pairs_recommendation_with_its_control(self):
+        payload = self._focus_payload()
+        nodes = {n["id"]: n for n in payload["nodes"]}
+        nodes["A3"].update(control_id="A2", hypothesis="Change the routing rule")
+        nodes["A5"]["tier"] = "raw"
+        nodes["A4"]["status"] = "invalidated"
+        payload["state"]["overview"]["current_champion"] = {
+            "node_id": "A3", "branch_id": "main", "name": "Chosen approach",
+            "caveat": "Single trial only",
+        }
+        payload["state"]["branches"][0]["parent_id"] = "trial"
+        errors = []
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            page = self._focus_page(browser, errors, "dark", payload)
+            brief = page.locator("#exec-decision-strip")
+            self.assertTrue(brief.locator('.board-nav [data-board-page="summary"][aria-pressed=true]').is_visible())
+            self.assertGreater(brief.locator(".board-comparison .board-copy").count(), 0)
+            self.assertIn("Run A3", brief.inner_text())
+            table = brief.locator(".decision-table")
+            self.assertIn("Run A2", table.inner_text())
+            self.assertIn("+2.0 pp", table.inner_text())
+            for name in ("Run A4", "Run A5", "Run B1"):
+                self.assertNotIn(name, table.inner_text())
+            brief.locator('[data-decision-metric="secondary:cost"]').click()
+            self.assertIn("Run A1", brief.locator("h1").inner_text())
+            self.assertIn("60/100", brief.locator(".decision-summary").inner_text())
+            brief.locator('[data-decision-metric="project"]').click()
+            brief.locator("[data-see-evidence]").click()
+            self.assertIn("Change the routing rule", brief.inner_text())
+            self.assertIn("Single trial only", brief.inner_text())
+            self.assertEqual(page.locator(".decision-path li").count(), 2)
+            page.locator(".decision-path [data-locate-branch]").first.click()
+            self.assertEqual(page.evaluate("document.activeElement.dataset.branchId"), "main")
+            page.select_option("#decision-cohort", "B")
+            brief.locator('[data-decision-metric="project"]').click()
+            self.assertEqual(page.locator("#decision-cohort").input_value(), "A")
+            self.assertIn("Run A3", table.inner_text())
+            brief.locator('[data-open-node="A3"]').first.click()
+            page.wait_for_selector("#drawer.open")
+            self.assertEqual(page.evaluate("LT.ui.selectedNodeId"), "A3")
+            page.click("#drawer-close")
+            page.evaluate("""() => {
+                LT.getNodeMap().get("A3").budget = "GPU";
+                LT.getNodeMap().get("A2").budget = "CPU";
+                LT.renderTreeTab();
+            }""")
+            self.assertIn("Run A3", brief.inner_text())
+            self.assertIn("Different budget", brief.inner_text())
+            self.assertNotIn("+2.0 pp", table.inner_text())
+            page.evaluate("""() => {
+                LT.getNodeMap().get("A3").status = "withdrawn";
+                LT.renderTreeTab();
+            }""")
+            self.assertNotIn("Run A3", brief.locator("h1").inner_text())
+            page.select_option("#decision-cohort", "B")
+            self.assertNotIn("Run A1", table.inner_text())
+            self.assertIn("Run B1", table.inner_text())
+            page.evaluate("""() => {
+                LT.getNodeMap().get("B1").confidence = "smoke";
+                LT.getNodeMap().get("B2").confidence = "smoke";
+                LT.renderTreeTab();
+            }""")
+            self.assertIn("Small sample", brief.inner_text())
+            self.assertIn("Run B2", table.inner_text())
+            brief.locator('[data-decision-metric="secondary:cost"]').click()
+            brief.locator("[data-decision-workbench]").click()
+            self.assertEqual(page.evaluate("LT.ui.compareCohorts"), ["B"])
+            self.assertEqual(page.evaluate("LT.ui.wbDeltaMetric"), "cost")
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_mini_ablation_cards_and_long_kpi(self):
         payload = self._focus_payload()
         nodes = {n["id"]: n for n in payload["nodes"]}

@@ -1264,37 +1264,19 @@ def _normalize_branch_record(branch: dict[str, Any], default_stamp: str) -> dict
     return out
 
 
-def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
-    out = copy.deepcopy(node)
-    _load_reports(out)
-    out["tier"] = normalize_node_tier(out.get("tier"))
-    for field in ("dataset_path", "item_results_path"):
-        if out.get(field) is not None:
-            repo_data_parts(out[field])
-        out.setdefault(field, None)
-    if out.get("git_diff_status") not in (None, *GIT_DIFF_STATUSES):
-        raise ValueError("Invalid git_diff_status")
-    for field in ("git_diff_hash", "git_diff_status", "params_hash", "dataset_hash", "item_results_hash", "fact_snapshot"):
-        out.setdefault(field, None)
-    out.setdefault("fact_sealed", False)
-    out.setdefault("fact_mutated", False)
-    out.setdefault("fact_mutation_count", 0)
-    out.setdefault("parents", [])
-    if not isinstance(out["parents"], list):
-        out["parents"] = []
-    out.setdefault("caveats", [])
-    if not isinstance(out["caveats"], list):
-        out["caveats"] = []
-    out.setdefault("metrics", {})
-    if not isinstance(out["metrics"], dict):
-        out["metrics"] = {}
-    out.setdefault("remote", {})
-    if not isinstance(out["remote"], dict):
-        out["remote"] = {}
-    if not isinstance(out.get("retries"), int):
-        out["retries"] = 0
-    if out.get("is_graveyard"):
-        out["status"] = "invalidated"
+COMPARISON_FIELDS = ("cohort", "control_id", "eval_scope", "eval_mode", "environment",
+                     "eval_method", "budget", "sample_size", "denominator_label", "metric_kind")
+
+
+def comparison_metadata(source: dict[str, Any]) -> dict[str, Any]:
+    """Select the evaluation conditions that may accompany imported measurements."""
+    out = {k: copy.deepcopy(source[k]) for k in COMPARISON_FIELDS if source.get(k) is not None}
+    _normalize_comparison_fields(out)
+    out.pop("environment", None)
+    return out
+
+
+def _normalize_comparison_fields(out: dict[str, Any]) -> None:
     if "cohort" in out:
         c = out.get("cohort")
         out["cohort"] = str(c).strip() if isinstance(c, str) and c.strip() else None
@@ -1345,6 +1327,40 @@ def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
                 out[opt_nk] = nv
             else:
                 out.pop(opt_nk, None)
+
+
+def _normalize_node_record(node: dict[str, Any]) -> dict[str, Any]:
+    out = copy.deepcopy(node)
+    _load_reports(out)
+    out["tier"] = normalize_node_tier(out.get("tier"))
+    for field in ("dataset_path", "item_results_path"):
+        if out.get(field) is not None:
+            repo_data_parts(out[field])
+        out.setdefault(field, None)
+    if out.get("git_diff_status") not in (None, *GIT_DIFF_STATUSES):
+        raise ValueError("Invalid git_diff_status")
+    for field in ("git_diff_hash", "git_diff_status", "params_hash", "dataset_hash", "item_results_hash", "fact_snapshot"):
+        out.setdefault(field, None)
+    out.setdefault("fact_sealed", False)
+    out.setdefault("fact_mutated", False)
+    out.setdefault("fact_mutation_count", 0)
+    out.setdefault("parents", [])
+    if not isinstance(out["parents"], list):
+        out["parents"] = []
+    out.setdefault("caveats", [])
+    if not isinstance(out["caveats"], list):
+        out["caveats"] = []
+    out.setdefault("metrics", {})
+    if not isinstance(out["metrics"], dict):
+        out["metrics"] = {}
+    out.setdefault("remote", {})
+    if not isinstance(out["remote"], dict):
+        out["remote"] = {}
+    if not isinstance(out.get("retries"), int):
+        out["retries"] = 0
+    if out.get("is_graveyard"):
+        out["status"] = "invalidated"
+    _normalize_comparison_fields(out)
     if "stats" in out and out["stats"] is not None and not isinstance(out["stats"], dict):
         out["stats"] = None
     if "breakdowns" in out:

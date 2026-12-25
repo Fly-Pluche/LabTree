@@ -12,7 +12,7 @@ from .handoff_audit import compare_two_nodes, is_excluded_node
 from .memory import compute_diagnostics
 from .memory_diagnostics import is_session_stale
 from .redact import redact_inplace
-from .schema import NODE_STATUSES, SCHEMA_VERSION, norm_path_key, now_iso, parse_iso_ts
+from .schema import NODE_STATUSES, SCHEMA_VERSION, comparison_metadata, norm_path_key, now_iso, parse_iso_ts
 
 
 def _default_outcome_badge(node: dict[str, Any]) -> dict[str, str]:
@@ -378,6 +378,16 @@ class PayloadProjector:
                     base_metrics = node.get("metrics") if isinstance(node.get("metrics"), dict) else {}
                     upd_metrics = upd.get("metrics") if isinstance(upd.get("metrics"), dict) else {}
                     node["metrics"] = {**base_metrics, **{k: v for k, v in upd_metrics.items() if v is not None}}
+                    # Keep explicit local experiment definitions. Live summaries may
+                    # fill missing context, never redefine the project baseline.
+                    for key, value in comparison_metadata(upd).items():
+                        if node.get(key) in (None, ""):
+                            node[key] = value
+                    if not node.get("config_diff") and isinstance(upd.get("config_diff"), str):
+                        node["config_diff"] = upd["config_diff"]
+                    if not node.get("params") and not node.get("hyperparams") and isinstance(upd.get("params"), dict):
+                        node["params"] = copy.deepcopy(upd["params"])
+                        node["hyperparams"] = copy.deepcopy(upd["params"])
 
                 if upd.get("live_detail") is not None:
                     node["live_detail"] = upd["live_detail"]

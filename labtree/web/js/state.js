@@ -74,6 +74,9 @@ window.LT = window.LT || {};
     langExplicit: false,
     tabInitialized: false,
     activeTab: "tree", // "overview" | "tree" | "compare" | "ops"
+    decisionChoice: null, // Human view only, scoped to this project
+    decisionSummary: new URLSearchParams(globalThis.location?.search).get("summary") !== "0",
+    decisionSort: "pick", decisionPanel: new URLSearchParams(globalThis.location?.search).get("panel"), liveAll: false,
     cardDensity: null, // null (auto) | "bird" | "compact" | "detailed"
     compareOrder: "tables", // "tables" | "charts"
     ovAllExpanded: false,

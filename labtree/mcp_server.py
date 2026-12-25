@@ -59,7 +59,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
     return [
         {
             "name": "labtree_context",
-            "description": "Read brief (default), BM25+DAG recall, compact branch/belief summaries; includes Graveyard warnings.",
+            "description": "Brief (default), recall or branch/belief summaries with Graveyard warnings.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -77,7 +77,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_branch",
-            "description": "List compact branches, get full details or edit branches.",
+            "description": "List summaries, get or edit branches.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -107,7 +107,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_run",
-            "description": "Run CRUD (milestones or raw sweeps): log, update, invalidate (Graveyard), adopt.",
+            "description": "Track milestones or raw sweeps. Invalidate sends to Graveyard.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -126,13 +126,22 @@ def build_tool_definitions() -> list[dict[str, Any]]:
                     "parent_ids": {"type": "array", "items": {"type": "string"}},
                     "expected_branch_rev": {"type": "integer"},
                     "params": {"type": "object"},
+                    "is_baseline": {"type": "boolean"},
+                    "control_id": {"type": "string"},
+                    "cohort": {"type": "string"},
+                    "config_diff": {"type": "string"},
+                    "eval_method": {"type": "string"},
+                    "eval_mode": {"type": "string"},
+                    "eval_scope": {"type": "string"},
+                    "budget": {"type": ["object", "string", "number"]},
+                    "sample_size": {"type": "number", "minimum": 0},
                     "caveats": {"type": "array", "items": {"type": "string"}},
                     "reason": {"type": "string"},
                     "myth": {"type": "string"},
                     "truth": {"type": "string"},
                     "extra": {
                         "type": "object",
-                        "description": "Run metadata, cohort, seed, parents, is_baseline and reports.",
+                        "description": "Seed, parents, reports and other metadata.",
                     },
                     "session_id": {"type": "string"},
                     "expected_rev": {"type": "integer"},
@@ -141,7 +150,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_claim",
-            "description": "Session coordination (runtime.json): claim, handoff, release, list.",
+            "description": "Coordinate work across sessions.",
             "inputSchema": {
                 "type": "object",
                 "required": ["action"],
@@ -200,7 +209,7 @@ def build_tool_definitions() -> list[dict[str, Any]]:
         },
         {
             "name": "labtree_reflect",
-            "description": "Zero-LLM audit: graveyard leaks, contradictions, P0 completeness, north-star drift, shell $ corruptions.",
+            "description": "Audit Graveyard leaks, contradictions, P0 gaps, goal drift and shell corruption.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

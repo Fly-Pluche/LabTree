@@ -2,7 +2,7 @@
 ((LT) => {
   "use strict";
 
-  const { $, BRANCH_STATUS_META, L, NODE_STATUS_META, annotateGlossaryTerms, applyTextHighlights, axisLabelById, branchStatusLabel, classifyDeltaTone, computeMomentumChain, computeStepPlanVerdict, esc, findingToText, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtSecondaryLabeled, fmtSecondarySummary, fmtSecondaryVal, formatBranchChanges, formatBranchRationale, getAllPreflightWarnings, getBaselineNode, getBranchBeliefs, getBranchExecutionNotes, getBranchFindings, getBranchMap, getBranchPurpose, getBranchTakeaway, getBranches, getCoverageDiagnostics, getDiscoveredMap, getDiscoveredNodes, getEffectiveDensity, getGlossary, getHygieneItems, getLedgerHints, getMeta, getNodeMap, getNodes, getNorthStar, getOutcomeBadge, getOverview, getRev, getSessionMap, getStory, hasOverview, hlColorOf, isDiagPanelOpen, isGraveNode, isNum, nodeStatusLabel, normBranchStatus, plainName, primaryScore, renderBranchNodePills, renderComparisonTable, renderFindingsList, renderProtocolChips, renderStepPlanGatesHtml, toggleBranchHighlight, ui } = LT;
+  const { $, BRANCH_STATUS_META, L, NODE_STATUS_META, annotateGlossaryTerms, applyTextHighlights, axisLabelById, branchStatusLabel, classifyDeltaTone, computeMomentumChain, computeStepPlanVerdict, esc, findingToText, fmtPrimaryDelta, fmtPrimaryLabel, fmtPrimaryShort, fmtSecondarySummary, fmtSecondaryVal, formatBranchChanges, formatBranchRationale, getAllPreflightWarnings, getBaselineNode, getBranchBeliefs, getBranchExecutionNotes, getBranchFindings, getBranchMap, getBranchPurpose, getBranchTakeaway, getBranches, getCoverageDiagnostics, getDiscoveredMap, getDiscoveredNodes, getEffectiveDensity, getHygieneItems, getLedgerHints, getMeta, getNodeMap, getNodes, getNorthStar, getOutcomeBadge, getRev, getSessionMap, getStory, hasOverview, hlColorOf, isDiagPanelOpen, isGraveNode, isNum, nodeStatusLabel, normBranchStatus, plainName, primaryScore, renderBranchNodePills, renderComparisonTable, renderFindingsList, renderProtocolChips, renderStepPlanGatesHtml, toggleBranchHighlight, ui } = LT;
 
   function renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap) {
     if (!isDiagPanelOpen()) return "";
@@ -1219,194 +1219,6 @@
     }).join("")}</div>`;
   }
 
-  function renderHumanExecutiveStrip() {
-    const exec = LT.getExecutiveSummary ? LT.getExecutiveSummary() : null;
-    const ns = getNorthStar();
-    const story = getStory();
-    const meta = getMeta();
-    const ov = getOverview() || {};
-    const glossary = getGlossary ? getGlossary() : [];
-    const nodeMap = getNodeMap();
-    const pm = meta.primary_metric || {};
-    const secs = Array.isArray(meta.secondary_metrics) ? meta.secondary_metrics : [];
-    const heroQ = (exec && exec.p0_question) || ns.p0_question || story.hero_question || ov.headline || meta.title || L("实验决策总览", "Research Decision Board");
-    const rawContext = String((ov.charter && ov.charter.motivation && ov.charter.motivation.headline) || ov.summary || "").trim();
-    const contextShort = (rawContext && rawContext !== heroQ)
-      ? (rawContext.length > 140 ? `${rawContext.slice(0, 139)}…` : rawContext)
-      : "";
-    const dirHint = pm.higher_is_better === false ? L("↓ 越低越好", "↓ Lower is better") : L("↑ 越高越好", "↑ Higher is better");
-    let rawPmDesc = String(pm.description || "").trim();
-    if (!rawPmDesc && glossary.length && pm.label) {
-      const needle = String(pm.label).trim().toLowerCase();
-      const match = glossary.find((g) => {
-        if (!g) return false;
-        const term = String(g.term || "").trim().toLowerCase();
-        if (term === needle || term.startsWith(`${needle} `) || term.startsWith(`${needle}/`) || term.startsWith(`${needle} /`)) return true;
-        return Array.isArray(g.aliases) && g.aliases.some((a) => String(a || "").trim().toLowerCase() === needle);
-      });
-      if (match) rawPmDesc = String(match.short || match.full || "").trim();
-    }
-    const pmDescShort = rawPmDesc ? (rawPmDesc.length > 220 ? `${rawPmDesc.slice(0, 219)}…` : rawPmDesc) : "";
-    const secLabelList = secs.slice(0, 3).map((s) => s.label || s.key).filter(Boolean);
-
-    const champ = exec && exec.champion;
-    const candidate = !champ && exec && exec.incomparable_candidate;
-    const cardNode = champ || candidate;
-    const fullCardNode = cardNode ? nodeMap.get(cardNode.id) : null;
-    const cardSecSummary = fullCardNode ? fmtSecondaryLabeled(fullCardNode, 2) : [];
-    const base = exec && exec.baseline;
-    const running = (exec && exec.running) || { node_count: 0, queue_count: 0 };
-    const fullOpenDirs = LT.getOpenDirectives ? [...LT.getOpenDirectives()].reverse() : [];
-    const openDirs = fullOpenDirs.length
-      ? fullOpenDirs
-      : ((exec && Array.isArray(exec.open_directives)) ? exec.open_directives : []);
-    const openDirCount = fullOpenDirs.length
-      || ((exec && typeof exec.open_directives_count === "number") ? exec.open_directives_count : openDirs.length);
-    const graveCnt = (exec && typeof exec.graveyard_count === "number") ? exec.graveyard_count : getNodes().filter(isGraveNode).length;
-
-    let champBadge = "";
-    let champSub = "";
-    let champCautionNote = "";
-    if (cardNode) {
-      const st = cardNode.comparability_status || "no_baseline";
-      const noteObj = cardNode.comparability_note || {};
-      const noteTxt = L(noteObj.zh || noteObj.en || "", noteObj.en || "");
-      if (candidate) {
-        champBadge = `<span class="pill pill-failed">⛔ ${L("不可直接比", "Incomparable")}</span>`;
-      } else if (st === "verified_comparable") {
-        champBadge = `<span class="pill pill-done" title="${esc(noteTxt)}">✓ ${L("同口径可信", "Comparable")}</span>`;
-      } else if (st === "caution") {
-        champBadge = `<span class="pill pill-queued" title="${esc(noteTxt)}">⚠ ${L("需核条件", "Caution")}</span>`;
-        if (noteTxt) champCautionNote = noteTxt;
-      } else if (st === "baseline_only") {
-        champBadge = `<span class="pill pill-muted">${L("仅基线", "Baseline Only")}</span>`;
-      } else {
-        champBadge = `<span class="pill pill-muted">${L("暂无基线", "No Baseline")}</span>`;
-      }
-      champSub = champ && base && base.id !== champ.id
-        ? `${L("基线", "Baseline")}: ${base.metric_text}${champ.delta_text ? ` (${champ.delta_text})` : ""}`
-        : noteTxt;
-    }
-
-    const runTotal = (running.queue_count || 0) + (running.node_count || 0);
-    let runCardTitle = `⚡ ${L("进行中", "In Flight")}`;
-    let runPillHtml = `<span class="pill ${runTotal > 0 ? "pill-running" : "pill-muted"} mono">${runTotal > 0 ? L(`${runTotal} 项运行中`, `${runTotal} active`) : L("空闲", "Idle")}</span>`;
-    let runBody = `<div class="exec-empty">${L("当前无运行中实验", "No active runs right now")}</div>`;
-    if (running.first_queue) {
-      const q = running.first_queue;
-      const hasProg = isNum(q.progress_done) && isNum(q.progress_total) && q.progress_total > 0;
-      const pct = hasProg ? Math.min(100, Math.round((q.progress_done / q.progress_total) * 100)) : 0;
-      runBody = `
-        <div class="exec-main-val">${esc(q.current_task || q.queue_id || L("运行中", "Running"))}</div>
-        ${hasProg ? `
-          <div class="hero-live-prog"><div class="slim-track"><div class="slim-fill" style="width:${pct}%;background:var(--sky);"></div></div><span class="mono" style="font-size:11px;color:var(--text-2);">${esc(q.progress_done)}/${esc(q.progress_total)}</span></div>` : ""}`;
-    } else if (running.first_node) {
-      const rn = running.first_node;
-      runBody = `<div class="exec-main-val" data-open-node="${esc(rn.id)}" style="cursor:pointer;">${esc(rn.title || rn.id)} <span class="mono" style="color:var(--pill-run-text);">${esc(rn.metric_text || "")}</span></div>`;
-    } else {
-      const isExcl = (n) => LT.isExcludedNode ? LT.isExcludedNode(n) : isGraveNode(n);
-      const doneMilestones = getNodes()
-        .map((n, idx) => ({ n, idx }))
-        .filter(({ n }) => n && !isExcl(n) && n.tier !== "raw" && (n.status === "completed" || n.status === "done") && fmtPrimaryShort(n) !== "—");
-      if (doneMilestones.length) {
-        doneMilestones.sort((a, b) => {
-          const ta = String(a.n.timestamp || a.n.updated_at || "");
-          const tb = String(b.n.timestamp || b.n.updated_at || "");
-          if (ta !== tb) return tb.localeCompare(ta);
-          return b.idx - a.idx;
-        });
-        const latest = doneMilestones[0].n;
-        const latestSecs = fmtSecondaryLabeled(latest, 2);
-        runCardTitle = `🆕 ${L("最新产出", "Latest Result")}`;
-        runPillHtml = `<span class="pill pill-muted">${L("无运行中任务", "Idle")}</span>`;
-        runBody = `
-          <div class="exec-main-val" data-open-node="${esc(latest.id)}" style="cursor:pointer;">
-            <span class="mono" style="font-weight:700;color:var(--text-strong);">${esc(fmtPrimaryShort(latest))}</span>
-            <span class="exec-champ-name">${esc(plainName(latest))}</span>
-          </div>
-          ${latestSecs.length ? `<div class="exec-sec-row mono">${latestSecs.map((s) => `<span class="exec-sec-chip">${esc(s)}</span>`).join("")}</div>` : ""}`;
-      }
-    }
-
-    const dirKindIcon = { approve: "👍", park: "⏸", reject: "✕", note: "💬" };
-    const renderExecDirRow = (d, fullText = false) => {
-      const txt = String(d.text || "");
-      const body = fullText || txt.length <= 64 ? txt : `${txt.slice(0, 64)}…`;
-      return `
-      <div class="exec-dir-row">
-        <span class="exec-dir-txt" ${fullText ? 'style="white-space:normal;overflow-wrap:anywhere;"' : ""} title="${esc(txt)}">${dirKindIcon[d.kind] || "💬"} <b>${esc(d.target_id || L("全局", "All"))}</b>: ${esc(body)}</span>
-        ${!ui.staticMode ? `<button type="button" class="exec-dir-done" data-resolve-directive="${esc(d.id)}" title="${L("标记已完成", "Mark resolved")}">✓</button>` : ""}
-      </div>`;
-    };
-    const extraOpenDirs = openDirs.slice(2);
-    const hasLongVisible = openDirs.slice(0, 2).some((d) => String(d.text || "").length > 64);
-    const dirRowsHtml = openDirs.length ? `
-      ${openDirs.slice(0, 2).map((d) => renderExecDirRow(d, false)).join("")}
-      ${(extraOpenDirs.length || hasLongVisible) ? `
-        <details class="exec-dir-more">
-          <summary>${extraOpenDirs.length ? L(`展开全部 ${openDirs.length} 条批示`, `Show all ${openDirs.length} directives`) : L("展开批示全文", "Expand full text")}</summary>
-          <div class="exec-dir-list" style="margin-top:4px;">
-            ${openDirs.map((d) => renderExecDirRow(d, true)).join("")}
-          </div>
-        </details>` : ""}
-    ` : `<div class="exec-empty">${L("暂无未处理批示 — 随时给下一轮 Agent 留决策", "No open directives — leave guidance for the next run")}</div>`;
-
-    return `
-      <section class="exec-strip" id="exec-decision-strip">
-        <div class="exec-head">
-          <div class="exec-head-left">
-            <span class="hero-eyebrow">${L("🎯 实验报表速览（零背景导读）", "🎯 RESEARCH BRIEF & DECISION BOARD")}</span>
-            <h1 class="exec-question">${esc(heroQ)}</h1>
-            <div class="exec-primer">
-              ${contextShort ? `<div class="exec-context-line" title="${esc(rawContext)}">${esc(contextShort)}</div>` : ""}
-              <div class="exec-metric-primer" ${rawPmDesc ? `title="${esc(rawPmDesc)}"` : ""}>
-                <span>📊 <b>${esc(pm.label || L("主指标", "Primary Metric"))}</b> (${esc(dirHint)})</span>
-                ${pmDescShort ? `<span class="exec-primer-sep">·</span><span>${esc(pmDescShort)}</span>` : ""}
-                ${secLabelList.length ? `<span class="exec-primer-sep">·</span><span class="exec-tradeoff-group">${L("同时看：", "Trade-offs: ")}${secLabelList.map((lbl) => `<span class="exec-primer-chip">${esc(lbl)}</span>`).join("")}</span>` : ""}
-              </div>
-            </div>
-          </div>
-          <div class="exec-head-actions">
-            ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview">🧭 ${L("项目背景", "Background")}</button>` : ""}
-            ${glossary.length > 0 ? `<button type="button" class="btn btn-sm btn-ghost" data-open-glossary="1">📖 ${L(`术语 (${glossary.length})`, `Glossary (${glossary.length})`)}</button>` : ""}
-            ${!ui.staticMode ? `<button type="button" class="btn btn-sm btn-primary" data-directive-open="project" data-directive-target="" data-directive-label="${esc(meta.project || L("项目全局", "Project"))}">💬 ${L("下达批示", "+ Directive")}</button>` : ""}
-          </div>
-        </div>
-        <div class="exec-grid">
-          <div class="exec-card ${cardNode ? "is-clickable" : ""}" ${cardNode ? `data-open-node="${esc(cardNode.id)}"` : ""}>
-            <div class="exec-card-top">
-              <span class="exec-card-k">${candidate ? L("候选实验", "Candidate") : L("🏆 当前最优", "🏆 Current Best")}</span>
-              ${champBadge}
-            </div>
-            ${candidate ? `<div class="exec-main-val">${L("尚无可比胜出者", "No comparable winner yet")}</div>` : ""}
-            ${cardNode ? `
-              <div class="exec-main-val"><span class="mono exec-big-num">${esc(cardNode.metric_text)}</span> <span class="exec-champ-name">${esc(cardNode.title)}</span></div>
-              ${cardSecSummary.length ? `<div class="exec-sec-row mono">${cardSecSummary.map((s) => `<span class="exec-sec-chip">${esc(s)}</span>`).join("")}</div>` : ""}
-              <div class="exec-sub">${esc(champSub)}</div>
-              ${champCautionNote && champCautionNote !== champSub ? `<div class="exec-caution-note">⚠ ${esc(champCautionNote)}</div>` : ""}
-            ` : `<div class="exec-empty">${L("尚无已完成的里程碑实测", "No completed milestone run yet")}</div>`}
-          </div>
-
-          <div class="exec-card">
-            <div class="exec-card-top">
-              <span class="exec-card-k">${runCardTitle}</span>
-              ${runPillHtml}
-            </div>
-            ${runBody}
-            <div class="exec-sub">${graveCnt > 0 ? L(`🪦 ${graveCnt} 条已作废/撤回（已隔离）`, `🪦 ${graveCnt} invalidated / isolated`) : L("0 条作废记录", "0 invalidated runs")}</div>
-          </div>
-
-          <div class="exec-card">
-            <div class="exec-card-top">
-              <span class="exec-card-k">🧭 ${L("人工批示", "Human Directives")}</span>
-              <span class="pill ${openDirCount > 0 ? "pill-p0" : "pill-muted"} mono">${L(`${openDirCount} 待处理`, `${openDirCount} open`)}</span>
-            </div>
-            <div class="exec-dir-list">${dirRowsHtml}</div>
-          </div>
-        </div>
-      </section>`;
-  }
-
   function renderHumanBranchCard(b, depth, nodeMap, branchMap, missingParent, isFiltered, childCount, isCollapsed, isSearchHit, isAncestorCtx, rootCount) {
     const st = normBranchStatus(b.status);
     const bm = BRANCH_STATUS_META[st] || BRANCH_STATUS_META.planned;
@@ -2069,7 +1881,8 @@
     const humanMode = LT.isHumanMode && LT.isHumanMode();
     if (heroSlot) {
       if (humanMode) {
-        heroSlot.innerHTML = renderHumanExecutiveStrip();
+        heroSlot.innerHTML = LT.renderDecision();
+        LT.wireDecision(heroSlot);
       } else {
         heroSlot.innerHTML = `
           <div class="hero-strip">

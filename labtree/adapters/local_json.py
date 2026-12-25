@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from ..adapter import GenericAdapter
+from ..importers import _RUN_FIELDS, _run_fields
 from ..paths import read_ledger_hints, utc_now_iso
 
 
@@ -62,14 +63,16 @@ class LocalJsonAdapter(GenericAdapter):
                 mapped_id = known_keys.get(raw_id) or known_keys.get(run_dir.name) or raw_id
                 mtime_iso = utc_now_iso(jf.stat().st_mtime)
 
+                fields = _run_fields(data)
                 metrics = data.get("metrics") if isinstance(data.get("metrics"), dict) else {}
                 if not metrics:
                     metrics = {
                         k: v for k, v in data.items()
-                        if isinstance(v, (int, float)) and not isinstance(v, bool)
+                        if k.lower() not in _RUN_FIELDS and isinstance(v, (int, float)) and not isinstance(v, bool)
                     }
                 status = str(data.get("status") or "completed").strip()
                 update_entry = {
+                    **fields,
                     "status": status,
                     "metrics": metrics,
                     "confidence": str(data.get("confidence") or "live"),
@@ -82,6 +85,7 @@ class LocalJsonAdapter(GenericAdapter):
                     node_updates[mapped_id] = update_entry
                 else:
                     discovered_nodes.append({
+                        **fields,
                         "id": raw_id,
                         "plain_name": str(data.get("plain_name") or data.get("title") or raw_id),
                         "title": str(data.get("title") or raw_id),
@@ -89,7 +93,6 @@ class LocalJsonAdapter(GenericAdapter):
                         "metrics": metrics,
                         "confidence": "live",
                         "confidence_label": "Local discovered",
-                        "config_diff": str(data.get("config_diff") or ""),
                         "remote": {
                             "host": "local",
                             "remote_key": raw_id,

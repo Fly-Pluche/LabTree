@@ -32,6 +32,23 @@ class TestCliAndServer(unittest.TestCase):
     def tearDown(self) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def test_log_preserves_matched_comparison_conditions(self) -> None:
+        rc, _, err = _run_cli(["init", "--dir", str(self.tmp), "--adapter", "local_json"])
+        self.assertEqual(rc, 0, err)
+        rc, out, err = _run_cli([
+            "log", "candidate", "--dir", str(self.tmp), "--control-id", "baseline",
+            "--cohort", "suite", "--eval-method", "unit", "--eval-scope", "full",
+            "--eval-mode", "real", "--budget", "2h", "--sample-size", "30",
+            "--config-diff", "Enable review", "-p", "review=true", "-m", "passed=24",
+            "-m", "total=30", "--no-auto-git", "--json",
+        ])
+        self.assertEqual(rc, 0, err)
+        node = json.loads(out)["node"]
+        self.assertTrue(node["params"]["review"])
+        self.assertEqual([node[k] for k in ("control_id", "cohort", "eval_method", "eval_scope",
+                                             "eval_mode", "budget", "sample_size", "config_diff")],
+                         ["baseline", "suite", "unit", "full", "real", "2h", 30, "Enable review"])
+
     def test_cli_init_zero_markdown_and_full_workflow(self) -> None:
         repo = self.tmp / "my_research_repo"
         repo.mkdir()

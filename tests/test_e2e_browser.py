@@ -31,6 +31,62 @@ def _launch_browser(pw):
 
 
 @unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed")
+class TestAutomaticSummary(unittest.TestCase):
+    def test_new_projects_get_a_summary_without_board_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", LABTREE_NO_REGISTRY="1"), \
+                contextlib.redirect_stdout(io.StringIO()), sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            for kind, flags in (("ratio", []), ("loss", ["--detail-level", "full", "--metric-key", "loss", "--lower-is-better"])):
+                repo = Path(tmp) / kind
+                repo.mkdir()
+                self.assertEqual(cli_main(["init", "--dir", str(repo), "--ui-lang", "zh", *flags]), 0)
+                server, port = create_server(repo / ".experiments", host="127.0.0.1", port=0)
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                try:
+                    page = browser.new_page(viewport={"width": 1440, "height": 1000})
+                    page.set_default_timeout(5000)
+                    errors = []
+                    page.on("pageerror", lambda exc: errors.append(str(exc)))
+                    page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+                    summary = page.locator("#exec-decision-strip")
+                    self.assertTrue(summary.locator('[data-board-page="summary"][aria-pressed=true]').is_visible())
+                    self.assertIn("首条", summary.inner_text())
+                    self.assertEqual(summary.locator("tbody tr").count(), 0)
+                    common = ["--dir", str(repo), "--no-auto-git", "--cohort", "dev30",
+                              "--eval-method", "suite", "--eval-mode", "real", "--eval-scope", "full",
+                              "--budget", "2h", "--sample-size", "30"]
+                    for rid, score, fee, opts in (
+                        ("base", "passed=21" if kind == "ratio" else "loss=0.50", 4, ["--baseline", "-p", "review=false"]),
+                        ("new", "passed=24" if kind == "ratio" else "loss=0.42", 3, [
+                            "--control-id", "base", "-p", "review=true", "--config-diff", "增加一次审查"]),
+                    ):
+                        self.assertEqual(cli_main(["log", rid, *common, "-m", score, "-m", "total=30",
+                                                   "-m", f"cloud_usd={fee}", *opts]), 0)
+                    page.evaluate("LT.checkForExternalUpdates({force:true})")
+                    self.assertFalse(page.evaluate("Boolean(LT.getOverview()?.decision_board)"))
+                    self.assertIn("new", summary.locator("h1").inner_text())
+                    table = summary.locator(".board-comparison")
+                    self.assertIn("增加一次审查", table.inner_text())
+                    self.assertIn("+10.0 pp" if kind == "ratio" else "-0.08", table.inner_text())
+                    self.assertIn("$3", table.inner_text())
+                    self.assertTrue(summary.locator('[data-effect-id="new"]').is_visible())
+                    self.assertEqual(summary.locator("[data-record-id]").count(), 2)
+                    summary.locator('[data-board-page="group"]').click()
+                    self.assertTrue(summary.locator('[data-board-page="group"][aria-pressed=true]').is_visible())
+                    self.assertFalse(summary.locator(".board-index").is_visible())
+                    summary.locator('[data-board-page="summary"]').click()
+                    self.assertTrue(summary.locator(".board-index").is_visible())
+                    self.assertEqual(errors, [])
+                    page.close()
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join(timeout=3)
+            browser.close()
+
+
+@unittest.skipUnless(HAS_PLAYWRIGHT, "playwright not installed")
 class TestBrowserE2E(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="labtree-e2e-"))
