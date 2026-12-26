@@ -2,7 +2,7 @@
 ((LT) => {
   "use strict";
 
-  const { $, HL_COLOR_META, L, NODE_STATUS_META, activeCaveats, annotateGlossaryTerms, applyTextHighlights, esc, fmtPrimaryDelta, fmtPrimaryLabel, fmtScalarNumber, fmtSecondaryVal, formatConfigDiff, getBaselineNode, getComparisonMatrices, getMeta, getMethodologyWarnings, getNodeMap, getNodes, getOutcomeBadge, hlColorOf, isGraveNode, isNum, isPartialNode, isSmallSampleNode, nodeStatusLabel, plainName, primaryScore, renderComparisonTable, renderSignalPill, ui } = LT;
+  const { $, HL_COLOR_META, L, activeCaveats, annotateGlossaryTerms, applyTextHighlights, esc, fmtPrimaryDelta, fmtPrimaryLabel, fmtScalarNumber, fmtSecondaryVal, formatConfigDiff, getBaselineNode, getComparisonMatrices, getMeta, getMethodologyWarnings, getNodeMap, getNodes, getOutcomeBadge, hlColorOf, isGraveNode, isNum, isPartialNode, isSmallSampleNode, nodeStatusLabel, plainName, primaryScore, renderComparisonTable, renderSignalPill, ui } = LT;
 
   /* ---------- TAB 2: Experiments ---------- */
   let pairedDiffSeq = 0;
@@ -102,35 +102,51 @@
     return bestId ? nodeMap.get(bestId) : null;
   }
 
+  function guideHeading(title) {
+    return String(title || "").replace(/^[\p{Extended_Pictographic}\uFE0F\u200D\s]+/u, "");
+  }
+
   function renderComparisonGuide() {
     const guide = ui.payload && ui.payload.state && ui.payload.state.comparison_guide;
     if (!guide || typeof guide !== "object") return "";
     const cards = Array.isArray(guide.cards) ? guide.cards : [];
     if (!cards.length) return "";
-    const isOpen = guide.default_open === true;
+    // Read disclosure state only from this project's existing guide. A project
+    // switch (including returning to a previous project) uses its own defaults.
+    const previous = $("compare-matrices-slot")?.querySelector(".cmp-guide-panel");
+    const sameProject = previous?.dataset.epoch === String(ui.projectEpoch);
+    const isOpen = sameProject ? previous.open : guide.default_open === true;
+    const expanded = new Set(sameProject ? [...previous.querySelectorAll("[data-guide-card][open]")].map(el => el.dataset.guideCard) : []);
+    function guideItems(card, index) {
+      if (!Array.isArray(card.items) || !card.items.length) return "";
+      const list = `<ul class="cmp-guide-list">${card.items.map(it =>
+        `<li><b>${esc(it.label || "")}</b>${L("：", ": ")}${esc(it.desc || "")}</li>`).join("")}</ul>`;
+      const length = card.items.reduce((sum, it) => sum + String(it.label || "").length + String(it.desc || "").length, 0);
+      if (length <= 200) return list;
+      const id = String(card.id ?? index);
+      const count = card.items.length;
+      return `<details data-guide-card="${esc(id)}" ${expanded.has(id) ? "open" : ""}>
+        <summary>${LT.ico("chevron-right")} ${L(`查看 ${count} 项说明`, `Details (${count})`)}</summary>
+        ${list}</details>`;
+    }
     return `
-      <details class="cmp-guide-panel" ${isOpen ? "open" : ""}>
+      <details class="cmp-guide-panel" data-epoch="${esc(ui.projectEpoch)}" ${isOpen ? "open" : ""}>
         <summary class="cmp-guide-summary">
           <div class="cmp-guide-head">
-            <span class="cmp-guide-title">${esc(guide.title || L("💡 30 秒看懂表里的方案 / 策略 / 选题", "💡 30-Second Plain-Language Guide"))}</span>
+            <span class="cmp-guide-title">${LT.ico("lightbulb")} ${esc(guideHeading(guide.title) || L("30 秒看懂表里的方案 / 策略 / 选题", "30-Second Plain-Language Guide"))}</span>
             ${guide.subtitle ? `<span class="cmp-guide-sub">${esc(guide.subtitle)}</span>` : ""}
           </div>
-          <span class="cmp-guide-toggle-hint">${L("点击收起 / 展开", "Toggle")}</span>
+          <span class="cmp-guide-toggle-hint">${LT.ico("chevron-down")}</span>
         </summary>
         <div class="cmp-guide-grid">
-          ${cards.map((c) => `
+          ${cards.map((c, i) => `
             <div class="cmp-guide-card">
               <div class="cmp-guide-card-head">
-                ${c.icon ? `<span class="cmp-guide-icon">${esc(c.icon)}</span>` : ""}
-                <span class="cmp-guide-card-title">${esc(c.title || "")}</span>
+                ${c.icon ? `<span class="cmp-guide-icon">${esc(guideHeading(c.icon)) || LT.ico(["flask", "sliders", "target"][i % 3])}</span>` : ""}
+                <span class="cmp-guide-card-title">${esc(guideHeading(c.title))}</span>
               </div>
               ${c.summary ? `<div class="cmp-guide-card-summary">${esc(c.summary)}</div>` : ""}
-              ${Array.isArray(c.items) && c.items.length ? `
-                <ul class="cmp-guide-list">
-                  ${c.items.map((it) => `
-                    <li><b>${esc(it.label || "")}</b>：${esc(it.desc || "")}</li>
-                  `).join("")}
-                </ul>` : ""}
+              ${guideItems(c, i)}
             </div>
           `).join("")}
         </div>
@@ -208,7 +224,7 @@
     bar.innerHTML = `
       <strong>${esc(L(`${nodes.length} 个实验`, `${nodes.length} runs`))}</strong>
       <span>${esc(L(`已选 ${count}`, `${count} selected`))}</span>
-      <span class="wb-reference">${L("分析基准", "Baseline")} · ${base ? `📌 ${esc(plainName(base))}` : L("无", "None")}</span>
+      <span class="wb-reference">${LT.ico("pin")} ${L("分析基准", "Baseline")} · ${base ? esc(plainName(base)) : L("无", "None")}</span>
       ${ui.wbBaselineId !== null ? `<button type="button" class="btn btn-sm btn-ghost" id="wb-reset-base">${L("重置自动", "Reset auto")}</button>` : ""}
       ${ui.wbBaselineReset ? `<span role="status" class="panel-hint">${L("基准不在当前口径，已切回自动基准", "Pinned baseline outside cohort — reset to auto")}</span>` : ""}
       <div class="panel-controls">
@@ -245,6 +261,8 @@
     };
     group.onmouseover = e => highlight(e, true);
     group.onmouseout = e => highlight(e, false);
+    group.onfocusin = e => highlight(e, true);
+    group.onfocusout = e => highlight(e, false);
   }
 
   function renderCohortBar() {
@@ -265,14 +283,15 @@
     const totalN = visibleNodes.length;
     bar.innerHTML = `
       ${cohorts.length >= 2 ? `
-        <span class="cohort-bar-label">🧪 ${L("评测口径切片（同口径对齐）", "Benchmark Cohort")}</span>
+        <span class="cohort-bar-label">${LT.ico("flask")} ${L("评测组", "Benchmark Cohort")}</span>
         <button type="button" class="cohort-pill ${ui.compareCohort === "all" ? "active" : ""}" data-cohort="all">
           <span>${L("全部口径", "All Cohorts")}</span>
           <span class="cnt mono">${totalN}</span>
         </button>
         ${cohorts.map((c) => `
           <button type="button" class="cohort-pill ${ui.compareCohorts.includes(c.name) ? "active" : ""}" data-cohort="${esc(c.name)}">
-            <span>${ui.cohortMultiMode ? (ui.compareCohorts.includes(c.name) ? "☑ " : "☐ ") : ""}${esc(c.name)}</span>
+            ${ui.cohortMultiMode ? `<span class="cohort-check" aria-hidden="true">${ui.compareCohorts.includes(c.name) ? LT.ico("check") : ""}</span>` : ""}
+            <span>${esc(c.name)}</span>
             <span class="cnt mono">${c.count}</span>
           </button>
         `).join("")}
@@ -322,11 +341,11 @@
     }
     slot.innerHTML = `
       <div class="method-warn-panel">
-        <div class="method-warn-head">⚠️ ${L("统计学与实验口径关键提醒（读表必看）", "Statistical & Methodology Advisories")}</div>
+        <div class="method-warn-head">${LT.ico("alert")} ${L("统计与评测口径提醒", "Statistical & Methodology Advisories")}</div>
         <div class="method-warn-list">
           ${warns.map((w) => {
             if (typeof w === "string") return `<div class="method-warn-item">${esc(w)}</div>`;
-            return `<div class="method-warn-item">${w.title ? `<b>${esc(w.title)}：</b>` : ""}${esc(w.detail || "")}</div>`;
+            return `<div class="method-warn-item">${w.title ? `<b>${esc(w.title)}</b> ` : ""}${esc(w.detail || "")}</div>`;
           }).join("")}
         </div>
       </div>`;
@@ -349,16 +368,16 @@
     bar.style.display = "flex";
     bar.innerHTML = `
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span class="cohort-bar-label">👁️ ${L("对比视图顺序", "View Order")}</span>
+        <span class="cohort-bar-label">${LT.ico("layers")} ${L("对比视图顺序", "View Order")}</span>
         <div class="seg" id="compare-order-seg">
-          <button type="button" data-cmp-order="tables" class="${ui.compareOrder === "tables" ? "active" : ""}">📋 ${L("先看全景对照表", "Tables First")}</button>
-          <button type="button" data-cmp-order="charts" class="${ui.compareOrder === "charts" ? "active" : ""}">📊 ${L("先看实验工作台", "Charts First")}</button>
+          <button type="button" data-cmp-order="tables" class="${ui.compareOrder === "tables" ? "active" : ""}">${LT.ico("file-text")} ${L("先看全景对照表", "Tables First")}</button>
+          <button type="button" data-cmp-order="charts" class="${ui.compareOrder === "charts" ? "active" : ""}">${LT.ico("chart")} ${L("先看实验工作台", "Charts First")}</button>
         </div>
       </div>
       <div class="compare-jump-links">
-        ${hasMatrices ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-matrices-slot">↓ ${L("全景对照表", "Tables")}</button>` : ""}
-        <button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-charts-group">↓ ${L("实验工作台", "Experiments")}</button>
-        ${hasWarnings ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-warnings-slot">↓ ${L("口径提醒", "Caveats")}</button>` : ""}
+        ${hasMatrices ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-matrices-slot">${LT.ico("chevron-down")} ${L("全景对照表", "Tables")}</button>` : ""}
+        <button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-charts-group">${LT.ico("chevron-down")} ${L("实验工作台", "Experiments")}</button>
+        ${hasWarnings ? `<button type="button" class="btn btn-sm btn-ghost" data-cmp-jump="compare-warnings-slot">${LT.ico("chevron-down")} ${L("口径提醒", "Caveats")}</button>` : ""}
       </div>
     `;
     bar.querySelectorAll("[data-cmp-order]").forEach((btn) => {
@@ -503,9 +522,9 @@
     const compB = LT.getNodeComparability ? (LT.getNodeComparability(b) || {}) : {};
     const cmpBannerCls = pairCmp.verdict === "incomparable" ? "is-blocker" : (pairCmp.verdict === "caution" ? "is-caution" : "is-ok");
     const cmpHeadline = pairCmp.verdict === "incomparable"
-      ? `⛔ ${L("不可直接比较（禁止据此宣布胜负）", "Not Directly Comparable — Do NOT Declare a Winner")}`
+      ? `${LT.ico("ban")} ${L("不可直接比较（禁止据此宣布胜负）", "Not Directly Comparable — Do NOT Declare a Winner")}`
       : (pairCmp.verdict === "caution"
-        ? `⚠️ ${L("同口径但存在注意事项，请结合条件解读差异", "Comparable with Cautions — Verify Conditions")}`
+        ? `${LT.ico("alert")} ${L("同口径但存在注意事项，请结合条件解读差异", "Comparable with Cautions — Verify Conditions")}`
         : `✓ ${L("同口径可比（评测集、范围、环境与预算一致）", "Directly Comparable (Aligned Protocol)")}`);
     const cmpReasons = [...(pairCmp.blockers || []), ...(pairCmp.cautions || [])];
     const diffComparabilityHtml = `
@@ -555,10 +574,10 @@
           </div>
         </div>
         ${diffComparabilityHtml}
-        ${(!ui.staticMode && a.item_results_path && b.item_results_path) ? `<div id="paired-diff-slot" class="paired-diff-box"><span style="color:var(--text-3);font-size:12px;">⏳ ${L("正在加载逐样本配对差异…", "Loading paired item diff…")}</span></div>` : ""}
+        ${(!ui.staticMode && a.item_results_path && b.item_results_path) ? `<div id="paired-diff-slot" class="paired-diff-box"><span style="color:var(--text-3);font-size:12px;">${LT.ico("clock")} ${L("正在加载逐样本配对差异…", "Loading paired item diff…")}</span></div>` : ""}
         <div class="diff-grid">
           <div>
-            <div class="diff-sec-label">📊 ${L("指标对比", "Metrics Diff")}</div>
+            <div class="diff-sec-label">${LT.ico("chart")} ${L("指标对比", "Metrics Diff")}</div>
             <table class="diff-table">
               <thead>
                 <tr>
@@ -592,7 +611,7 @@
           </div>
 
           <div>
-            <div class="diff-sec-label">🧪 ${L("评测口径与可比条件对比", "Protocol & Comparability Check")}</div>
+            <div class="diff-sec-label">${LT.ico("flask")} ${L("评测口径与可比条件对比", "Protocol & Comparability Check")}</div>
             <table class="diff-table">
               <thead>
                 <tr><th>${L("条件", "Dimension")}</th><th>A · ${esc(a.id)}</th><th>B · ${esc(b.id)}</th></tr>
@@ -610,7 +629,7 @@
 
           ${paramKeys.length || a.config_diff || b.config_diff ? `
             <div>
-              <div class="diff-sec-label">⚙️ ${L("超参与配置差异", "Parameters & Config Diff")}</div>
+              <div class="diff-sec-label">${LT.ico("sliders")} ${L("超参与配置差异", "Parameters & Config Diff")}</div>
               <table class="diff-table">
                 <thead>
                   <tr><th>${L("参数", "Param")}</th><th>A · ${esc(a.id)}</th><th>B · ${esc(b.id)}</th></tr>
@@ -638,7 +657,7 @@
 
           ${(fmA.length || fmB.length) ? `
             <div>
-              <div class="diff-sec-label">🔍 ${L("失败模式对比", "Failure Modes")}</div>
+              <div class="diff-sec-label">${LT.ico("search")} ${L("失败模式对比", "Failure Modes")}</div>
               <table class="diff-table">
                 <thead><tr><th>A · ${esc(a.id)}</th><th>B · ${esc(b.id)}</th></tr></thead>
                 <tbody>
@@ -668,7 +687,7 @@
           const pSlot = $("paired-diff-slot");
           if (!pSlot) return;
           if (!pd || !pd.ok) {
-            pSlot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">⚠️ ${esc((pd && pd.error) || L("逐样本配对加载失败", "Failed to load paired diff"))}</span>`;
+            pSlot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">${LT.ico("alert")} ${esc((pd && pd.error) || L("逐样本配对加载失败", "Failed to load paired diff"))}</span>`;
             return;
           }
           const testLbl = pd.test_kind === "mcnemar_exact" ? "McNemar exact" : (pd.test_kind === "mcnemar_chi2_cc" ? "McNemar χ²-cc" : "");
@@ -676,15 +695,15 @@
           const deltaTxt = isNum(pd.delta) ? `${pd.delta >= 0 ? "+" : ""}${(pd.delta * 100).toFixed(2)} pp` : "";
           pSlot.innerHTML = `
             <div class="paired-diff-head">
-              <b>🔬 ${L("逐样本配对差异 (Paired Item Diff)", "Paired Item Diff")}</b>
+              <b>${LT.ico("flask")} ${L("逐样本配对差异 (Paired Item Diff)", "Paired Item Diff")}</b>
               <span class="pill pill-muted mono">n=${esc(pd.shared_items)}</span>
-              ${pd.comparability_blocked ? `<span class="pill pill-failed">⛔ ${L("不可比·禁判胜", "Incomparable")}</span>` : (deltaTxt ? `<span class="pill ${pd.delta > 0 ? "pill-done" : (pd.delta < 0 ? "pill-failed" : "pill-muted")} mono">${esc(deltaTxt)}</span>` : "")}
+              ${pd.comparability_blocked ? `<span class="pill pill-failed">${LT.ico("ban")} ${L("不可比·禁判胜", "Incomparable")}</span>` : (deltaTxt ? `<span class="pill ${pd.delta > 0 ? "pill-done" : (pd.delta < 0 ? "pill-failed" : "pill-muted")} mono">${esc(deltaTxt)}</span>` : "")}
               ${pTxt ? `<span class="pill pill-muted mono">${esc(pTxt)}</span>` : ""}
-              ${pd.file_drifted ? `<span class="pill pill-queued">⚠️ ${L("结果文件已漂移", "File Drifted")}</span>` : ""}
+              ${pd.file_drifted ? `<span class="pill pill-queued">${LT.ico("alert")} ${L("结果文件已漂移", "File Drifted")}</span>` : ""}
             </div>
             <div class="paired-diff-stats mono">
-              <span class="pd-fixed">✅ ${L("B 新增通过", "Fixed (B)")}: +${esc(pd.b_only_pass)}</span>
-              <span class="pd-reg">❌ ${L("B 新增回退", "Regressed")}: -${esc(pd.a_only_pass)}</span>
+              <span class="pd-fixed">${LT.ico("check")} ${L("B 新增通过", "Fixed (B)")}: +${esc(pd.b_only_pass)}</span>
+              <span class="pd-reg">${LT.ico("close")} ${L("B 新增回退", "Regressed")}: -${esc(pd.a_only_pass)}</span>
               <span>${L("均通过", "Both Pass")}: ${esc(pd.both_pass)}</span>
               <span>${L("均失败", "Both Fail")}: ${esc(pd.both_fail)}</span>
             </div>
@@ -695,7 +714,7 @@
         .catch(() => {
           if (reqSeq !== pairedDiffSeq || epoch !== ui.projectEpoch || `${(ui.diffIds || [])[0]}::${(ui.diffIds || [])[1]}` !== pairKey) return;
           const pSlot = $("paired-diff-slot");
-          if (pSlot) pSlot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">⚠️ ${L("逐样本配对请求失败，请重试", "Paired item diff request failed")}</span>`;
+          if (pSlot) pSlot.innerHTML = `<span style="color:var(--pill-fail-text);font-size:12px;">${LT.ico("alert")} ${L("逐样本配对请求失败，请重试", "Paired item diff request failed")}</span>`;
         });
     }
   }
@@ -815,12 +834,14 @@
     const totalPins = ui.scatterPinnedIds.length;
     const hidden = ui.scatterHiddenIds.length;
     const pareto = $("btn-scatter-pareto-only");
+    pareto.innerHTML = LT.ico("trend") + L("仅帕累托前沿", "Pareto Only");
     pareto.classList.toggle("active", ui.scatterParetoOnly);
     pareto.setAttribute("aria-pressed", ui.scatterParetoOnly);
     pareto.onclick = () => { ui.scatterParetoOnly = !ui.scatterParetoOnly; refreshFocus(); };
-    picker.textContent = count ? L(`🎯 自选 (${count})`, `🎯 Pinned (${count})`) : L("🎯 自选点位", "🎯 Pick Points");
+    picker.innerHTML = LT.ico("target") + (count ? L(`自选 (${count})`, `Pinned (${count})`) : L("自选点位", "Pick Points"));
     picker.classList.toggle("active", count > 0);
     const reset = $("btn-scatter-reset");
+    reset.innerHTML = LT.ico("refresh") + L("重置", "Reset");
     reset.hidden = !(totalPins || hidden || ui.scatterParetoOnly || ui.cohortMultiMode || ui.cohortUserExplicit || ui.compareCohort !== resolveSmartDefaultCohort());
     reset.onclick = () => {
       closeScatterPicker();
@@ -865,7 +886,7 @@
         const n = p.node;
         return `<label><input type="checkbox" data-pick-id="${esc(n.id)}" ${ui.scatterPinnedIds.includes(n.id) ? "checked" : ""}>
           <span><span class="code-tag">${esc(n.id)}</span> ${esc(plainName(n))}
-          ${frontier.has(p) ? `<span class="picker-star" title="${L("帕累托前沿", "Pareto frontier")}">★</span>` : ""}
+          ${frontier.has(p) ? `<span class="picker-star" title="${L("帕累托前沿", "Pareto frontier")}">${LT.ico("star")}</span>` : ""}
           ${ui.scatterHiddenIds.includes(n.id) ? `<span class="pill pill-muted">${L("已隐藏", "Hidden")}</span>` : ""}
           ${ui.compareCohorts.length !== 1 && n.cohort ? `<span class="cohort-tag">${esc(n.cohort)}</span>` : ""}
           <small class="mono">${esc(pm.label)} ${esc(fmtPrimaryLabel(n))} · ${esc(sec.label)} ${esc(fmtSecondaryVal(n, sec))}</small></span></label>`;
@@ -910,6 +931,20 @@
     document.querySelector(".sc-pt[aria-expanded=true]")?.setAttribute("aria-expanded", "false");
   }
 
+  // Bound labels in SVG units. CJK glyphs occupy a full em; numbers and
+  // Latin text use the same conservative advance as the chart's mono face.
+  function fitLabel(text, available, size = 12) {
+    let width = 0, result = "";
+    for (const c of String(text)) {
+      width += size * (c.codePointAt(0) > 127 ? 1 : 0.64);
+      if (width > available - size) return result + "…";
+      result += c;
+    }
+    return result;
+  }
+
+  const chartWidth = svg => Math.max(240, Math.min(svg.clientWidth || 560, 560));
+
   function renderScatter() {
     dismissScatterTip();
     const svg = $("scatter-svg");
@@ -930,16 +965,20 @@
       <span class="legend-item"><span class="legend-dash"></span> ${L("帕累托前沿", "Pareto")} / ${L("基准", "Baseline")}</span>
     `;
 
-    const W = 560, H = 320;
-    const pad = { l: 50, r: 26, t: 22, b: 38 };
+    const W = chartWidth(svg);
+    const narrow = W < 430;
+    const H = narrow ? 250 : 320;
+    svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    const pad = { l: 60, r: 24, t: 22, b: 45 };
     const pw = W - pad.l - pad.r;
     const ph = H - pad.t - pad.b;
+    const emptyPlot = message => `<text x="${W/2}" y="${H/2}" text-anchor="middle" fill="var(--text-2)" font-size="12">${esc(message)}</text>`;
 
     if (!secDef) {
       syncYScaleButton(false);
       renderFocus([], null, pm, []);
       $("scatter-count").textContent = L("0 个实测点", "0 runs plotted");
-      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--text-2)" font-size="12">${L("当前项目未配置次级指标轴（secondary_metrics）", "No secondary metric axis configured (secondary_metrics)")}</text>`;
+      svg.innerHTML = emptyPlot(L("尚未配置次级指标轴", "No secondary axis defined"));
       return;
     }
 
@@ -960,7 +999,9 @@
     );
 
     if (!pts.length) {
-      svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--text-2)" font-size="12">${candidates.length ? L("当前筛选无点位，请调整筛选或重置", "No visible points. Adjust filters or reset.") : L(`暂无同时含${esc(pm.label)}与${esc(secDef.label)}的实测点`, `No runs with both ${esc(pm.label)} and ${esc(secDef.label)}`)}</text>`;
+      svg.innerHTML = emptyPlot(candidates.length
+        ? L("当前筛选无点位，请调整筛选或重置", "No points. Adjust filters.")
+        : L("暂无同时包含两项指标的记录", "No runs with both metrics"));
       return;
     }
 
@@ -1011,10 +1052,10 @@
       const yy = sy(yv);
       const yLbl = isPercentY ? `${yv.toFixed(yDecimals)}%` : `${yDecimals > 2 ? yv.toFixed(yDecimals) : fmtScalarNumber(yv)}${pm.unit || ""}`;
       gridHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--scatter-grid)" />`;
-      gridHtml += `<text x="${pad.l - 8}" y="${yy + 3.5}" text-anchor="end" fill="var(--text-3)" font-size="10" class="mono">${esc(yLbl)}</text>`;
+      gridHtml += `<text x="${pad.l - 8}" y="${yy + 3.5}" text-anchor="end" fill="var(--text-2)" font-size="11" class="mono">${esc(yLbl)}</text>`;
     }
 
-    const xTicks = 5;
+    const xTicks = narrow ? (W < 330 ? 2 : 3) : 5;
     const xDec = typeof secDef.decimals === "number" ? (secDef.decimals > 0 ? 1 : 0) : 1;
     const tightX = (domMaxX - domMinX) < 12;
     for (let i = 0; i <= xTicks; i++) {
@@ -1023,9 +1064,11 @@
       gridHtml += `<line x1="${xx}" y1="${pad.t}" x2="${xx}" y2="${H - pad.b}" stroke="var(--scatter-grid-x)" />`;
       const decUse = tightX ? Math.max(1, xDec, tickPrecision((domMaxX - domMinX) / xTicks)) : (xv < 10 ? xDec : 0);
       const lbl = `${secDef.prefix || ""}${xv.toFixed(decUse)}${secDef.suffix || ""}`;
-      gridHtml += `<text x="${xx}" y="${H - pad.b + 17}" text-anchor="middle" fill="var(--text-3)" font-size="10" class="mono">${esc(lbl)}</text>`;
+      const tickX = i === xTicks ? Math.min(xx, W - lbl.length * 3.6 - 2) : xx;
+      gridHtml += `<text x="${tickX}" y="${H - pad.b + 17}" text-anchor="middle" fill="var(--text-2)" font-size="11" class="mono">${esc(lbl)}</text>`;
     }
-    gridHtml += `<text x="${pad.l + pw / 2}" y="${H - 4}" text-anchor="middle" fill="var(--text-2)" font-size="10.5">${esc(secDef.axis_label || secDef.label)}</text>`;
+    const axis = secDef.axis_label || secDef.label;
+    gridHtml += `<text x="${W / 2}" y="${H - 5}" text-anchor="middle" fill="var(--text-body)" font-size="12">${esc(fitLabel(axis, W - 8))}<title>${esc(axis)}</title></text>`;
 
     let baseHtml = "";
     const placedBoxes = [];
@@ -1043,8 +1086,8 @@
       const bx = base.metrics ? base.metrics[xKey] : null;
       if (by !== null && by >= domMinY && by <= domMaxY) {
         const yy = sy(by);
-        const byStr = isPercentY ? `${by.toFixed(0)}%` : `${fmtScalarNumber(by)}${pm.unit || ""}`;
-        const bName = plainName(base);
+        const byStr = isPercentY ? `${by.toFixed(1)}%` : `${fmtScalarNumber(by)}${pm.unit || ""}`;
+        const bName = fitLabel(base.id, Math.max(40, pw * .34), 11);
         const bText = `${L("基准", "Baseline")} · ${bName} ${byStr}`;
         const bw = estTextW(bText, 6.4);
         const bh = 14;
@@ -1071,7 +1114,7 @@
           if (sc < bestS) { bestS = sc; chosen = c; }
         }
         baseHtml += `<line x1="${pad.l}" y1="${yy}" x2="${W - pad.r}" y2="${yy}" stroke="var(--emerald)" stroke-opacity="0.45" stroke-dasharray="4 4" stroke-width="1.2" />`;
-        baseHtml += `<text x="${chosen.tx}" y="${chosen.ty}" text-anchor="${chosen.anchor}" fill="var(--emerald)" font-size="10" font-weight="600" class="mono">${esc(bText)}</text>`;
+        baseHtml += `<text x="${chosen.tx}" y="${chosen.ty}" text-anchor="${chosen.anchor}" fill="var(--pill-done-text)" font-size="11" font-weight="600" class="mono">${esc(bText)}</text>`;
         placedBoxes.push(boxFromLabel(chosen.tx, chosen.ty, chosen.anchor, bw, bh));
       }
       if (isNum(bx) && bx >= domMinX && bx <= domMaxX) {
@@ -1142,10 +1185,10 @@
 
     const pointsHtml = renderedPts.map((p) => {
       const cx = p.px, cy = p.py;
-      const sm = NODE_STATUS_META[p.node.status] || NODE_STATUS_META.completed;
-      const color = p.grave ? "#fb7185" : (p.node === base ? "#34d399" : sm.color);
+      const color = p.grave ? "var(--rose)" : p.node === base || !p.smoke ? "var(--emerald)" : "var(--sky)";
       const lbl = p.node.id;
-      const estW = estTextW(lbl, 7.2);
+      const pointLabel = fitLabel(lbl, pw - 16, 11);
+      const estW = estTextW(pointLabel, 7.2);
       const estH = 15;
 
       const candidates = [
@@ -1228,7 +1271,7 @@
           <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="13" fill="transparent" />
           ${hlRing}
           ${marker}
-          <g class="wb-point-label">${leader}<text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(p.node.highlighted ? `★${lbl}` : lbl)}</text></g>
+          <g class="wb-point-label">${leader}<text x="${best.lx.toFixed(1)}" y="${best.ly.toFixed(1)}" text-anchor="${best.anchor}" fill="${p.grave ? "var(--rose)" : "var(--scatter-label)"}" font-size="10.5" font-weight="600" class="mono">${esc(pointLabel)}</text></g>
         </g>
       `;
     }).join("");
@@ -1247,8 +1290,8 @@
         const pinned = ui.scatterPinnedIds.includes(id);
         const secLines = secs.map((s) => `${s.label}: ${fmtSecondaryVal(n, s)}`).join(" · ");
         tip.innerHTML = `
-          <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${n.highlighted ? `<span class="pill hl-pill hl-${hlColorOf(n.highlight_color)}">★</span>` : ""}${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span> ${renderSignalPill(n, { compact: true })}</div>
-          ${n.highlighted && n.highlight_note ? `<div style="margin-bottom:4px;font-size:10.5px;color:var(--pill-p0-text);">★ ${esc(n.highlight_note)}</div>` : ""}
+          <div style="font-weight:700;margin-bottom:4px;display:flex;align-items:center;gap:5px;flex-wrap:wrap;">${n.highlighted ? `<span class="pill hl-pill hl-${hlColorOf(n.highlight_color)}">${LT.ico("star")}</span>` : ""}${esc(plainName(n))} <span class="code-tag">${esc(n.id)}</span> ${renderSignalPill(n, { compact: true })}</div>
+          ${n.highlighted && n.highlight_note ? `<div style="margin-bottom:4px;font-size:10.5px;color:var(--pill-p0-text);">${LT.ico("star")} ${esc(n.highlight_note)}</div>` : ""}
           <div style="color:var(--text-2);" class="mono">
             ${esc(pm.label)}: <b style="color:var(--text)">${esc(fmtPrimaryLabel(n))}</b>
             ${secLines ? `<br/>${esc(secLines)}` : ""}
@@ -1266,10 +1309,10 @@
             ].filter(Boolean);
             return `<div class="mono" style="margin-top:3px;font-size:10px;color:var(--text-3);">${esc(parts.join(" · "))}</div>`;
           })()}
-          ${(isGraveNode(n) || (LT.isWithdrawnNode && LT.isWithdrawnNode(n))) && (n.withdrawal_reason || n.graveyard_reason) ? `<div style="margin-top:3px;font-size:10.5px;color:var(--pill-fail-text);">🪦 ${esc(n.withdrawal_reason || n.graveyard_reason)}</div>` : ""}
+          ${(isGraveNode(n) || (LT.isWithdrawnNode && LT.isWithdrawnNode(n))) && (n.withdrawal_reason || n.graveyard_reason) ? `<div style="margin-top:3px;font-size:10.5px;color:var(--pill-fail-text);">${LT.ico("archive")} ${esc(n.withdrawal_reason || n.graveyard_reason)}</div>` : ""}
           <div class="picker-actions">
-            <button type="button" class="btn btn-sm btn-ghost" data-scatter-tip-inspect>🔍 ${L("详情", "Inspect")}</button>
-            <button type="button" class="btn btn-sm btn-ghost" data-scatter-tip-pin>🎯 ${pinned ? L("取消自选", "Unpin") : L("自选", "Pin")}</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-scatter-tip-inspect>${LT.ico("search")} ${L("详情", "Inspect")}</button>
+            <button type="button" class="btn btn-sm btn-ghost" data-scatter-tip-pin>${LT.ico("target")} ${pinned ? L("取消自选", "Unpin") : L("自选", "Pin")}</button>
             <button type="button" class="btn btn-sm btn-ghost" data-scatter-tip-hide>× ${L("隐藏", "Hide")}</button>
           </div>
         `;
@@ -1360,28 +1403,42 @@
       const direction = metric.higher_is_better === false ? 1 : -1;
       rows.sort((a, b) => Number(b.tone === "raw") - Number(a.tone === "raw") || direction * (a.amount - b.amount));
     }
+    drawDeltaRows = () => renderDeltaRows(rows, base, metric);
+    drawDeltaRows();
+  }
+
+  let drawDeltaRows;
+  function renderDeltaRows(rows, base, metric) {
     const max = Math.max(0, ...rows.map(r => Math.abs(r.amount))) || 1;
     const diverging = base || rows.some(r => r.amount < 0);
-    const origin = diverging ? 300 : 160;
-    const height = Math.max(70, rows.length * 30 + 30);
     const svg = $("wb-delta-svg");
-    svg.setAttribute("viewBox", `0 0 560 ${height}`);
+    const width = chartWidth(svg);
+    // Keep the full value visible at phone sizes by placing the bar under the name.
+    const narrow = width < 430;
+    const stride = narrow ? 41 : 33;
+    const left = narrow ? 10 : width * 0.36;
+    const right = width - (narrow ? 10 : 110);
+    const origin = diverging ? (left + right) / 2 : left;
+    const height = Math.max(70, rows.length * stride + 30);
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
     svg.innerHTML = rows.length ? `
-      <line x1="${origin}" y1="22" x2="${origin}" y2="${height - 4}" stroke="var(--border-strong)"/>
-      <text x="${origin}" y="15" text-anchor="middle" fill="var(--text-3)">0</text>
+      ${narrow ? "" : `<line x1="${origin}" y1="22" x2="${origin}" y2="${height - 4}" stroke="var(--border-strong)"/>`}
+      <text x="${origin}" y="15" text-anchor="middle" fill="var(--text-2)">0</text>
       ${rows.map(({ n, amount, title, label, tone }, i) => {
-        const width = Math.abs(amount) / max * (440 - origin);
+        const barWidth = Math.abs(amount) / max * (right - origin);
         const name = plainName(n);
         const tooltip = [name, n.id, metric.label, label, title !== label ? title : ""].filter(Boolean).join(" · ");
-        return `<g transform="translate(0 ${i * 30 + 24})" class="wb-delta-row ${runClasses(n, base)}"
+        const available = narrow ? width - Math.max(106, label.length * 8 + 24) : left - 12;
+        return `<g transform="translate(0 ${i * stride + 24})" class="wb-delta-row ${runClasses(n, base)}"
             data-wb-node="${esc(n.id)}" tabindex="0" role="button" aria-label="${esc(tooltip)}">
           <title>${esc(tooltip)}</title>
-          <rect class="wb-row-bg" width="560" height="29" rx="4" fill="transparent"/>
-          <text x="10" y="19" fill="var(--text-2)">${esc(name.length > 20 ? name.slice(0, 19) + "…" : name)}</text>
-          ${width ? `<rect class="wb-bar ${tone}" x="${amount < 0 ? origin - width : origin}" y="8" width="${width}" height="13" rx="3"/>` : ""}
-          <text class="mono ${tone}" x="549" y="19" text-anchor="end">${esc(label)}</text>
+          <rect class="wb-row-bg" width="${width}" height="${stride-1}" rx="4" fill="transparent"/>
+          <text x="10" y="20" fill="var(--text-body)">${esc(fitLabel(name, available))}</text>
+          ${narrow && barWidth ? `<line x1="${origin}" y1="26" x2="${origin}" y2="37" stroke="var(--text-2)"/>` : ""}
+          ${barWidth ? `<rect class="wb-bar ${tone}" x="${amount < 0 ? origin-barWidth : origin}" y="${narrow ? 29 : 10}" width="${barWidth}" height="${narrow ? 5 : 12}" rx="3"/>` : ""}
+          <text class="mono ${tone}" x="${width-10}" y="20" text-anchor="end">${esc(label)}</text>
         </g>`;
-      }).join("")}` : `<text x="280" y="38" fill="var(--text-3)" text-anchor="middle">${L("当前筛选下暂无实验记录", "No runs match this filter")}</text>`;
+      }).join("")}` : `<text x="${width/2}" y="38" fill="var(--text-2)" text-anchor="middle">${L("当前筛选下暂无实验记录", "No runs match this filter")}</text>`;
     svg.querySelectorAll("[data-wb-node]").forEach(row => {
       row.onclick = () => LT.openNodeDrawer(row.dataset.wbNode);
       row.onkeydown = e => {
@@ -1391,6 +1448,17 @@
         }
       };
     });
+  }
+
+  // Reflow the plots alone, preserving the run table, filters and open diff.
+  if (typeof ResizeObserver !== "undefined") {
+    const observer = new ResizeObserver(() => {
+      if (ui.activeTab !== "compare" || !ui.payload) return;
+      const needsLayout = svg => svg.clientWidth && svg.viewBox.baseVal.width !== chartWidth(svg);
+      if (needsLayout($("scatter-svg"))) renderScatter();
+      if (needsLayout($("wb-delta-svg"))) drawDeltaRows?.();
+    });
+    observer.observe($("compare-charts-group"));
   }
 
   function deltaChip(result, max = 0) {
@@ -1568,7 +1636,9 @@
     ] : [pm.label, L("Δ 相对基准", "Δ vs Baseline"), ...secs.map(s => s.label), L("状态与口径", "Status & Cohort")];
     const colspan = 3 + headers.length;
     const head = $("scorecard-head");
-    head.innerHTML = `<tr><th class="sc-diff-col">☑</th><th class="wb-pin-col">📌</th>
+    $("wb-runs").setAttribute("data-table-view", view);
+    head.innerHTML = `<tr><th class="sc-diff-col" aria-label="${L("选择", "Select")}">${LT.ico("check")}</th>
+      <th class="wb-pin-col" aria-label="${L("设为分析基准", "Pin as baseline")}">${LT.ico("pin")}</th>
       <th class="wb-name">${L("实验方案", "Experiment")}</th>
       ${headers.map((label, i) => view === "results" && i === 0
         ? `<th><button type="button" id="wb-sort-primary">${esc(label)} ${ui.scSort === "primary" ? (pm.higher_is_better === false ? "↑" : "↓") : "↕"}</button></th>`
@@ -1611,11 +1681,11 @@
         <td class="sc-diff-col"><input type="checkbox" class="sc-diff-cb" data-diff-node="${esc(n.id)}"
           ${ui.wbSelectedIds.includes(n.id) ? "checked" : ""} aria-label="${L("选择", "Select")} ${esc(n.id)}"></td>
         <td class="wb-pin-col"><button type="button" class="wb-pin" title="${pinLabel}" aria-label="${pinLabel} ${esc(n.id)}"
-          aria-pressed="${n === base}" data-wb-pin="${esc(n.id)}">${n === base ? "📌" : "☆"}</button></td>
+          aria-pressed="${n === base}" data-wb-pin="${esc(n.id)}">${LT.ico("pin")}</button></td>
         <td class="wb-name">
-          ${n.highlighted ? `<span title="${esc(n.highlight_note)}">★</span>` : ""}
+          ${n.highlighted ? `<span title="${esc(n.highlight_note)}">${LT.ico("star")}</span>` : ""}
           <strong>${esc(plainName(n))}</strong> <span class="code-tag">${esc(n.id)}</span>
-          ${canFocus ? `<button type="button" class="sc-pin-btn" data-pin-node="${esc(n.id)}">🎯</button>` : ""}
+          ${canFocus ? `<button type="button" class="sc-pin-btn" data-pin-node="${esc(n.id)}">${LT.ico("target")}</button>` : ""}
           ${n.priority === "P0" && !grave ? '<span class="pill pill-p0">P0</span>' : ""}
         </td>${cells}</tr>`;
     };
@@ -1648,7 +1718,7 @@
         const expanded = ui.expandedSeedGroups.has(grpName);
         rowsHtml.push(`
           <tr class="sc-group-row" data-seed-group="${esc(grpName)}">
-            <td colspan="${colspan}">${expanded ? "▾" : "▸"} ${esc(grpName)}
+            <td colspan="${colspan}">${LT.ico(expanded ? "chevron-down" : "chevron-right")} ${esc(grpName)}
               <span class="pill pill-muted mono">${esc(L(`${grpNodes.length} 个种子`, `${grpNodes.length} seeds`))}</span>
               ${L("多种子均值±标准差", "Multi-seed mean±std")} · ${esc(meanStr)}</td>
           </tr>`);
@@ -1666,9 +1736,9 @@
         const t = comparabilityTier(n);
         if (hasTier0 && t !== prevTier) {
           if (t === 1) {
-            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="${colspan}" style="font-size:11px;color:var(--pill-queue-text);background:var(--amber-bg);padding:6px 10px;font-weight:600;">⚠️ ${L("以下为进行中 / 跨口径 / 局部或缺失口径记录 — 仅展示事实，不与上方同口径有效结果混排优胜", "In-flight, cross-protocol, local, or missing-metadata runs — facts only, not ranked against comparable full runs above")}</td></tr>`);
+            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="${colspan}" style="font-size:11px;color:var(--pill-queue-text);background:var(--amber-bg);padding:6px 10px;font-weight:600;">${LT.ico("alert")} ${L("以下为进行中 / 跨口径 / 局部或缺失口径记录 — 仅展示事实，不与上方同口径有效结果混排优胜", "In-flight, cross-protocol, local, or missing-metadata runs — facts only, not ranked against comparable full runs above")}</td></tr>`);
           } else if (t === 2) {
-            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="${colspan}" style="font-size:11px;color:var(--pill-fail-text);background:var(--rose-bg);padding:6px 10px;font-weight:600;">🪦 ${L("以下为已作废 / 已撤回记录 — 严禁引用或判胜负", "Invalidated / Withdrawn runs — excluded from comparisons")}</td></tr>`);
+            renderedRows.push(`<tr class="sc-tier-divider"><td colspan="${colspan}" style="font-size:11px;color:var(--pill-fail-text);background:var(--rose-bg);padding:6px 10px;font-weight:600;">${LT.ico("archive")} ${L("以下为已作废 / 已撤回记录 — 严禁引用或判胜负", "Invalidated / Withdrawn runs — excluded from comparisons")}</td></tr>`);
           }
         }
         prevTier = t;

@@ -4,6 +4,17 @@
 
   const { $, L, annotateGlossaryTerms, applyTextHighlights, copyText, esc, getAllPreflightWarnings, getCoverageDiagnostics, getGlossary, getHygieneItems, getMeta, getNorthStar, getOverview, openBriefModal, openGlossaryModal, renderComparisonTable, renderProtocolGrid, renderSingleOverviewDiagram, ui } = LT;
 
+  // Older project templates supply decorative prefixes in their heading fields.
+  // Keep measurements, user prose and diagram labels verbatim.
+  function headingText(value) {
+    return String(value || "").replace(/^\p{Emoji_Presentation}\uFE0F?\s+/u, "");
+  }
+
+  function foldLabel(open) {
+    return LT.ico("chevron-down", "ov-toggle-icon") + L(open ? "折叠次级明细" : "展开全部深度明细",
+      open ? "Collapse Details" : "Expand All Details");
+  }
+
   function renderOverviewCharter(ov) {
     const ch = ov && ov.charter && typeof ov.charter === "object" ? ov.charter : null;
     if (!ch) return "";
@@ -28,26 +39,28 @@
     const visNg = showAll ? nonGoals : nonGoals.slice(0, 2);
 
     const lockedCnt = conRules.filter((r) => (r && r.status) !== "evolving").length;
-    const msIcon = { achieved: "✅", active: "🔥", planned: "📋" };
+    const milestoneLabels = {
+      achieved: L("已完成", "Achieved"), active: L("进行中", "Active"), planned: L("计划中", "Planned"),
+    };
 
     const gridHtml = ui.charterCollapsed ? "" : `
       <div class="ov-charter-grid">
         <div class="charter-quad q-motivation">
           <div class="cq-head">
-            <span class="cq-label">🎯 ${L("立项动机 Motivation", "Motivation")}</span>
+            <span class="cq-label">${LT.ico("target")} ${L("立项动机", "Motivation")}</span>
             ${motPts.length ? `<span class="pill pill-muted mono">${motPts.length} ${L("条痛点", "pts")}</span>` : ""}
           </div>
           ${mot.headline ? `<div class="cq-headline">${esc(mot.headline)}</div>` : `<div class="cq-empty">${L("待负责人补充", "TBD")}</div>`}
           ${visMotPts.length ? `
             <ul class="cq-list">
-              ${visMotPts.map((pt) => `<li class="cq-item"><span class="cq-bullet">•</span><span class="cq-item-body">${esc(pt)}</span></li>`).join("")}
+              ${visMotPts.map((pt) => `<li class="cq-item"><span class="cq-bullet" aria-hidden="true"></span><span class="cq-item-body">${esc(pt)}</span></li>`).join("")}
             </ul>` : ""}
           ${mot.source ? `<div class="cq-source">${L("来源：", "Source: ")}${esc(mot.source)}</div>` : ""}
         </div>
 
         <div class="charter-quad q-survey">
           <div class="cq-head">
-            <span class="cq-label">🔍 ${L("前期调研 Survey", "Prior Survey")}</span>
+            <span class="cq-label">${LT.ico("search")} ${L("前期调研", "Prior Survey")}</span>
             ${surItems.length ? `<span class="pill pill-muted mono">${surItems.length} ${L("项实证", "items")}</span>` : ""}
           </div>
           ${sur.headline ? `<div class="cq-headline">${esc(sur.headline)}</div>` : ""}
@@ -55,9 +68,9 @@
             <ul class="cq-list">
               ${visSur.map((it) => `
                 <li class="cq-item">
-                  <span class="cq-bullet">▸</span>
+                  <span class="cq-bullet" aria-hidden="true"></span>
                   <span class="cq-item-body">
-                    ${it.topic ? `<span class="cq-item-topic">${esc(it.topic)}</span>：` : ""}${esc(it.finding || "")}
+                    ${it.topic ? `<span class="cq-item-topic">${esc(it.topic)}</span>${L("：", ": ")}` : ""}${esc(it.finding || "")}
                     ${it.takeaway ? `<span class="cq-takeaway"> → ${esc(it.takeaway)}</span>` : ""}
                   </span>
                 </li>`).join("")}
@@ -66,7 +79,7 @@
 
         <div class="charter-quad q-consensus">
           <div class="cq-head">
-            <span class="cq-label">🤝 ${L("团队共识与铁律 Consensus", "Consensus & Guardrails")}</span>
+            <span class="cq-label">${LT.ico("users")} ${L("团队共识与铁律", "Consensus & Guardrails")}</span>
             ${conRules.length ? `<span class="pill pill-p0 mono">${lockedCnt}/${conRules.length} ${L("锁定", "locked")}</span>` : ""}
           </div>
           ${con.headline ? `<div class="cq-headline">${esc(con.headline)}</div>` : ""}
@@ -76,8 +89,8 @@
                 const isEv = r && r.status === "evolving";
                 return `
                   <li class="cq-item">
-                    <span class="cq-tag ${isEv ? "is-evolving" : "is-locked"}">${isEv ? L("演进", "Evolving") : L("🔒 锁定", "🔒 Locked")}</span>
-                    <span class="cq-item-body">${r.title ? `<span class="cq-item-topic">${esc(r.title)}</span>：` : ""}${esc(r.detail || "")}</span>
+                    <span class="cq-tag ${isEv ? "is-evolving" : "is-locked"}">${isEv ? L("演进", "Evolving") : LT.ico("lock") + L("锁定", "Locked")}</span>
+                    <span class="cq-item-body">${r.title ? `<span class="cq-item-topic">${esc(r.title)}</span>${L("：", ": ")}` : ""}${esc(r.detail || "")}</span>
                   </li>`;
               }).join("")}
             </ul>` : `<div class="cq-empty">${L("待补充团队共识", "Consensus TBD")}</div>`}
@@ -85,7 +98,7 @@
 
         <div class="charter-quad q-goals">
           <div class="cq-head">
-            <span class="cq-label">🏁 ${L("阶段目标与非目标 Goals", "Goals & Non-Goals")}</span>
+            <span class="cq-label">${LT.ico("flag")} ${L("阶段目标与非目标", "Goals & Non-Goals")}</span>
             ${msList.length ? `<span class="pill pill-done mono">${msList.length} ${L("里程碑", "milestones")}</span>` : ""}
           </div>
           ${goals.north_star ? `<div class="cq-headline">${esc(goals.north_star)}</div>` : ""}
@@ -99,10 +112,10 @@
                 const isStaleMs = staleIdxSet.has(idx);
                 return `
                   <li class="cq-item">
-                    <span class="cq-tag is-${esc(st)}">${msIcon[st] || "📋"} ${esc(m.horizon || st)}</span>
+                    <span class="cq-tag is-${esc(st)}" title="${esc(milestoneLabels[st] || st)}">${esc(m.horizon || milestoneLabels[st] || st)}</span>
                     <span class="cq-item-body">
                       <span class="cq-item-topic">${esc(m.target || "")}</span>${m.metric ? ` · <span class="cq-takeaway">${esc(m.metric)}</span>` : ""}
-                      ${isStaleMs ? ` <span class="pill pill-reconcile" style="margin-left:4px;font-size:10px;padding:1px 6px;">⚠️ ${L("已有记录 · 状态待核", "Has Runs · Verify")}</span>` : ""}
+                      ${isStaleMs ? ` <span class="pill pill-reconcile">${LT.ico("alert")} ${L("已有记录 · 状态待核", "Has Runs · Verify")}</span>` : ""}
                     </span>
                   </li>`;
               }).join("")}
@@ -110,7 +123,7 @@
           })() : ""}
           ${visNg.length ? `
             <div class="cq-nongoals">
-              <b>🚫 ${L("非目标：", "Non-Goals: ")}</b>${esc(visNg.join("；"))}
+              <b>${LT.ico("ban")} ${L("非目标：", "Non-Goals: ")}</b>${esc(visNg.join(L("；", " · ")))}
             </div>` : ""}
         </div>
       </div>`;
@@ -119,17 +132,17 @@
       <div class="panel ov-charter-panel ${ui.charterCollapsed ? "is-collapsed" : ""}" id="ov-charter-panel">
         <div class="ov-charter-head">
           <div class="ov-charter-title">
-            <span>📌 ${L("立项前置 · 动机 / 调研 / 共识 / 目标", "Project Charter · Motivation / Survey / Consensus / Goals")}</span>
-            ${ch.updated_at ? `<span class="period-chip">${L("更新于", "Updated")} ${esc(ch.updated_at)}</span>` : ""}
+            <span>${LT.ico("pin")} ${L("项目立项", "Project Charter")}</span>
+            ${ch.updated_at ? `<span class="cq-updated">${L("更新于", "Updated")} ${esc(ch.updated_at)}</span>` : ""}
           </div>
           <div class="ov-charter-actions">
             ${(!ui.charterCollapsed && hasMore) ? `
-              <button type="button" class="btn btn-sm btn-ghost" id="btn-charter-more">
-                ${showAll ? L("▴ 收紧摘要", "▴ Compact") : L("▾ 展开全部要点", "▾ Show All Items")}
+              <button type="button" class="btn btn-sm btn-ghost" id="btn-charter-more" aria-expanded="${showAll}">
+                ${LT.ico("chevron-down", "ov-toggle-icon")} ${showAll ? L("收紧摘要", "Compact") : L("展开全部要点", "Show All Items")}
               </button>` : ""}
-            ${(!LT.isHumanMode() && LT.canEditUi()) ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-edit-charter">✏️ ${L("编辑立项前置", "Edit Charter")}</button>` : ""}
-            <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-charter">
-              ${ui.charterCollapsed ? L("▾ 展开", "▾ Show") : L("▴ 收起", "▴ Hide")}
+            ${(!LT.isHumanMode() && LT.canEditUi()) ? `<button type="button" class="btn btn-sm btn-ghost" id="btn-edit-charter">${LT.ico("edit")} ${L("编辑立项前置", "Edit Charter")}</button>` : ""}
+            <button type="button" class="btn btn-sm btn-ghost" id="btn-toggle-charter" aria-expanded="${!ui.charterCollapsed}">
+              ${LT.ico("chevron-down", "ov-toggle-icon")} ${ui.charterCollapsed ? L("展开", "Show") : L("收起", "Hide")}
             </button>
           </div>
         </div>
@@ -156,13 +169,13 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>${sec.icon ? `${esc(sec.icon)} ` : ""}${esc(sec.title || "")}</span>
+            <span>${LT.ico(sec.table ? "chart" : sec.formula_box ? "sliders" : "file-text")} ${esc(sec.title || "")}</span>
             ${sec.subtitle ? `<span class="panel-hint">${esc(sec.subtitle)}</span>` : ""}
           </div>
           ${sec.badge ? `<span class="pill pill-muted">${esc(sec.badge)}</span>` : ""}
         </div>
         <div class="ov-card-body">
-          ${sec.summary ? `<div style="font-size:12.5px;color:var(--text-body);line-height:1.55;">${esc(sec.summary)}</div>` : ""}
+          ${sec.summary ? `<div class="ov-section-summary">${esc(sec.summary)}</div>` : ""}
           ${formulaHtml}
           ${kvHtml}
           ${bulletsHtml}
@@ -194,28 +207,31 @@
     const staleSources = new Set(Array.isArray(frOv && frOv.overview_stale_sources) ? frOv.overview_stale_sources : []);
     const summaryIsStale = !humanMode && staleSources.has("overview.summary");
     const heroConflictChip = humanMode ? "" : ((frOv && frOv.status === "conflict")
-      ? `<a href="#truth-sync-banner" class="pill pill-failed" style="text-decoration:none;">🚨 ${L(`${frOv.blocker_group_count || frOv.conflict_group_count || frOv.blocker_count} 项状态待核`, `${frOv.blocker_group_count || frOv.blocker_count} status conflict(s)`)} ↓</a>`
+      ? `<a href="#truth-sync-banner" class="pill pill-failed" style="text-decoration:none;">${esc(L(`${frOv.blocker_group_count || frOv.conflict_group_count || frOv.blocker_count} 项状态待核`, `${frOv.blocker_group_count || frOv.blocker_count} status conflict(s)`))} ${LT.ico("chevron-down")}</a>`
       : (frOv && frOv.status === "needs_review"
-        ? `<a href="#truth-sync-banner" class="pill pill-queued" style="text-decoration:none;">⚠️ ${L("有后续新证据待核对", "New evidence to review")} ↓</a>`
+        ? `<a href="#truth-sync-banner" class="pill pill-queued" style="text-decoration:none;">${L("有后续新证据待核对", "New evidence to review")} ${LT.ico("chevron-down")}</a>`
         : ""));
 
     const heroHtml = `
-      <div class="ov-hero">
+      <div class="ov-hero${champ ? "" : " no-champ"}">
         <div class="ov-hero-main">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <div class="hero-eyebrow">${esc(ov.eyebrow || L("🧭 零背景算法工程师接手必读", "🧭 Research Onboarding Brief"))}</div>
+          <div class="ov-hero-meta">
+            ${ov.eyebrow ? `<div class="hero-eyebrow">${esc(headingText(ov.eyebrow))}</div>` : ""}
             ${heroConflictChip}
           </div>
           <h1 class="ov-hero-title">${esc(ov.headline || ns.p0_question || meta.title)}</h1>
-          ${ov.summary ? `<div class="ov-hero-summary">${esc(ov.summary)}</div>` : ""}
-          ${summaryIsStale ? `<div class="ov-stale-note">📜 ${L(`以上为 ${frOv.overview_confirmed_at || "历史"} 确认摘要快照，部分条目的计划状态已被后续记录覆盖；请结合下方「待核对冲突」与分支实测判断。`, `Historical summary snapshot (${frOv.overview_confirmed_at || "prior"}); some planned items already have runs — check Pending Conflicts below.`)}</div>` : ""}
+          ${ov.summary ? `<div class="ov-hero-summary" id="ov-summary">${esc(ov.summary)}</div>
+            ${ov.summary.length > 140 ? `<button type="button" class="ov-summary-more" aria-controls="ov-summary" aria-expanded="false">
+              ${LT.ico("chevron-down", "ov-toggle-icon")}<span>${L("展开摘要", "Read full summary")}</span>
+            </button>` : ""}` : ""}
+          ${summaryIsStale ? `<div class="ov-stale-note">${LT.ico("history")} ${esc(L(`以上为 ${frOv.overview_confirmed_at || "历史"} 确认摘要快照，部分条目的计划状态已被后续记录覆盖；请结合下方「待核对冲突」与分支实测判断。`, `Historical summary snapshot (${frOv.overview_confirmed_at || "prior"}); some planned items already have runs — check Pending Conflicts below.`))}</div>` : ""}
           <div class="ov-quick-actions">
-            <button type="button" class="btn btn-primary" data-ov-jump="tree">🌳 ${L("进入实验分支树 →", "Open Branch Tree →")}</button>
-            <button type="button" class="btn btn-ghost" data-ov-jump="compare">📊 ${L("看全量指标对比", "Compare Runs")}</button>
-            ${!humanMode ? `<button type="button" class="btn btn-ghost" data-ov-jump="ops">🖥️ ${L("集群拓扑 & 墓地", "Ops & Graveyard")}</button>` : ""}
-            ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">📖 ${L(`术语词典 (${glossary.length} 词)`, `Glossary (${glossary.length})`)}</button>` : ""}
-            ${!humanMode ? `<button type="button" class="btn btn-ghost" id="btn-ov-brief">📋 ${L("预览交接简报", "Handoff Brief")}</button>` : ""}
-            ${(!humanMode && !ov.charter && LT.canEditUi()) ? `<button type="button" class="btn btn-ghost" id="btn-edit-charter">📌 ${L("补充立项前置", "Add Project Charter")}</button>` : ""}
+            <button type="button" class="btn btn-primary" data-ov-jump="tree">${LT.ico("git-branch")} ${L("实验分支树", "Open Branch Tree")}</button>
+            <button type="button" class="btn btn-ghost" data-ov-jump="compare">${LT.ico("chart")} ${L("指标对比", "Compare Runs")}</button>
+            ${!humanMode ? `<button type="button" class="btn btn-ghost" data-ov-jump="ops">${LT.ico("server")} ${L("集群拓扑 & 墓地", "Ops & Graveyard")}</button>` : ""}
+            ${glossary.length ? `<button type="button" class="btn btn-ghost" id="btn-ov-glossary">${LT.ico("book")} ${L(`术语词典 (${glossary.length})`, `Glossary (${glossary.length})`)}</button>` : ""}
+            ${!humanMode ? `<button type="button" class="btn btn-ghost" id="btn-ov-brief">${LT.ico("file-text")} ${L("预览交接简报", "Handoff Brief")}</button>` : ""}
+            ${(!humanMode && !ov.charter && LT.canEditUi()) ? `<button type="button" class="btn btn-ghost" id="btn-edit-charter">${LT.ico("pin")} ${L("补充立项前置", "Add Project Charter")}</button>` : ""}
           </div>
         </div>
         ${champ ? (() => {
@@ -224,21 +240,21 @@
           const isStale = Boolean(fr && fr.is_overview_stale);
           const confAt = champ.confirmed_at || (fr && fr.overview_confirmed_at) || "";
           const badgeHtml = isInv
-            ? `<span class="pill pill-failed">🚨 ${L("已失效/冲突 · 勿直接采用", "Invalidated / Conflicted")}</span>`
-            : (isStale ? `<span class="pill pill-queued">⚠️ ${L("有后续新证据待核对", "New Evidence Since Confirmed")}</span>` : `<span class="pill pill-done">✓ ${L("已确认推荐", "Confirmed")}</span>`);
+            ? `<span class="pill pill-failed">${L("已失效/冲突 · 勿直接采用", "Invalidated / Conflicted")}</span>`
+            : (isStale ? `<span class="pill pill-queued">${L("有后续新证据待核对", "New Evidence Since Confirmed")}</span>` : `<span class="pill pill-done">${L("已确认推荐", "Confirmed")}</span>`);
           return `
-          <div class="ov-champ-card ${isInv ? "is-conflicted" : (isStale ? "is-stale" : "")}" ${champ.node_id ? `data-ov-open-node="${esc(champ.node_id)}" style="cursor:pointer;" title="${L("点击查看当前推荐节点证据详情", "Inspect confirmed recommendation evidence")}"` : ""}>
+          <div class="ov-champ-card ${isInv ? "is-conflicted" : (isStale ? "is-stale" : "")}" ${champ.node_id ? `data-ov-open-node="${esc(champ.node_id)}" role="button" tabindex="0" title="${L("点击查看当前推荐节点证据详情", "Inspect confirmed recommendation evidence")}"` : ""}>
             <div>
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
-                <div class="ov-champ-k">${esc(champ.kicker || L("🏆 当前已确认推荐方案", "🏆 Confirmed Recommendation"))}</div>
+              <div class="ov-champ-head">
+                <div class="ov-champ-k">${LT.ico("flag")} ${esc(headingText(champ.kicker) || L("项目推荐方案", "Project Recommendation"))}</div>
                 ${badgeHtml}
               </div>
-              <div class="ov-champ-val mono">${esc(champ.metric || "")}</div>
-              <div style="font-size:12.5px;font-weight:650;color:var(--text);margin-top:3px;">${esc(champ.name || "")}${champ.node_id ? ` <span class="code-tag mono">${esc(champ.node_id)}</span>` : ""}</div>
-              ${confAt ? `<div class="mono" style="font-size:10.5px;color:var(--text-3);margin-top:3px;">${L("确认时间：", "Confirmed: ")}${esc(confAt)}</div>` : `<div class="mono" style="font-size:10.5px;color:var(--pill-queue-text);margin-top:3px;">⚠️ ${L("未登记确认时间", "Confirmation time missing")}</div>`}
+              ${champ.metric ? `<div class="ov-champ-val">${esc(champ.metric)}</div>` : ""}
+              <div class="ov-champ-name">${esc(champ.name || "")}${champ.node_id ? ` <span class="code-tag mono">${esc(champ.node_id)}</span>` : ""}</div>
+              ${confAt ? `<div class="ov-confirmed">${L("确认时间：", "Confirmed: ")}${esc(confAt)}</div>` : `<div class="ov-confirmed is-missing">${LT.ico("alert")} ${L("未登记确认时间", "Confirmation time missing")}</div>`}
             </div>
             ${champ.detail ? `<div class="ov-champ-sub">${esc(champ.detail)}</div>` : ""}
-            ${(champ.scope_note || champ.caveat) ? `<div class="ov-callout" style="padding:6px 9px;font-size:11px;">${esc(champ.scope_note || champ.caveat)}</div>` : ""}
+            ${(champ.scope_note || champ.caveat) ? `<div class="ov-champ-note">${LT.ico("info")} ${esc(champ.scope_note || champ.caveat)}</div>` : ""}
           </div>`;
         })() : ""}
       </div>
@@ -254,10 +270,10 @@
     const archiveList = () => LT.renderReportsSectionHtml((kinds.find(([k]) => k === ui.ovReportArchiveFilter) || kinds[0])[2],
       { showSourceBranch: true, showRoleBadge: true }) || `<p class="panel-hint">${L("此分类暂无报告", "No reports in this category")}</p>`;
     const reportsHtml = primary.length || archive.length ? `<section class="ov-reports">
-      ${primary.length ? `<h3>📄 ${L("核心里程碑报告", "Key Milestone Reports")} <span class="pill pill-muted mono">${primary.length}</span></h3>
+      ${primary.length ? `<h3>${LT.ico("file-text")} ${L("核心里程碑报告", "Key Milestone Reports")} <span class="pill pill-muted mono">${primary.length}</span></h3>
         ${LT.renderReportsSectionHtml(primary, { showSourceBranch: true })}` : ""}
       ${archive.length ? `<details class="report-archive-details" id="ov-report-archive" ${ui.ovReportArchiveOpen ? "open" : ""}>
-        <summary class="report-archive-summary">${L(`其余历史分支报告与附件 (${archive.length})`, `Other Branch Reports & Attachments (${archive.length})`)}</summary>
+        <summary class="report-archive-summary">${LT.ico("chevron-right")} ${L(`其余历史分支报告与附件 (${archive.length})`, `Other Branch Reports & Attachments (${archive.length})`)}</summary>
         <div class="report-archive-body">
           <div class="report-archive-filters">${kinds.map(([k, label, items]) => `<button type="button" class="cohort-pill" data-archive-kind="${k}" aria-pressed="${ui.ovReportArchiveFilter === k}">${label} <span class="cnt mono">${items.length}</span></button>`).join("")}</div>
           <div id="ov-report-archive-list">${archiveList()}</div>
@@ -273,7 +289,7 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>🎯 ${esc(dm.title || L("下一步三选一决策矩阵", "Next-Step Decision Matrix"))}</span>
+            <span>${LT.ico("target")} ${esc(dm.title || L("下一步三选一决策矩阵", "Next-Step Decision Matrix"))}</span>
             ${dm.subtitle ? `<span class="panel-hint">${esc(dm.subtitle)}</span>` : ""}
           </div>
           ${dm.badge ? `<span class="pill pill-p0">${esc(dm.badge)}</span>` : ""}
@@ -295,10 +311,10 @@
       <details class="ov-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">📐 ${L("核心架构细则、评测口径与防线说明", "Detailed Architecture, Metrics & Guardrails")}</span>
+            <span class="ov-fold-title">${LT.ico("layers")} ${L("核心架构细则、评测口径与防线说明", "Detailed Architecture, Metrics & Guardrails")}</span>
             <span class="ov-fold-sub">${esc(foldedSections.map((s) => s.title || "").filter(Boolean).join(" · "))}</span>
           </div>
-          <span class="ov-fold-chev mono">${foldedSections.length} ${L("项 · 点击展开", "cards · Toggle")} ▾</span>
+          <span class="ov-fold-chev mono">${foldedSections.length} ${L("项 · 点击展开", "cards · Toggle")} ${LT.ico("chevron-down")}</span>
         </summary>
         <div class="ov-fold-body">
           <div class="ov-grid-2">${foldedSections.map(renderOverviewSectionCard).join("")}</div>
@@ -311,10 +327,10 @@
       <details class="ov-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">🗂️ ${esc(ds.title || L("评测集与训练池全图", "Datasets & Evaluation Splits"))}</span>
+            <span class="ov-fold-title">${LT.ico("box")} ${esc(ds.title || L("评测集与训练池全图", "Datasets & Evaluation Splits"))}</span>
             <span class="ov-fold-sub">${esc(ds.subtitle || L(`共 ${dsRows} 个核心数据集与评测口径`, `${dsRows} datasets & splits`))}</span>
           </div>
-          <span class="ov-fold-chev mono">${ds.badge ? `${esc(ds.badge)} · ` : ""}${L("点击展开", "Toggle")} ▾</span>
+          <span class="ov-fold-chev mono">${ds.badge ? `${esc(ds.badge)} · ` : ""}${L("点击展开", "Toggle")} ${LT.ico("chevron-down")}</span>
         </summary>
         <div class="ov-fold-body">
           ${renderComparisonTable(ds, { wide: true, hideTitle: true })}
@@ -326,10 +342,10 @@
       <details class="ov-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">🛠️ ${esc(ov.handoff_title || L("可复现工程入口（代码仓 / 脚本 / 冠军权重）", "Reproducible Entrypoints (Repos / Scripts / Checkpoints)"))}</span>
+            <span class="ov-fold-title">${LT.ico("wrench")} ${esc(ov.handoff_title || L("可复现工程入口（代码仓 / 脚本 / 冠军权重）", "Reproducible Entrypoints (Repos / Scripts / Checkpoints)"))}</span>
             <span class="ov-fold-sub">${L(`含 ${handoff.length} 个实测档案入口，展开后支持一键复制路径与命令`, `${handoff.length} verified paths & scripts with 1-click copy`)}</span>
           </div>
-          <span class="ov-fold-chev mono">${handoff.length} ${L("项 · 点击展开", "items · Toggle")} ▾</span>
+          <span class="ov-fold-chev mono">${handoff.length} ${L("项 · 点击展开", "items · Toggle")} ${LT.ico("chevron-down")}</span>
         </summary>
         <div class="ov-fold-body">
           <div class="ov-handoff-grid">
@@ -337,7 +353,7 @@
               <div class="ov-copy-card">
                 <div class="ov-copy-head">
                   <span class="ov-copy-label">${esc(item.label || L("入口", "Entry"))}</span>
-                  ${item.copy_value ? `<button type="button" class="copy-mini-btn" data-ov-copy="${idx}">📋 ${L("复制", "Copy")}</button>` : ""}
+                  ${item.copy_value ? `<button type="button" class="copy-mini-btn" data-ov-copy="${idx}">${LT.ico("copy")} ${L("复制", "Copy")}</button>` : ""}
                 </div>
                 ${item.value ? `<div class="ov-copy-code">${esc(item.value)}</div>` : ""}
                 ${item.note ? `<div class="ov-copy-note">${esc(item.note)}</div>` : ""}
@@ -351,10 +367,10 @@
       <details class="ov-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">📖 ${L("高频内部术语速查", "Key Project Glossary")}</span>
+            <span class="ov-fold-title">${LT.ico("book")} ${L("高频内部术语速查", "Key Project Glossary")}</span>
             <span class="ov-fold-sub">${L(`全站带虚线下划线的术语均可悬停直看释义 · 共 ${glossary.length} 条（快捷键 g）`, `Hover any dotted term across the site for instant definition · ${glossary.length} terms (press g)`)}</span>
           </div>
-          <span class="ov-fold-chev mono">${glossary.length} ${L("词 · 点击展开", "terms · Toggle")} ▾</span>
+          <span class="ov-fold-chev mono">${glossary.length} ${L("词 · 点击展开", "terms · Toggle")} ${LT.ico("chevron-down")}</span>
         </summary>
         <div class="ov-fold-body">
           <div style="display:flex;justify-content:flex-end;">
@@ -384,26 +400,26 @@
       <details class="ov-fold" id="ov-optimizer-fold" ${foldOpenAttr}>
         <summary class="ov-fold-sum">
           <div class="ov-fold-title-wrap">
-            <span class="ov-fold-title">🧭 ${L("探索效率与风控脉冲（覆盖维度 / 预检避坑 / 健康清理）", "Exploration & Risk Pulse (Coverage / Pre-flight / Hygiene)")}</span>
+            <span class="ov-fold-title">${LT.ico("compass")} ${L("探索效率与风控脉冲（覆盖维度 / 预检避坑 / 健康清理）", "Exploration & Risk Pulse (Coverage / Pre-flight / Hygiene)")}</span>
             <span class="ov-fold-sub mono">${L(`覆盖维度 ${covOv.covered}/${covOv.totalAxes} · 预检提醒 ${pfOv.length} · 待清理 ${hygOv.length}`, `Coverage ${covOv.covered}/${covOv.totalAxes} · Pre-flight ${pfOv.length} · Hygiene ${hygOv.length}`)}</span>
           </div>
-          <span class="ov-fold-chev mono">${L("点击展开", "Toggle")} ▾</span>
+          <span class="ov-fold-chev mono">${L("点击展开", "Toggle")} ${LT.ico("chevron-down")}</span>
         </summary>
         <div class="ov-fold-body">
           <div class="ov-pulse-grid">
             <div class="ov-pulse-tile">
-              <span class="ov-pulse-k">🧭 ${L("探索覆盖维度", "Exploration Coverage")}</span>
+              <span class="ov-pulse-k">${LT.ico("compass")} ${L("探索覆盖维度", "Exploration Coverage")}</span>
               <span class="ov-pulse-v mono">${covOv.covered}/${covOv.totalAxes} ${L("维已实测", "axes tested")}</span>
               <span class="ov-pulse-sub">${L("集中：", "Focused: ")}${esc(colOvTxt)} · ${L("未探索：", "Unexplored: ")}${esc(blkOvTxt)}</span>
             </div>
             <div class="ov-pulse-tile">
-              <span class="ov-pulse-k">🔭 ${L("预检避坑与健康清理", "Pre-Flight & Hygiene")}</span>
+              <span class="ov-pulse-k">${LT.ico("shield")} ${L("预检避坑与健康清理", "Pre-Flight & Hygiene")}</span>
               <span class="ov-pulse-v mono">${pfOv.length} ${L("条提醒", "alerts")} · ${hygOv.length} ${L("条待清", "hygiene")}</span>
               <span class="ov-pulse-sub">${hygOv.length ? esc(hygOv[0].title) : L("看板数据健康，无高危清理项", "Board hygiene is clean")}</span>
             </div>
           </div>
           <div style="display:flex;justify-content:flex-end;">
-            <button type="button" class="btn btn-sm btn-primary" id="btn-ov-open-diag">🧭 ${L("前往分支树打开完整诊断面板 →", "Open Full Diagnostics in Branch Tree →")}</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-ov-open-diag">${LT.ico("compass")} ${L("前往分支树打开完整诊断面板 →", "Open Full Diagnostics in Branch Tree →")}</button>
           </div>
         </div>
       </details>`;
@@ -411,9 +427,9 @@
     const hasFolds = Boolean(foldedSectionsHtml || datasetHtml || (!humanMode && (handoffHtml || glossaryPreviewHtml || optPulseFoldHtml)));
     const foldBarHtml = hasFolds ? `
       <div class="ov-fold-bar">
-        <span>📑 ${L("深度技术明细默认折叠以保持首屏清爽 · 悬停任意带蓝色虚线的术语即可查看白话释义", "Deep technical details are collapsed by default · Hover dotted terms anywhere for instant definitions")}</span>
-        <button type="button" class="btn btn-sm btn-ghost" id="btn-ov-toggle-all">
-          ${ui.ovAllExpanded ? L("▴ 折叠次级明细", "▴ Collapse Details") : L("▾ 展开全部深度明细", "▾ Expand All Details")}
+        <span>${LT.ico("layers")} ${L("技术明细", "Technical details")}</span>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-ov-toggle-all" aria-expanded="${ui.ovAllExpanded}">
+          ${foldLabel(ui.ovAllExpanded)}
         </button>
       </div>` : "";
 
@@ -422,6 +438,16 @@
     const missingGapsHtml = (!humanMode && LT.renderMissingGapsPanel) ? LT.renderMissingGapsPanel({ compact: false }) : "";
     const harnessTailHtml = humanMode ? "" : `${handoffHtml}${glossaryPreviewHtml}${optPulseFoldHtml}`;
     container.innerHTML = `<div class="ov-wrap">${heroHtml}${handoffActionHtml}${freshnessBannerHtml}${charterHtml}${missingGapsHtml}${reportsHtml}${diagramsHtml}${openSectionsHtml}${decisionHtml}${foldBarHtml}${foldedSectionsHtml}${datasetHtml}${harnessTailHtml}</div>`;
+    // Diagram headings come from the shared SVG renderer. Leave SVG content alone.
+    container.querySelectorAll(".ov-diagram-panel .panel-title > span:first-child").forEach(el => {
+      el.innerHTML = LT.ico("route") + " " + esc(headingText(el.textContent));
+    });
+    const more = container.querySelector(".ov-summary-more");
+    if (more) more.onclick = () => {
+      const open = $("ov-summary").classList.toggle("is-expanded");
+      more.setAttribute("aria-expanded", String(open));
+      more.querySelector("span").textContent = open ? L("收起摘要", "Collapse summary") : L("展开摘要", "Read full summary");
+    };
     if (LT.wireHandoffInteractions) LT.wireHandoffInteractions(container);
     const details = container.querySelector("#ov-report-archive");
     if (details) {
@@ -440,6 +466,7 @@
       chToggle.addEventListener("click", () => {
         ui.charterCollapsed = !ui.charterCollapsed;
         renderOverviewTab();
+        $("btn-toggle-charter")?.focus({ preventScroll: true });
       });
     }
     const chMore = $("btn-charter-more");
@@ -447,6 +474,7 @@
       chMore.addEventListener("click", () => {
         ui.charterShowAll = !ui.charterShowAll;
         renderOverviewTab();
+        $("btn-charter-more")?.focus({ preventScroll: true });
       });
     }
     const chEdit = $("btn-edit-charter");
@@ -459,6 +487,12 @@
     });
     container.querySelectorAll("[data-ov-open-node]").forEach((el) => {
       el.addEventListener("click", () => LT.openNodeDrawer(el.dataset.ovOpenNode));
+      el.addEventListener("keydown", event => {
+        if (event.target === el && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          el.click();
+        }
+      });
     });
     container.querySelectorAll("[data-open-node]").forEach((el) => {
       el.addEventListener("click", () => LT.openNodeDrawer(el.dataset.openNode));
@@ -474,7 +508,8 @@
       ovToggleAll.addEventListener("click", () => {
         ui.ovAllExpanded = !ui.ovAllExpanded;
         container.querySelectorAll("details.ov-fold").forEach((d) => { d.open = ui.ovAllExpanded; });
-        ovToggleAll.textContent = ui.ovAllExpanded ? L("▴ 折叠次级明细", "▴ Collapse Details") : L("▾ 展开全部深度明细", "▾ Expand All Details");
+        ovToggleAll.setAttribute("aria-expanded", String(ui.ovAllExpanded));
+        ovToggleAll.innerHTML = foldLabel(ui.ovAllExpanded);
       });
     }
     const ovGloss = $("btn-ov-glossary");

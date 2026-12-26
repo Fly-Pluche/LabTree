@@ -18,37 +18,38 @@
 
     const unregTotal = ghosts.length + discovered.length;
     const ghostHeaderPill = unregTotal > 0
-      ? `<span class="pill pill-invalidated">🚨 ${L(`${unregTotal} 项待纳管（${discovered.length} 新实验 · ${ghosts.length} 幽灵队列）`, `${unregTotal} unadopted (${discovered.length} ${discovered.length === 1 ? "run" : "runs"} · ${ghosts.length} ${ghosts.length === 1 ? "ghost" : "ghosts"})`)}</span>`
-      : `<span class="pill pill-done">✓ ${L("已全部纳管 · 0 未登记项", "All tracked · 0 unregistered")}</span>`;
+      ? `<span class="pill pill-queued">${LT.ico("alert")} ${L(`${unregTotal} 项待纳管（${discovered.length} 新实验 · ${ghosts.length} 幽灵队列）`, `${unregTotal} unadopted (${discovered.length} ${discovered.length === 1 ? "run" : "runs"} · ${ghosts.length} ${ghosts.length === 1 ? "ghost" : "ghosts"})`)}</span>`
+      : queues.length ? `<span class="pill pill-done">${L("已全部纳管 · 0 未登记项", "All tracked · 0 unregistered")}</span>` : "";
 
     const queueCardsHtml = queues.length ? queues.map((q) => {
       const sm = NODE_STATUS_META[q.status] || NODE_STATUS_META.paused;
       const done = isNum(q.progress_done) ? q.progress_done : null;
       const total = isNum(q.progress_total) ? q.progress_total : null;
-      const pct = (done !== null && total && total > 0) ? Math.min(100, Math.round((done / total) * 100)) : 0;
+      const pct = done !== null && done >= 0 && total > 0 ? Math.min(100, done / total * 100) : null;
       const linked = Array.isArray(q.linked_node_ids) ? q.linked_node_ids : [];
-      const pidTxt = q.pid ? `PID ${q.pid} (${q.pid_alive ? L("存活", "alive") : L("已退出", "exited")})` : L("无活进程", "no process");
+      const health = q.pid_alive == null ? L("状态未核实", "unverified") : q.pid_alive ? L("存活", "alive") : L("已退出", "exited");
+      const pidTxt = q.pid ? `PID ${q.pid} (${health})` : L("未记录 PID", "No PID recorded");
 
       return `
         <div class="queue-card status-${esc(q.status || "paused")}">
           <div class="qc-top">
-            <div class="qc-title">
-              <span class="dot ${sm.dot}"></span>
-              <span>${esc(q.label || q.queue_id)}</span>
-            </div>
-            <span class="pill ${sm.pill}">${nodeStatusLabel(q.status || "paused")}</span>
+            <div class="qc-title">${esc(q.label || q.queue_id)}</div>
+            <span class="pill ${sm.pill}">${esc(nodeStatusLabel(q.status))}</span>
           </div>
-          <div style="font-size:12.5px;color:var(--text);">${esc(q.current_task || q.detail || L("等待调度", "Waiting"))}</div>
-          ${total ? `
-            <div style="display:flex;align-items:center;gap:9px;">
-              <div class="slim-track"><div class="slim-fill" style="width:${pct}%;background:${sm.color};"></div></div>
-              <span class="mono" style="font-size:11.5px;color:var(--text-2);white-space:nowrap;">${done !== null ? done : 0}/${total}</span>
+          ${q.current_task || q.detail ? `<div class="qc-task">${esc(q.current_task || q.detail)}</div>` : ""}
+          ${total > 0 ? `
+            <div class="qc-progress">
+              <div class="slim-track" role="progressbar" aria-label="${L("队列进度", "Queue progress")}"
+                ${pct !== null ? `aria-valuenow="${pct}"` : ""}>
+                ${pct !== null ? `<div class="slim-fill" style="width:${pct}%"></div>` : ""}
+              </div>
+              <span>${done ?? "—"}/${total}</span>
             </div>` : ""}
           <div class="qc-kv">
             <span class="qc-k">${L("进程/端口", "PID / Ports")}</span>
             <span class="qc-v mono">${esc(pidTxt)}${q.ports ? ` · ${L("端口", "ports")} ${esc(q.ports)}` : ""}</span>
             <span class="qc-k">${L("远端路径", "Path")}</span>
-            <span class="qc-v mono" style="font-size:11px;">${esc(q.path || "—")}</span>
+            <span class="qc-v mono">${esc(q.path || "—")}</span>
             <span class="qc-k">${L("核实时间", "Verified")}</span>
             <span class="qc-v mono" ${q.updated_at ? `data-live-ts="${esc(q.updated_at)}"` : ""}>${esc(fmtVerifiedTime(q.updated_at))}</span>
           </div>
@@ -56,12 +57,16 @@
             <div class="qc-links">
               ${linked.map((id) => {
                 const ln = nodeMap.get(id);
-                return `<button type="button" class="node-link-btn" data-open-node="${esc(id)}">${esc(ln ? plainName(ln) : id)} <span class="mono" style="opacity:0.75;">(${esc(id)})</span></button>`;
+                const title = ln ? plainName(ln) : id;
+                return `<button type="button" class="node-link-btn" data-open-node="${esc(id)}">${LT.ico("link")}
+                  <span>${esc(title)}${title !== id ? ` <span class="mono">(${esc(id)})</span>` : ""}</span></button>`;
               }).join("")}
             </div>` : ""}
         </div>
       `;
-    }).join("") : `<div style="padding:18px;color:var(--text-3);font-size:12.5px;">${L(`暂无远端队列缓存 — 点击右上角「${esc(meta.refresh_button_label)}」执行只读探测`, `No live queue cache yet — click "${esc(meta.refresh_button_label)}" to run a read-only probe`)}</div>`;
+    }).join("") : `<div class="ops-empty">${LT.ico("server")} ${ui.staticMode
+      ? L("快照中没有队列记录", "No queues in this snapshot")
+      : L("暂无队列缓存。点击顶栏刷新按钮可执行只读探测。", "No live queue cache yet. Use the refresh button for a read-only probe.")}</div>`;
 
     const discoveredZoneHtml = discovered.length ? `
       <div class="ghost-zone">
@@ -122,31 +127,31 @@
       const truth = (ovt && ovt.truth) || n.withdrawal_reason || n.graveyard_reason || L(isWd ? "已撤回，不参与主线胜负对比" : "已作废，不参与当前主线对比", isWd ? "Withdrawn; excluded from main comparisons" : "Invalidated; excluded from main comparisons");
 
       return `
-        <article class="myth-card ${isWd ? "is-withdrawn" : ""}" data-open-node="${esc(n.id)}">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div style="display:flex;align-items:center;gap:7px;min-width:0;">
+        <article class="myth-card ${isWd ? "is-withdrawn" : ""}" data-open-node="${esc(n.id)}" role="button" tabindex="0">
+          <div class="myth-head">
+            <div class="myth-title">
               <span class="plain-title">${esc(plainName(n))}</span>
               <span class="code-tag">${esc(n.id)}</span>
             </div>
-            <span class="pill pill-invalidated">${isWd ? `↩️ ${L("已撤回", "Withdrawn")}` : `🪦 ${L("已作废", "Invalidated")}`}</span>
+            <span class="pill pill-invalidated">${isWd ? L("已撤回", "Withdrawn") : L("已作废", "Invalidated")}</span>
           </div>
           <div class="myth-box">
-            <div class="myth-old"><b>❌ ${isWd ? L("撤回背景：", "Context: ") : L("旧假象：", "Old Myth: ")}</b>${esc(misleading)}</div>
-            <div class="myth-truth"><b>✓ ${isWd ? L("撤回原因：", "Reason: ") : L("真相：", "Verified Truth: ")}</b>${esc(truth)}</div>
+            <div class="myth-old"><b>${isWd ? L("撤回背景", "Context") : L("旧假象", "Old Myth")}</b>${esc(misleading)}</div>
+            <div class="myth-truth"><b>${isWd ? L("撤回原因", "Reason") : L("真相", "Verified Truth")}</b>${esc(truth)}</div>
           </div>
-          <div class="myth-foot mono">
+          <div class="myth-foot">
             <span>${L("来源", "Source")} ${esc(n.session_id || "—")}</span>
-            <span style="color:var(--text-2);">${L("点击查看详情或恢复", "Inspect or restore")} →</span>
+            <span>${LT.canEditUi() ? L("查看详情或恢复", "Inspect or restore") : L("查看详情", "Inspect run")} ${LT.ico("chevron-right")}</span>
           </div>
         </article>
       `;
-    }).join("") : `<div style="padding:18px;color:var(--text-3);font-size:12.5px;">${L("墓地与撤回区为空", "Graveyard & withdrawn list is empty")}</div>`;
+    }).join("") : `<div class="ops-empty">${LT.ico("archive")} ${L("墓地与撤回区为空", "Graveyard & withdrawn list is empty")}</div>`;
 
     const negBranchesPanelHtml = negBranches.length ? `
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>🛑 ${L("已失败 / 停止 / 撤回 / 作废的探索路线", "Failed, Stopped, Withdrawn & Abandoned Routes")}</span>
+            <span>${LT.ico("stop")} ${L("已失败 / 停止 / 撤回 / 作废的探索路线", "Failed, Stopped, Withdrawn & Abandoned Routes")}</span>
             <span class="panel-hint">${L("保留负面结果与止损依据，防止接手者重复走弯路", "Preserves negative routes and stop reasons so newcomers avoid dead ends")}</span>
           </div>
           <span class="pill pill-muted mono">${L(`${negBranches.length} 支`, `${negBranches.length} routes`)}</span>
@@ -157,21 +162,21 @@
             const bm = LT.BRANCH_STATUS_META[st] || LT.BRANCH_STATUS_META.failed;
             const reason = b.withdrawal_reason || b.stop_reason || b.takeaway || (b.findings && b.findings.length ? LT.findingToText(b.findings[0]) : "");
             return `
-              <article class="myth-card" data-ops-branch="${esc(b.id)}">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-                  <div style="display:flex;align-items:center;gap:7px;min-width:0;flex-wrap:wrap;">
+              <article class="myth-card" data-ops-branch="${esc(b.id)}" role="button" tabindex="0">
+                <div class="myth-head">
+                  <div class="myth-title">
                     <span class="plain-title">${esc(b.title || b.id)}</span>
                     <span class="code-tag">${esc(b.id)}</span>
                   </div>
                   <span class="pill ${bm.pill}">${LT.branchStatusLabel(st)}</span>
                 </div>
                 <div class="myth-box">
-                  ${b.purpose || b.rationale ? `<div class="myth-old"><b>🎯 ${L("原假设/目的：", "Original Goal: ")}</b>${esc(b.purpose || b.rationale)}</div>` : ""}
-                  <div class="myth-truth"><b>📌 ${L("失败/停止/撤回说明：", "Outcome & Reason: ")}</b>${reason ? esc(reason) : `<span class="ho-missing-tag">⚠️ ${L("尚未补写原因", "Reason not recorded")}</span>`}</div>
+                  ${b.purpose || b.rationale ? `<div class="myth-old"><b>${L("原假设 / 目的", "Original Goal")}</b>${esc(b.purpose || b.rationale)}</div>` : ""}
+                  <div class="myth-truth${reason ? "" : " is-missing"}"><b>${L("结果与原因", "Outcome & Reason")}</b>${reason ? esc(reason) : `<span>${LT.ico("alert")} ${L("尚未补写原因", "Reason not recorded")}</span>`}</div>
                 </div>
-                <div class="myth-foot mono">
+                <div class="myth-foot">
                   <span>${b.parent_id ? `${L("承自", "From")} ${esc(b.parent_id)}` : L("独立路线", "Independent route")}</span>
-                  <span style="color:var(--text-2);">${L("打开分支详情", "Inspect branch")} →</span>
+                  <span>${L("打开分支详情", "Inspect branch")} ${LT.ico("chevron-right")}</span>
                 </div>
               </article>`;
           }).join("")}
@@ -183,7 +188,7 @@
       <div class="panel" id="ops-hints-panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>📜 ${L("外部记录线索（只读参考）", "External Ledger Hints (Read-Only)")}</span>
+            <span>${LT.ico("file-text")} ${L("外部记录线索（只读参考）", "External Ledger Hints (Read-Only)")}</span>
             <span class="panel-hint">${L("自动读取外部实验账本事件，可一键转为正式分支", "Read-only events from external experiment ledger · promote to branch in 1 click")}</span>
           </div>
           <span class="pill pill-muted mono">${L(`${hints.length} 条`, `${hints.length} items`)}</span>
@@ -214,11 +219,11 @@
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
-              <span>🖥️ ${esc(cs.title || L("集群拓扑与最近核查快照（离线归档）", "Cluster Topology & Verified Snapshot"))}</span>
+              <span>${LT.ico("server")} ${esc(cs.title || L("集群拓扑与最近核查快照（离线归档）", "Cluster Topology & Verified Snapshot"))}</span>
               ${cs.subtitle ? `<span class="panel-hint">${esc(cs.subtitle)}</span>` : ""}
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-              ${cs.snapshot_at ? `<span class="pill pill-queued mono">📸 ${L("快照时间", "Snapshot")} ${esc(cs.snapshot_at)}</span>` : ""}
+              ${cs.snapshot_at ? `<span class="pill pill-muted mono">${LT.ico("clock")} ${L("快照时间", "Snapshot")} ${esc(cs.snapshot_at)}</span>` : ""}
               ${cs.status_badge ? `<span class="pill pill-done">${esc(cs.status_badge)}</span>` : ""}
             </div>
           </div>
@@ -252,7 +257,7 @@
         <div class="panel">
           <div class="panel-head">
             <div class="panel-title">
-              <span>${esc(meta.remote_label)} ${L("活态队列详情", "Live Queues")}</span>
+              <span>${LT.ico("server")} ${esc(meta.remote_label)} ${L("活态队列详情", "Live Queues")}</span>
               <span class="panel-hint">${L("只读探测 PID、端口、路径与实时进度", "Strictly read-only probe of PIDs, ports, paths & live progress")}</span>
             </div>
             ${ghostHeaderPill}
@@ -269,8 +274,8 @@
       <div class="panel">
         <div class="panel-head">
           <div class="panel-title">
-            <span>🪦 ${L("已作废与已撤回实验墓地（解惑卡片）", "Invalidated & Withdrawn Runs (Graveyard)")}</span>
-            <span class="panel-hint">${L(`隔离旧协议、撤回记录与不可比口径，防止误与当前${meta.baseline_label}混比`, `Isolates invalidated/withdrawn traps so they never silently poison ${meta.baseline_label} comparisons`)}</span>
+            <span>${LT.ico("archive")} ${L("已作废与已撤回实验墓地", "Invalidated & Withdrawn Runs (Graveyard)")}</span>
+            <span class="panel-hint">${esc(L(`这些记录不参与当前${meta.baseline_label}对比`, `Excluded from current ${meta.baseline_label} comparisons`))}</span>
           </div>
           <span class="pill pill-muted mono">${L(`${graveNodes.length} 项`, `${graveNodes.length} items`)}</span>
         </div>
@@ -298,6 +303,14 @@
       });
     });
 
+    container.querySelectorAll(".myth-card").forEach((card) => {
+      card.addEventListener("keydown", (event) => {
+        if (event.target === card && (event.key === "Enter" || event.key === " ")) {
+          event.preventDefault();
+          card.click();
+        }
+      });
+    });
     container.querySelectorAll("[data-open-node]").forEach((el) => {
       el.addEventListener("click", () => LT.openNodeDrawer(el.dataset.openNode));
     });

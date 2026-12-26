@@ -6,10 +6,10 @@
 
   function glossaryScopeBadgeHtml(scope) {
     if (scope === "project") {
-      return `<span class="pill gloss-scope-pill is-project">🏷️ ${L("项目自定", "Project Plan")}</span>`;
+      return `<span class="pill gloss-scope-pill is-project">${LT.ico("flag")} ${L("项目自定", "Project Plan")}</span>`;
     }
     if (scope === "general") {
-      return `<span class="pill gloss-scope-pill is-general">📚 ${L("业界通识", "General")}</span>`;
+      return `<span class="pill gloss-scope-pill is-general">${LT.ico("book")} ${L("业界通识", "General")}</span>`;
     }
     return "";
   }
@@ -41,14 +41,15 @@
       ui.glossaryCategory = "all";
     }
     if (catsEl) {
+      const focused = catsEl.contains(document.activeElement) ? document.activeElement.dataset : null;
       const scopeRowHtml = hasScopes ? `
         <div class="glossary-scope-row">
-          <div class="gloss-scope-tabs" role="tablist" aria-label="${L("术语来源筛选", "Glossary scope filter")}">
+          <div class="gloss-scope-tabs" role="group" aria-label="${L("术语来源筛选", "Glossary scope filter")}">
             <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "all" ? "active" : ""}" data-gscope="all">${L("全部", "All")} <span class="cnt mono">${items.length}</span></button>
-            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "project" ? "active" : ""}" data-gscope="project">🏷️ ${L("本项目自定代号", "Project Plan Codes")} <span class="cnt mono">${projectCnt}</span></button>
-            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "general" ? "active" : ""}" data-gscope="general">📚 ${L("业界通识", "General Concepts")} <span class="cnt mono">${generalCnt}</span></button>
+            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "project" ? "active" : ""}" data-gscope="project">${LT.ico("flag")} ${L("项目代号", "Project codes")} <span class="cnt mono">${projectCnt}</span></button>
+            <button type="button" class="gloss-scope-btn ${ui.glossaryScope === "general" ? "active" : ""}" data-gscope="general">${LT.ico("book")} ${L("业界通识", "General Concepts")} <span class="cnt mono">${generalCnt}</span></button>
           </div>
-          <span class="gloss-scope-hint">${L("区分「本项目实验计划自定编号」与「通用 ML/RL 术语」", "Separates project-local plan codes from general ML/RL concepts")}</span>
+          <span class="gloss-scope-hint">${L("项目代号只适用于本项目", "Project codes are local to this project")}</span>
         </div>` : "";
       const catRowHtml = `
         <div class="glossary-cat-row">
@@ -59,17 +60,28 @@
           }).join("")}
         </div>`;
       catsEl.innerHTML = scopeRowHtml + catRowHtml;
+      catsEl.querySelectorAll("[data-gscope], [data-gcat]").forEach(btn => {
+        const active = btn.classList.contains("active");
+        btn.setAttribute("aria-pressed", String(active));
+        if (active && focused && (("gscope" in focused && "gscope" in btn.dataset) ||
+            ("gcat" in focused && "gcat" in btn.dataset))) btn.focus({preventScroll:true});
+        if (active && btn.parentElement.scrollWidth > btn.parentElement.clientWidth) {
+          btn.parentElement.scrollLeft = btn.offsetLeft - (btn.parentElement.clientWidth - btn.offsetWidth) / 2;
+        }
+      });
       catsEl.querySelectorAll("[data-gscope]").forEach((btn) => {
         btn.addEventListener("click", () => {
           ui.glossaryScope = btn.dataset.gscope || "all";
           ui.glossaryCategory = "all";
           renderGlossaryModalBody();
+          bodyEl.scrollTop = 0;
         });
       });
       catsEl.querySelectorAll("[data-gcat]").forEach((btn) => {
         btn.addEventListener("click", () => {
           ui.glossaryCategory = btn.dataset.gcat;
           renderGlossaryModalBody();
+          bodyEl.scrollTop = 0;
         });
       });
     }
@@ -125,19 +137,19 @@
                 </div>
                 <div class="gloss-head-right">
                   ${glossaryScopeBadgeHtml(g.scope)}
-                  ${hasDiag ? `<span class="pill gloss-diag-badge">📊 ${L("含图解", "Diagram")}</span>` : ""}
+                  ${hasDiag ? `<span class="pill gloss-diag-badge">${LT.ico("chart")} ${L("含图解", "Diagram")}</span>` : ""}
                   ${g.category ? `<span class="pill pill-muted">${esc(g.category)}</span>` : ""}
                 </div>
               </div>
-              ${g.short ? `<div class="gloss-short">🎯 ${esc(g.short)}</div>` : ""}
+              ${g.short ? `<div class="gloss-short">${LT.ico("target")} ${esc(g.short)}</div>` : ""}
               ${showFull ? `<div class="gloss-full">${esc(g.full)}</div>` : ""}
               <div class="gloss-desc">${esc(g.desc || "")}</div>
               ${hasDiag ? renderGlossaryMiniDiagram(g.diagram, idx) : ""}
-              ${g.example ? `<div class="gloss-example"><span class="gloss-box-lbl">💡 ${L("举个例子", "Example")}</span><span>${esc(g.example)}</span></div>` : ""}
-              ${g.pitfall ? `<div class="gloss-pitfall"><span class="gloss-box-lbl">⚠️ ${L("注意 / 演进", "Watch out")}</span><span>${esc(g.pitfall)}</span></div>` : ""}
+              ${g.example ? `<div class="gloss-example"><span class="gloss-box-lbl">${LT.ico("lightbulb")} ${L("举个例子", "Example")}</span><span>${esc(g.example)}</span></div>` : ""}
+              ${g.pitfall ? `<div class="gloss-pitfall"><span class="gloss-box-lbl">${LT.ico("alert")} ${L("注意 / 演进", "Watch out")}</span><span>${esc(g.pitfall)}</span></div>` : ""}
               ${related.length ? `
                 <div class="gloss-related">
-                  <span class="gloss-rel-lbl">🔗 ${L("关联术语", "Related")}</span>
+                  <span class="gloss-rel-lbl">${LT.ico("link")} ${L("关联术语", "Related")}</span>
                   ${related.map((r) => `<button type="button" class="gloss-rel-chip" data-gloss-jump="${esc(r)}">${esc(r)}</button>`).join("")}
                 </div>` : ""}
             </div>`;
@@ -319,9 +331,9 @@
           ${item.category ? `<span class="pill pill-muted">${esc(item.category)}</span>` : ""}
         </span>
       </div>
-      ${item.short ? `<div class="term-tooltip-short">🎯 ${esc(item.short)}</div>` : (item.full ? `<div class="term-tooltip-full">${esc(item.full)}</div>` : "")}
+      ${item.short ? `<div class="term-tooltip-short">${LT.ico("target")} ${esc(item.short)}</div>` : (item.full ? `<div class="term-tooltip-full">${esc(item.full)}</div>` : "")}
       <div class="term-tooltip-desc">${esc(descPreview)}</div>
-      <div class="term-tooltip-foot">${hasDiag ? L("📊 含流程图解 · 点击打开完整词条 →", "📊 Includes diagram · Click to open →") : L("点击在术语词典中查看完整词条 →", "Click to open in Glossary →")}</div>
+      <div class="term-tooltip-foot">${hasDiag ? LT.ico("chart") + L(" 查看图解与完整词条", " Open diagram and definition") : L("点击在术语词典中查看完整词条 →", "Click to open in Glossary →")}</div>
     `;
     tip.classList.add("show");
     const rect = el.getBoundingClientRect();
@@ -381,20 +393,20 @@
 
   function hlLocationLabel(hl) {
     const tabMap = {
-      overview: L("🧭 接手必读", "🧭 Overview"),
-      tree:     L("🌳 分支树", "🌳 Branch Tree"),
-      compare:  L("📊 指标对比", "📊 Compare"),
-      ops:      L("🖥️ 队列/墓地", "🖥️ Ops"),
-      cluster:  L("🖥️ 队列/墓地", "🖥️ Ops"),
+      overview: L("接手必读", "Overview"),
+      tree:     L("分支树", "Branch Tree"),
+      compare:  L("指标对比", "Compare"),
+      ops:      L("队列/墓地", "Ops"),
+      cluster:  L("队列/墓地", "Ops"),
     };
-    if (hl.scope_kind === "glossary") return L("📖 术语词典", "📖 Glossary");
+    if (hl.scope_kind === "glossary") return L("术语词典", "Glossary");
     if (hl.scope_kind === "branch_drawer") {
       const br = getBranchMap().get(hl.scope_id);
-      return `📂 ${br ? br.title.slice(0, 18) : (hl.scope_id || L("分支详情", "Branch"))}`;
+      return br?.title?.slice(0, 18) || hl.scope_id || L("分支详情", "Branch");
     }
     if (hl.scope_kind === "node_drawer") {
       const nd = getNodeMap().get(hl.scope_id);
-      return `🔬 ${nd ? plainName(nd).slice(0, 18) : (hl.scope_id || L("节点详情", "Node"))}`;
+      return nd ? plainName(nd).slice(0, 18) : hl.scope_id || L("节点详情", "Node");
     }
     return tabMap[hl.tab] || tabMap.tree;
   }
@@ -556,7 +568,7 @@
         const mark = document.createElement("mark");
         mark.className = `user-hl hl-${color}${idxFromRight === 0 && hasNote ? " has-note" : ""}`;
         mark.dataset.hlId = pl.hl.id;
-        if (hasNote) mark.title = `💬 ${pl.hl.note}`;
+        if (hasNote) mark.title = pl.hl.note;
         targetNode.parentNode.insertBefore(mark, targetNode);
         mark.appendChild(targetNode);
         seg.end = seg.start + localStart;
@@ -593,7 +605,7 @@
     if (LT.isReadOnlyUi()) {
       markPop.innerHTML = `
         <div class="hl-pop-quote" style="border-left-color:${HL_COLOR_META[curColor].stroke};">${esc(hl.quote)}</div>
-        <div style="font-size:11.5px;color:var(--text-body);">${hl.note ? `💬 ${esc(hl.note)}` : `<span style="color:var(--text-3);">${L("无批注", "No note")}</span>`}</div>`;
+        <div style="font-size:11.5px;color:var(--text-body);">${hl.note ? `${LT.ico("message")} ${esc(hl.note)}` : `<span style="color:var(--text-3);">${L("无批注", "No note")}</span>`}</div>`;
       positionFloatingBox(markPop, rect, true);
       return;
     }
@@ -605,13 +617,13 @@
     markPop.innerHTML = `
       <div class="hl-pop-row" style="justify-content:space-between;">
         <div class="hl-dot-row">${dotsHtml}</div>
-        <button type="button" class="btn btn-sm btn-rose" id="btn-pop-del-hl" style="height:22px;padding:0 7px;font-size:10.5px;">🗑️ ${L("删除", "Delete")}</button>
+        <button type="button" class="btn btn-sm btn-rose" id="btn-pop-del-hl" style="height:22px;padding:0 7px;font-size:10.5px;">${LT.ico("trash")} ${L("删除", "Delete")}</button>
       </div>
       <div class="hl-pop-row">
         <input type="text" class="hl-pop-note-input" id="hl-pop-note-input" value="${esc(hl.note || "")}" placeholder="${L("添加或修改批注（回车保存）...", "Edit note (Enter to save)...")}" maxlength="500" />
       </div>
       <div class="hl-pop-row" style="justify-content:space-between;">
-        <button type="button" class="btn btn-sm btn-ghost" id="btn-pop-open-drawer" style="height:22px;padding:0 7px;font-size:10.5px;">🖍️ ${L("查看全部高亮", "All highlights")}</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="btn-pop-open-drawer" style="height:22px;padding:0 7px;font-size:10.5px;">${LT.ico("edit")} ${L("查看全部高亮", "All highlights")}</button>
         <button type="button" class="btn btn-sm btn-primary" id="btn-pop-save-note" style="height:22px;padding:0 8px;font-size:10.5px;">${L("保存批注", "Save")}</button>
       </div>`;
 
@@ -696,7 +708,7 @@
     if (LT.isReadOnlyUi()) {
       return `
         <div class="hl-inline-bar hl-${color}">
-          <span class="pill hl-pill hl-${color}">★ ${L("已标亮", "Highlighted")} · ${esc(hlColorLabel(color))}</span>
+          <span class="pill hl-pill hl-${color}">${LT.ico("star")} ${L("已标亮", "Highlighted")} · ${esc(hlColorLabel(color))}</span>
           ${note ? `<span style="font-size:11.5px;color:var(--text-strong);">${esc(note)}</span>` : ""}
         </div>`;
     }
@@ -784,9 +796,9 @@
     const hlBranches = getHighlightedBranches();
     const hlNodes = getHighlightedNodes();
     const textHls = getTextHighlights();
-    const lines = [L(`# 🖍️ ${title} · 重点高亮与批注汇总`, `# 🖍️ ${title} · Highlights & Notes`), ""];
+    const lines = [L(`# ${title} · 重点高亮与批注汇总`, `# ${title} · Highlights & Notes`), ""];
     if (hlBranches.length || hlNodes.length) {
-      lines.push(L("## ⭐ 重点高亮分支与节点", "## ⭐ Starred Branches & Runs"));
+      lines.push(L("## 重点高亮分支与节点", "## Starred Branches & Runs"));
       for (const b of hlBranches) {
         const note = b.highlight_note ? ` — ${b.highlight_note}` : "";
         lines.push(`- **[${L("分支", "Branch")} · ${hlColorLabel(b.highlight_color)}]** ${b.title} (\`${b.id}\`)${note}`);
@@ -798,11 +810,11 @@
       lines.push("");
     }
     if (textHls.length) {
-      lines.push(L("## 🖍️ 文本划词高亮与批注", "## 🖍️ Saved Text Highlights & Notes"));
+      lines.push(L("## 文本划词高亮与批注", "## Saved Text Highlights & Notes"));
       for (const h of textHls) {
         const loc = hlLocationLabel(h);
         lines.push(`- **[${hlColorLabel(h.color)} · ${loc}]** "${h.quote}"`);
-        if (h.note) lines.push(`  - 💬 ${L("批注：", "Note: ")}${h.note}`);
+        if (h.note) lines.push(`  - ${L("批注：", "Note: ")}${h.note}`);
       }
       lines.push("");
     }
@@ -821,7 +833,7 @@
     const totalCnt = hlBranches.length + hlNodes.length + textHls.length;
 
     $("drawer-title-row").innerHTML = `
-      <span style="font-size:15.5px;font-weight:700;">🖍️ ${L("重点高亮与批注汇总", "Highlights & Annotations")}</span>
+      <span style="font-size:15.5px;font-weight:700;">${LT.ico("edit")} ${L("重点高亮与批注汇总", "Highlights & Annotations")}</span>
       <span class="pill pill-muted mono">${totalCnt}</span>
     `;
     $("drawer-subtitle").textContent = L(
@@ -843,15 +855,15 @@
             <div class="hl-summary-item hl-${c}">
               <div class="hl-summary-head">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span class="pill hl-pill hl-${c}">★ ${L("分支", "Branch")} · ${esc(hlColorLabel(c))}</span>
+                  <span class="pill hl-pill hl-${c}">${LT.ico("star")} ${L("分支", "Branch")} · ${esc(hlColorLabel(c))}</span>
                   <span style="font-weight:650;color:var(--text-strong);">${esc(b.title || b.id)}</span>
                 </div>
                 <span class="code-tag">${esc(b.id)}</span>
               </div>
-              ${b.highlight_note ? `<div class="hl-summary-note">💬 ${esc(b.highlight_note)}</div>` : ""}
+              ${b.highlight_note ? `<div class="hl-summary-note">${LT.ico("message")} ${esc(b.highlight_note)}</div>` : ""}
               <div class="hl-summary-acts">
                 <div style="display:flex;gap:5px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-sm btn-ghost" data-hld-focus-tree="1">⭐ ${L("树中聚焦", "Focus Tree")}</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-hld-focus-tree="1">${LT.ico("star")} ${L("树中聚焦", "Focus Tree")}</button>
                   <button type="button" class="btn btn-sm btn-ghost" data-hld-open-branch="${esc(b.id)}">${L("打开详情 →", "Open →")}</button>
                 </div>
                 ${LT.canEditUi() ? `<button type="button" class="btn btn-sm btn-ghost" data-hld-clear-branch="${esc(b.id)}">${L("取消高亮", "Clear")}</button>` : ""}
@@ -864,20 +876,20 @@
             <div class="hl-summary-item hl-${c}">
               <div class="hl-summary-head">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <span class="pill hl-pill hl-${c}">★ ${L("节点", "Node")} · ${esc(hlColorLabel(c))}</span>
+                  <span class="pill hl-pill hl-${c}">${LT.ico("star")} ${L("节点", "Node")} · ${esc(hlColorLabel(c))}</span>
                   <span style="font-weight:650;color:var(--text-strong);">${esc(plainName(n))}</span>
                   <span class="mono" style="font-size:11px;color:var(--text-2);">${esc(fmtPrimaryShort(n))}</span>
                 </div>
                 <span class="code-tag">${esc(n.id)}</span>
               </div>
-              ${n.highlight_note ? `<div class="hl-summary-note">💬 ${esc(n.highlight_note)}</div>` : ""}
+              ${n.highlight_note ? `<div class="hl-summary-note">${LT.ico("message")} ${esc(n.highlight_note)}</div>` : ""}
               <div class="hl-summary-acts">
                 <button type="button" class="btn btn-sm btn-ghost" data-hld-open-node="${esc(n.id)}">${L("打开节点 →", "Open →")}</button>
                 ${LT.canEditUi() ? `<button type="button" class="btn btn-sm btn-ghost" data-hld-clear-node="${esc(n.id)}">${L("取消高亮", "Clear")}</button>` : ""}
               </div>
             </div>`;
         }).join("")}
-      </div>` : `<div style="font-size:12px;color:var(--text-3);">${L("暂无标亮分支或节点 — 点任意分支卡上的 ☆ 或抽屉顶部「⭐ 重点高亮」即可标亮。", "No highlighted branches or nodes yet — click ☆ on any branch card or drawer.")}</div>`;
+      </div>` : `<div style="font-size:12px;color:var(--text-3);">${L("暂无标亮的分支或节点。点击分支卡片或详情中的星标即可收藏。", "No highlighted branches or nodes yet. Use the star on a branch card or in its details.")}</div>`;
 
     const colorFilterHtml = `
       <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
@@ -914,16 +926,16 @@
                 <span class="mono" style="font-size:10px;color:var(--text-3);">${esc(fmtRelative(h.created_at))}</span>
               </div>
               <div class="hl-summary-quote" data-hld-jump="${esc(h.id)}" title="${L("点击自动回跳定位到原文", "Click to jump to source mark")}">“${esc(h.quote)}”</div>
-              ${h.note ? `<div class="hl-summary-note">💬 ${esc(h.note)}</div>` : ""}
+              ${h.note ? `<div class="hl-summary-note">${LT.ico("message")} ${esc(h.note)}</div>` : ""}
               <div class="hl-summary-acts">
                 <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <button type="button" class="btn btn-sm btn-ghost" data-hld-jump="${esc(h.id)}">📍 ${L("定位回跳", "Jump")}</button>
+                  <button type="button" class="btn btn-sm btn-ghost" data-hld-jump="${esc(h.id)}">${LT.ico("pin")} ${L("定位回跳", "Jump")}</button>
                   ${dotsHtml ? `<div class="hl-dot-row">${dotsHtml}</div>` : ""}
                 </div>
                 ${LT.canEditUi() ? `
                   <div style="display:flex;gap:5px;">
-                    <button type="button" class="btn btn-sm btn-ghost" data-hld-edit-note="${esc(h.id)}">✏️ ${L("批注", "Note")}</button>
-                    <button type="button" class="btn btn-sm btn-rose" data-hld-del="${esc(h.id)}">🗑️</button>
+                    <button type="button" class="btn btn-sm btn-ghost" data-hld-edit-note="${esc(h.id)}">${LT.ico("edit")} ${L("批注", "Note")}</button>
+                    <button type="button" class="btn btn-sm btn-rose" data-hld-del="${esc(h.id)}" aria-label="${L("删除批注", "Delete highlight")}">${LT.ico("trash")}</button>
                   </div>` : ""}
               </div>
             </div>`;
@@ -932,17 +944,17 @@
 
     $("drawer-content").innerHTML = `
       <div class="drawer-actions">
-        <button type="button" class="btn btn-primary btn-sm" id="btn-copy-hl-md" ${totalCnt === 0 ? "disabled" : ""}>📋 ${L("复制全部高亮摘要", "Copy Highlights MD")}</button>
-        ${hlBranches.length > 0 ? `<button type="button" class="btn btn-amber btn-sm" id="btn-focus-hl-branches">⭐ ${L(`树中聚焦 ${hlBranches.length} 支重点`, `Focus ${hlBranches.length} Branch(es)`)}</button>` : ""}
+        <button type="button" class="btn btn-primary btn-sm" id="btn-copy-hl-md" ${totalCnt === 0 ? "disabled" : ""}>${LT.ico("copy")} ${L("复制全部高亮摘要", "Copy Highlights MD")}</button>
+        ${hlBranches.length > 0 ? `<button type="button" class="btn btn-amber btn-sm" id="btn-focus-hl-branches">${LT.ico("star")} ${L(`树中聚焦 ${hlBranches.length} 支重点`, `Focus ${hlBranches.length} Branch(es)`)}</button>` : ""}
       </div>
 
       <div class="d-section">
-        <div class="d-sec-title">⭐ ${L("重点高亮分支与节点", "Highlighted Branches & Nodes")} (${hlBranches.length + hlNodes.length})</div>
+        <div class="d-sec-title">${LT.ico("star")} ${L("重点高亮分支与节点", "Highlighted Branches & Nodes")} (${hlBranches.length + hlNodes.length})</div>
         ${entityHtml}
       </div>
 
       <div class="d-section">
-        <div class="d-sec-title">🖍️ ${L("文本划词高亮与批注", "Text Highlights & Notes")} (${textHls.length})</div>
+        <div class="d-sec-title">${LT.ico("edit")} ${L("文本划词高亮与批注", "Text Highlights & Notes")} (${textHls.length})</div>
         ${textHls.length ? colorFilterHtml : ""}
         ${textHtml}
       </div>
@@ -1039,7 +1051,72 @@
     LT.openDrawerShell();
   }
 
+  function initModalControls() {
+    const searchIcon = $("glossary-search-input")?.previousElementSibling;
+    if (searchIcon) searchIcon.innerHTML = LT.ico("search");
+
+    // The shell resets these translated labels on every open. Replace just the
+    // leading decoration, without parsing the translated text as HTML.
+    const types = {approve: "check", park: "pause", reject: "ban", note: "message"};
+    for (const opt of document.querySelectorAll(".dir-kind-opt")) {
+      const label = opt.querySelector("span");
+      const icon = LT.ico(types[opt.querySelector("input").value]);
+      label.insertAdjacentHTML("beforebegin", icon);
+      const refresh = () => {
+        const text = label.firstChild;
+        if (text?.nodeType === Node.TEXT_NODE) text.data = text.data.replace(/^[\p{Extended_Pictographic}✕]\uFE0F?\s*/u, "");
+      };
+      refresh();
+      new MutationObserver(refresh).observe(label, { childList: true });
+    }
+
+    const toast = $("toast");
+    toast.setAttribute("role", "status");
+    const symbols = new Map([["⚡","zap"], ["📋","copy"], ["✏","edit"], ["🔒","lock"], ["👤","user"],
+      ["🤖","cpu"], ["🔄","refresh"], ["⚠","alert"]]);
+    function decorate(el) {
+      const text = el?.firstChild;
+      if (text?.nodeType !== Node.TEXT_NODE) return;
+      const prefix = String.fromCodePoint(text.data.codePointAt(0) || 0);
+      if (!symbols.has(prefix)) return;
+      text.data = text.data.slice(prefix.length).replace(/^\uFE0F?\s*/, "");
+      el.insertAdjacentHTML("afterbegin", LT.ico(symbols.get(prefix)));
+    }
+    new MutationObserver(() => decorate(toast)).observe(toast, { childList: true });
+    const errors = $("global-error-slot");
+    new MutationObserver(() => decorate(errors.querySelector(".alert-bar > span"))).observe(errors, { childList: true });
+
+    for (const modal of document.querySelectorAll('.kbd-modal-backdrop [role="dialog"]')) {
+      const title = modal.querySelector('[id$="-modal-title"]');
+      if (title) modal.setAttribute("aria-labelledby", title.id);
+      const backdrop = modal.parentElement;
+      let opener;
+      new MutationObserver(() => {
+        if (backdrop.classList.contains("open")) {
+          if (modal.contains(document.activeElement)) return;
+          opener = document.activeElement?.closest("#tools-menu-wrap") ? $("btn-tools-menu") : document.activeElement;
+          const initial = modal.querySelector("#glossary-search-input, #directive-text-input") || modal.querySelector(".drawer-close");
+          initial?.focus({preventScroll:true});
+        } else if (opener?.isConnected && !document.querySelector(".kbd-modal-backdrop.open")) {
+          opener.focus({preventScroll:true});
+          opener = null;
+        }
+      }).observe(backdrop, {attributes:true, attributeFilter:["aria-hidden"]});
+      modal.addEventListener("keydown", e => {
+        if (e.key !== "Tab") return;
+        const items = [...modal.querySelectorAll('button:enabled, input:enabled, textarea:enabled, a[href], [tabindex="0"]')]
+          .filter(el => el.getClientRects().length && (el.type !== "radio" || el.checked));
+        const edge = e.shiftKey ? items[0] : items.at(-1);
+        if (edge && document.activeElement === edge) {
+          e.preventDefault();
+          (e.shiftKey ? items.at(-1) : items[0]).focus();
+        }
+      });
+    }
+  }
+
   function initOverlayListeners() {
+    initModalControls();
     document.addEventListener("mouseover", (e) => {
       const tipEl = e.target && e.target.closest ? e.target.closest(".term-tip") : null;
       if (tipEl) showTermTooltip(tipEl);

@@ -219,7 +219,7 @@
     if (cinfo && cinfo.has_status_conflict) {
       const lbl = L(cinfo.badge_zh || "已有记录 · 状态待核", cinfo.badge_en || "Has Runs · Verify Status");
       const tip = L(cinfo.note_zh || cinfo.note_en || "", cinfo.note_en || "");
-      return `<span class="pill pill-reconcile" title="${esc(tip)}">⚠️ ${esc(lbl)}</span>`;
+      return `<span class="pill pill-reconcile" title="${esc(tip)}">${LT.ico("alert")} ${esc(lbl)}</span>`;
     }
     if (st === "running") {
       return `<span class="pill pill-running"><span class="dot dot-running" style="width:${short ? "5.5px" : "6px"};height:${short ? "5.5px" : "6px"};"></span>${short ? L("进行中", "Run") : L("进行中", "Running")}</span>`;
@@ -260,7 +260,7 @@
       return `
         <div class="truth-sync-banner is-empty" id="${bannerId}">
           <div class="ts-head">
-            <span class="pill pill-planned">🌱 ${L("空白项目 · 待初始化", "Blank Project · Ready to Start")}</span>
+            <span class="pill pill-planned">${LT.ico("git-branch")} ${L("空白项目 · 待初始化", "Blank Project · Ready to Start")}</span>
             <span class="ts-desc">${L("尚未登记立项动机、实验分支与实测记录；信息缺口将如实提示，不会假造结论或命令。", "No motivation, branches, or runs recorded yet. Missing items are shown explicitly without fabrication.")}</span>
           </div>
         </div>`;
@@ -270,14 +270,14 @@
     const grpCnt = groups ? groups.length : conflicts.length;
     const blkGrpCnt = groups ? (fr.blocker_group_count || groups.filter((g) => g.severity === "blocker").length) : (fr.blocker_count || 0);
     const statusPill = status === "conflict"
-      ? `<span class="pill pill-failed">🚨 ${L(`待核对冲突 (${blkGrpCnt} 项对象 / ${conflicts.length} 处来源)`, `Conflicts (${blkGrpCnt} target / ${conflicts.length} check)`)}</span>`
+      ? `<span class="pill pill-failed">${LT.ico("alert")} ${L(`待核对冲突 (${esc(blkGrpCnt)} 项对象 / ${conflicts.length} 处来源)`, `Conflicts (${esc(blkGrpCnt)} target / ${conflicts.length} check)`)}</span>`
       : (status === "needs_review"
-        ? `<span class="pill pill-queued">⚠️ ${L(`存在后续新证据 / 待复核 (${newEv.length} 新记录 · ${grpCnt} 项提醒)`, `Needs Review (${newEv.length} new · ${grpCnt} alert)`)}</span>`
+        ? `<span class="pill pill-queued">${LT.ico("alert")} ${L(`存在后续新证据 / 待复核 (${newEv.length} 新记录 · ${grpCnt} 项提醒)`, `Needs Review (${newEv.length} new · ${grpCnt} alert)`)}</span>`
         : `<span class="pill pill-done">✓ ${L("首页与分支实测已同步", "Summary & Branch Evidence Synced")}</span>`);
 
     const confTimeHtml = fr.overview_confirmed_at
       ? `<span class="ts-meta-chip mono">${L("最后确认", "Confirmed")}: <b>${esc(fr.overview_confirmed_at)}</b></span>`
-      : (fr.has_overview ? `<span class="ts-meta-chip is-missing mono">⚠️ ${L("缺少最后确认时间", "No confirmed_at")}</span>` : "");
+      : (fr.has_overview ? `<span class="ts-meta-chip is-missing mono">${LT.ico("alert")} ${L("缺少最后确认时间", "No confirmed_at")}</span>` : "");
     const latestTimeHtml = fr.latest_evidence_at
       ? `<span class="ts-meta-chip mono">${L("最新实测记录", "Latest Evidence")}: <b>${esc(fr.latest_evidence_at)}</b></span>`
       : "";
@@ -300,7 +300,7 @@
       const list = compact ? groups.slice(0, 3) : groups;
       return `
         <div class="ts-conflicts">
-          <div class="ts-subhead">🚨 ${L("待核对冲突（按对象归组；保留可展开历史原文与出处，切勿将旧状态当作实时结论）", "Pending Conflicts (Grouped by target; expand to inspect original stale excerpts)")}</div>
+          <div class="ts-subhead">${LT.ico("alert")} ${L("待核对冲突（按对象归组；保留可展开历史原文与出处，切勿将旧状态当作实时结论）", "Pending Conflicts (Grouped by target; expand to inspect original stale excerpts)")}</div>
           ${list.map((g) => {
             const evList = Array.isArray(g.actual_evidence) ? g.actual_evidence : [];
             const histList = Array.isArray(g.historical_sources) ? g.historical_sources : [];
@@ -316,12 +316,12 @@
                     e.eval_mode && e.eval_mode !== "unknown" ? e.eval_mode : "",
                     e.sample_size != null ? `n=${e.sample_size}` : L("缺n", "no n"),
                   ].filter(Boolean).join(" · ");
-                  return `<button type="button" class="ev-jump-chip mono" data-ho-node="${esc(e.node_id)}">🧪 ${esc(e.node_id)}${metaBits ? ` (${esc(metaBits)})` : ""}</button>`;
+                  return `<button type="button" class="ev-jump-chip mono" data-ho-node="${esc(e.node_id)}">${LT.ico("flask")} ${esc(e.node_id)}${metaBits ? ` (${esc(metaBits)})` : ""}</button>`;
                 }).join("")}
               </div>` : "";
             const histFold = histList.length ? `
               <details class="ts-hist-fold">
-                <summary>${L(`📜 查看原历史状态与原文出处 (${histList.length} 处)`, `📜 View original stale statements & sources (${histList.length})`)}</summary>
+                <summary>${LT.ico("history")} ${L(`查看历史状态与原文出处 (${histList.length} 处)`, `View historical statements & sources (${histList.length})`)}</summary>
                 <ul class="ts-hist-list">
                   ${histList.map((h) => `
                     <li>
@@ -336,7 +336,7 @@
                 <div class="ts-conflict-main">
                   <div class="ts-conflict-title">
                     <span class="pill ${g.severity === "blocker" ? "pill-failed" : "pill-queued"}">${g.severity === "blocker" ? L("状态待核", "Verify Status") : L("待复核", "Review")}</span>
-                    ${g.count > 1 ? `<span class="pill pill-muted mono">${g.count} ${L("处来源", "sources")}</span>` : ""}
+                    ${g.count > 1 ? `<span class="pill pill-muted mono">${esc(g.count)} ${L("处来源", "sources")}</span>` : ""}
                     <span>${esc(L(g.summary_zh || g.summary_en, g.summary_en))}</span>
                   </div>
                   ${scopeNote ? `<div style="margin-top:2px;">${scopeNote}</div>` : ""}
@@ -353,7 +353,7 @@
       ? renderGroupedConflicts()
       : (conflicts.length ? `
         <div class="ts-conflicts">
-          <div class="ts-subhead">🚨 ${L("待核对冲突（新证据已覆盖或与首页/分支状态不一致，切勿静默沿用旧判断）", "Pending Conflicts (Do not silently rely on outdated summaries)")}</div>
+          <div class="ts-subhead">${LT.ico("alert")} ${L("待核对冲突（新证据已覆盖或与首页/分支状态不一致，切勿静默沿用旧判断）", "Pending Conflicts (Do not silently rely on outdated summaries)")}</div>
           ${(compact ? conflicts.slice(0, 3) : conflicts).map((c) => `
             <div class="ts-conflict-row sev-${esc(c.severity || "warn")}">
               <div class="ts-conflict-main">
@@ -370,11 +370,11 @@
 
     const newEvHtml = (fr.is_overview_stale && newEv.length) ? `
       <div class="ts-newev">
-        <div class="ts-subhead">🆕 ${L(`上次确认后新增的后续证据 (${fr.new_evidence_count} 条)`, `Subsequent Evidence Since Last Confirmation (${fr.new_evidence_count})`)}</div>
+        <div class="ts-subhead">${LT.ico("spark")} ${L(`上次确认后新增的后续证据 (${esc(fr.new_evidence_count)} 条)`, `Subsequent Evidence Since Last Confirmation (${esc(fr.new_evidence_count)})`)}</div>
         <div class="ts-newev-chips">
           ${newEv.slice(0, compact ? 4 : 8).map((ev) => {
             const attr = ev.kind === "branch" ? `data-ho-branch="${esc(ev.id)}"` : `data-ho-node="${esc(ev.id)}"`;
-            const icon = ev.kind === "branch" ? "🌿" : "🧪";
+            const icon = LT.ico(ev.kind === "branch" ? "git-branch" : "flask");
             return `
               <button type="button" class="ts-ev-chip" ${attr} title="${esc(ev.summary || ev.title)}">
                 <span>${icon} ${esc(ev.title)}</span>
@@ -399,7 +399,7 @@
             </div>
             <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
               ${hasDetails ? `<details class="ts-inline-details"><summary class="btn btn-sm btn-ghost">${L("展开核对明细 ▾", "Details ▾")}</summary><div class="ts-inline-pop">${conflictsHtml}${newEvHtml}</div></details>` : ""}
-              <button type="button" class="btn btn-sm btn-ghost" data-ho-brief="1">📋 ${L("交接简报", "Brief")}</button>
+              <button type="button" class="btn btn-sm btn-ghost" data-ho-brief="1">${LT.ico("file-text")} ${L("交接简报", "Brief")}</button>
             </div>
           </div>
         </div>`;
@@ -427,15 +427,15 @@
     return `
       <div class="latest-vs-rec-strip" id="latest-vs-rec-strip">
         <div class="lvr-left">
-          <span class="pill pill-queued">⏱️ ${L("最新记录 ≠ 当前推荐方案", "Latest Run ≠ Recommended")}</span>
+          <span class="lvr-label">${LT.ico("clock")} ${L("最新记录 ≠ 当前推荐方案", "Latest Run ≠ Recommended")}</span>
           <span class="lvr-name"><b>${esc(lr.name)}</b> <span class="code-tag mono">${esc(lr.node_id)}</span></span>
-          <span class="pill ${sm.pill}">${nodeStatusLabel(lr.status)}</span>
+          <span class="pill ${sm.pill}">${esc(nodeStatusLabel(lr.status))}</span>
           ${lr.metric_text ? `<span class="mono lvr-val">${esc(lr.metric_text)}</span>` : ""}
           ${lr.timestamp ? `<span class="mono lvr-ts">${esc(lr.timestamp)}</span>` : ""}
         </div>
         <div class="lvr-body">
           <span>${esc(L(lr.caution_zh || lr.caution_en, lr.caution_en))}</span>
-          <button type="button" class="btn btn-sm btn-ghost" data-ho-node="${esc(lr.node_id)}">${L("查看该记录 →", "Inspect Run →")}</button>
+          <button type="button" class="btn btn-sm btn-ghost" data-ho-node="${esc(lr.node_id)}">${L("查看记录", "Inspect Run")} ${LT.ico("chevron-right")}</button>
         </div>
       </div>`;
   }
@@ -447,7 +447,7 @@
     const acts = Array.isArray(ho.next_actions) ? ho.next_actions : [];
     const globalRepro = Array.isArray(ho.global_repro_entrypoints) ? ho.global_repro_entrypoints : [];
 
-    const missingPill = (lbl) => `<span class="ho-missing-tag">⚠️ ${esc(lbl)}</span>`;
+    const missingPill = (lbl) => `<span class="ho-missing-tag">${LT.ico("alert")} ${esc(lbl)}</span>`;
 
     const actsHtml = acts.length ? `
       <div class="ho-action-list">
@@ -475,24 +475,24 @@
                   : ""}
               </div>
               ${actConflict && actConflict.has_status_conflict
-                ? `<div class="ov-stale-note">⚠️ ${esc(L(actConflict.note_zh || actConflict.note_en, actConflict.note_en))}</div>`
+                ? `<div class="ov-stale-note">${LT.ico("alert")} ${esc(L(actConflict.note_zh || actConflict.note_en, actConflict.note_en))}</div>`
                 : ""}
               <div class="ho-act-grid">
                 <div class="ho-slot">
-                  <span class="ho-slot-k">💡 ${L("依据", "Rationale")}</span>
+                  <span class="ho-slot-k">${LT.ico("lightbulb")} ${L("依据", "Rationale")}</span>
                   <div class="ho-slot-v">
                     ${act.rationale ? esc(act.rationale) : missingPill(L("未登记推进依据", "Rationale missing"))}
                     ${evRefs.length ? `<div class="ho-ref-chips">${evRefs.map((ref) => {
                       if (ref.startsWith("branch:")) {
                         const bid = ref.slice(7);
-                        return getBranchMap().has(bid) ? `<button type="button" class="ev-jump-chip mono" data-ho-branch="${esc(bid)}">🌿 ${esc(bid)}</button>` : "";
+                        return getBranchMap().has(bid) ? `<button type="button" class="ev-jump-chip mono" data-ho-branch="${esc(bid)}">${LT.ico("git-branch")} ${esc(bid)}</button>` : "";
                       }
-                      return getNodeMap().has(ref) ? `<button type="button" class="ev-jump-chip mono" data-ho-node="${esc(ref)}">📎 ${esc(ref)}</button>` : "";
+                      return getNodeMap().has(ref) ? `<button type="button" class="ev-jump-chip mono" data-ho-node="${esc(ref)}">${LT.ico("paperclip")} ${esc(ref)}</button>` : "";
                     }).join("")}</div>` : ""}
                   </div>
                 </div>
                 <div class="ho-slot">
-                  <span class="ho-slot-k">📦 ${L("所需材料", "Materials")}</span>
+                  <span class="ho-slot-k">${LT.ico("box")} ${L("所需材料", "Materials")}</span>
                   <div class="ho-slot-v">
                     ${mats.length
                       ? `<ul class="ho-mini-list">${mats.map((m) => `<li>${esc(m)}</li>`).join("")}</ul>`
@@ -500,38 +500,38 @@
                   </div>
                 </div>
                 <div class="ho-slot">
-                  <span class="ho-slot-k">🛠️ ${L("复现入口", "Repro Entry")}</span>
+                  <span class="ho-slot-k">${LT.ico("wrench")} ${L("复现入口", "Repro Entry")}</span>
                   <div class="ho-slot-v">
                     ${repros.length ? repros.map((cmd) => `
                       <div class="ho-cmd-row">
                         <code class="ho-cmd mono">${esc(cmd)}</code>
-                        <button type="button" class="copy-mini-btn" data-ho-copy-val="${esc(cmd)}">📋 ${L("复制", "Copy")}</button>
+                        <button type="button" class="copy-mini-btn" data-ho-copy-val="${esc(cmd)}">${LT.ico("copy")} ${L("复制", "Copy")}</button>
                       </div>`).join("")
                       : missingPill(L("未登记复现命令或脚本（请勿自行假造命令）", "Repro command not recorded — do not invent"))}
                   </div>
                 </div>
                 <div class="ho-slot">
-                  <span class="ho-slot-k">✅ ${L("继续条件", "Continue / Go")}</span>
+                  <span class="ho-slot-k">${LT.ico("check")} ${L("继续条件", "Continue / Go")}</span>
                   <div class="ho-slot-v">${act.continue_criteria ? esc(act.continue_criteria) : missingPill(L("未登记继续/晋升条件", "Continue criteria missing"))}</div>
                 </div>
                 <div class="ho-slot">
-                  <span class="ho-slot-k">🛑 ${L("停止 / 止损条件", "Stop / Rollback")}</span>
+                  <span class="ho-slot-k">${LT.ico("stop")} ${L("停止 / 止损条件", "Stop / Rollback")}</span>
                   <div class="ho-slot-v">${act.stop_criteria ? esc(act.stop_criteria) : missingPill(L("未登记停止/回滚条件", "Stop criteria missing"))}</div>
                 </div>
               </div>
             </div>`;
         }).join("")}
-      </div>` : `<div class="ho-empty-note">⚠️ ${L("当前未登记待执行的下一步分支或行动项，请先确认最新实验结论或联系记录者补录。", "No active or planned next steps recorded yet.")}</div>`;
+      </div>` : `<div class="ho-empty-note">${LT.ico("alert")} ${L("当前未登记待执行的下一步分支或行动项，请先确认最新实验结论或联系记录者补录。", "No active or planned next steps recorded yet.")}</div>`;
 
     const globalReproHtml = (!compact && globalRepro.length) ? `
       <div class="ho-global-repro">
-        <div class="ts-subhead">🔗 ${L("已登记项目级复现入口（真实记录，一键复制）", "Registered Project Repro Entrypoints")}</div>
+        <div class="ts-subhead">${LT.ico("link")} ${L("已登记项目级复现入口（真实记录，一键复制）", "Registered Project Repro Entrypoints")}</div>
         <div class="ho-repro-chips">
           ${globalRepro.map((g) => `
             <div class="ho-repro-pill">
               <span class="ho-repro-lbl">${esc(g.label)}</span>
               <code class="mono">${esc(g.value)}</code>
-              ${g.copy_value ? `<button type="button" class="copy-mini-btn" data-ho-copy-val="${esc(g.copy_value)}">📋</button>` : ""}
+              ${g.copy_value ? `<button type="button" class="copy-mini-btn" data-ho-copy-val="${esc(g.copy_value)}" aria-label="${L("复制", "Copy")}">${LT.ico("copy")}</button>` : ""}
             </div>`).join("")}
         </div>
       </div>` : "";
@@ -540,13 +540,13 @@
       <div class="panel ho-panel" id="${compact ? "handoff-action-panel-compact" : "handoff-action-panel"}">
         <div class="panel-head">
           <div class="panel-title">
-            <span>🚀 ${L("接手执行指南 · 当前问题 / 下一步动作 / 复现入口 / 继续与停止条件", "Engineer Handoff · Current Problem, Next Actions, Repro & Go/Stop Gates")}</span>
+            <span>${LT.ico("route")} ${L("接手指南", "Research handoff")}</span>
           </div>
           <span class="pill pill-muted mono">${acts.length} ${L("项动作", "actions")}</span>
         </div>
         <div class="ho-panel-body">
           <div class="ho-problem-bar">
-            <span class="ho-prob-k">🎯 ${L("当前要解决的问题：", "Current Problem: ")}</span>
+            <span class="ho-prob-k">${LT.ico("target")} ${L("当前要解决的问题：", "Current Problem: ")}</span>
             <span class="ho-prob-v">${prob.missing ? missingPill(L("尚未登记当前核心问题", "Current problem not specified")) : esc(prob.text)}</span>
           </div>
           ${ho.recommended_sequence ? `<div class="ov-callout is-emerald"><b>${L("推荐推进顺序：", "Recommended Sequence: ")}</b>${esc(ho.recommended_sequence)}</div>` : ""}
@@ -576,7 +576,7 @@
       return `
         <div class="panel ho-gaps-panel is-clean" id="${compact ? "handoff-gaps-panel-compact" : "handoff-gaps-panel"}">
           <div class="panel-head">
-            <div class="panel-title"><span>✅ ${L("接手信息完整度核查：未发现关键缺口", "Handoff Completeness Audit: No Critical Gaps")}</span></div>
+            <div class="panel-title"><span>${LT.ico("check")} ${L("接手信息完整度核查：未发现关键缺口", "Handoff Completeness Audit: No Critical Gaps")}</span></div>
             <span class="pill pill-done">0 ${L("项缺口", "gaps")}</span>
           </div>
         </div>`;
@@ -597,10 +597,10 @@
       <div class="panel ho-gaps-panel" id="${compact ? "handoff-gaps-panel-compact" : "handoff-gaps-panel"}">
         <div class="panel-head">
           <div class="panel-title">
-            <span>⚠️ ${L("信息缺口与给记录者的补录反馈（未知项明确标出，严禁臆测）", "Information Gaps & Recorder Feedback (Explicit Unknowns)")}</span>
+            <span>${LT.ico("alert")} ${L("待补充的信息", "Information gaps")}</span>
             <span class="pill pill-queued mono">${gaps.length} ${L("项待补录", "gaps")}</span>
           </div>
-          <button type="button" class="btn btn-sm btn-primary" data-copy-recorder-feedback="1">📋 ${L("复制补录反馈给记录者", "Copy Recorder Feedback")}</button>
+          <button type="button" class="btn btn-sm btn-primary" data-copy-recorder-feedback="1">${LT.ico("copy")} ${L("复制补录反馈给记录者", "Copy Recorder Feedback")}</button>
         </div>
         <div class="ho-gaps-body">
           ${visibleGaps.map((g) => `
@@ -611,7 +611,7 @@
                   <span class="ho-gap-reader">${esc(L(g.zh_reader_note || g.reader_note, g.reader_note))}</span>
                 </div>
                 <details class="ho-recorder-fold">
-                  <summary>📝 ${L("给记录者的补录指引与字段", "Recorder fix guidance & field path")}</summary>
+                  <summary>${LT.ico("edit")} ${L("给记录者的补录指引与字段", "Recorder fix guidance & field path")}</summary>
                   <div class="ho-gap-recorder">
                     <span>${esc(L(g.zh_recorder_hint || g.recorder_hint, g.recorder_hint))}</span>
                     ${g.field_path ? `<code class="ho-field-path mono">${esc(g.field_path)}</code>` : ""}
@@ -622,7 +622,7 @@
             </div>
           `).join("")}
           <details class="ho-feedback-fold">
-            <summary>${L("▾ 查看完整可发送的补录反馈清单", "▾ Preview Copyable Recorder Feedback Checklist")}</summary>
+            <summary>${L("查看完整补录清单", "Preview recorder checklist")}</summary>
             <pre class="ho-feedback-pre mono">${esc(L(ho.zh_recorder_feedback || ho.recorder_feedback, ho.recorder_feedback))}</pre>
           </details>
         </div>
@@ -636,14 +636,11 @@
     const secs = (spec && Array.isArray(spec.secondary)) ? spec.secondary : (meta.secondary_metrics || []);
     const base = getBaselineNode();
     const dirTxt = pm.direction_explicit === false
-      ? L("⚠️ 未明确方向（暂按默认）", "⚠️ Direction unspecified (default)")
+      ? L("方向未登记，暂用默认设置", "Direction unspecified (default)")
       : (pm.higher_is_better === false ? L("↓ 越低越好", "↓ Lower is better") : L("↑ 越高越好", "↑ Higher is better"));
     const unitTxt = pm.unit || (pm.kind === "ratio" ? "%" : L("未标单位", "No unit"));
     const isScalar = pm.kind === "scalar";
-    const denomHeading = isScalar
-      ? L("单位 / 方向 / 样本覆盖口径", "Unit / Direction / Eval Coverage")
-      : L("单位 / 方向 / 比率分母", "Unit / Direction / Denominator");
-    const denomFieldLbl = isScalar ? L("样本覆盖", "Coverage") : L("比率分母", "Denom");
+    const denomFieldLbl = isScalar ? L("评测样本", "Coverage") : L("比率分母", "Denominator");
     const denomTxt = pm.denominator_label || (isScalar ? L("见各节点评测样本数 n（与指标公式分母区分）", "See per-run eval count n (distinct from formula denom)") : (pm.denominator_key || "total"));
 
     const nodes = getNodes().filter((n) => !isExcludedNode(n));
@@ -651,50 +648,61 @@
     const hasMixedModes = new Set(comps.map((c) => c.eval_mode).filter((m) => m && m !== "unknown")).size > 1;
     const hasMixedScopes = new Set(comps.map((c) => c.eval_scope).filter((s) => s && s !== "unknown")).size > 1;
     const missingProtoCnt = comps.filter((c) => c.has_score && Array.isArray(c.missing_fields) && c.missing_fields.length > 0).length;
-    const specMissing = (spec && Array.isArray(spec.missing_fields)) ? spec.missing_fields : [];
+    const notices = [
+      hasMixedModes && L("包含模拟与实测", "Mixed simulated and real runs"),
+      hasMixedScopes && L("包含不同评测范围", "Mixed evaluation scopes"),
+      missingProtoCnt > 0 && L(`${missingProtoCnt} 条记录缺少可比信息`, `${missingProtoCnt} run(s) missing protocol details`),
+    ].filter(Boolean);
+    const reference = base
+      ? `<button type="button" class="btn btn-sm btn-ghost mc-reference" data-ho-node="${esc(base.id)}">
+          ${LT.ico("flag")} <span>${L("项目基线", "Project baseline")} · ${esc(plainName(base))} (${esc(base.id)} · ${esc(fmtPrimaryShort(base))})</span>
+        </button>`
+      : `<span class="mc-unset">${LT.ico("info")} ${L("未设置项目基线", "No global baseline set")}</span>`;
+    const secondary = secs.map(s => {
+      const direction = s.higher_is_better === false ? "↓" : s.higher_is_better === true ? "↑" : "";
+      const unit = s.unit || s.suffix || s.prefix;
+      return `<span class="mc-sec-chip"><b>${esc(s.label || s.key)}</b>${unit ? ` (${esc(unit)})` : ""} ${direction}</span>`;
+    }).join(" ");
+    const definitions = secs.filter(s => s.description).map(s =>
+      `<p><b>${esc(s.label || s.key)}</b> · ${esc(s.description)}</p>`).join("");
 
-    return `
-      <div class="panel metric-contract-panel" id="metric-contract-panel">
-        <div class="panel-head">
-          <div class="panel-title">
-            <span>📐 ${L("指标说明书与可比口径契约（读数前必看）", "Metric Specification & Comparability Contract")}</span>
-            <span class="pill ${pm.higher_is_better === false ? "pill-queued" : "pill-done"} mono">${esc(dirTxt)}</span>
-          </div>
-          ${base
-            ? `<button type="button" class="btn btn-sm btn-ghost" data-ho-node="${esc(base.id)}">👑 ${L("参照基线：", "Reference: ")}${esc(plainName(base))} (${esc(base.id)} · ${esc(fmtPrimaryShort(base))})</button>`
-            : `<span class="pill pill-queued">⚠️ ${L("未设置全局基线参照", "No global baseline set")}</span>`}
+    return `<section class="panel metric-contract-panel" id="metric-contract-panel">
+      <div class="panel-head">
+        <div class="panel-title">${LT.ico("sliders")} ${L("指标与比较条件", "Metrics & comparability")}
+          <span class="mc-direction">${esc(dirTxt)}</span>
         </div>
-        <div class="mc-body">
-          <div class="mc-grid">
-            <div class="mc-tile">
-              <span class="mc-k">${L("主指标名称与含义", "Primary Metric & Meaning")}</span>
-              <div class="mc-v"><b>${esc(pm.label || "Primary")}</b>${pm.description ? ` — ${esc(pm.description)}` : ` <span class="ho-missing-tag">⚠️ ${L("未登记指标含义", "Description missing")}</span>`}</div>
+        ${reference}
+      </div>
+      <div class="mc-body">
+        <div class="mc-grid">
+          <div class="mc-tile">
+            <span class="mc-k">${L("主指标", "Primary metric")}</span>
+            <div class="mc-v"><b>${esc(pm.label || pm.key || L("主指标", "Primary"))}</b> · ${esc(unitTxt)}
+              ${pm.description ? `<div>${esc(pm.description)}</div>` : `<div class="mc-unset">${L("指标含义未登记", "Description missing")}</div>`}
             </div>
-            <div class="mc-tile">
-              <span class="mc-k">${esc(denomHeading)}</span>
-              <div class="mc-v mono">${L("单位", "Unit")}: <b>${esc(unitTxt)}</b> · ${esc(dirTxt)} · ${esc(denomFieldLbl)}: <b>${esc(denomTxt)}</b></div>
-            </div>
-            <div class="mc-tile">
-              <span class="mc-k">${L("项目默认评测方式与样本门槛", "Project Default Eval Method & Threshold")}</span>
-              <div class="mc-v">${pm.eval_method ? esc(pm.eval_method) : `<span class="ho-missing-tag">⚠️ ${L("见各节点协议", "See per-run protocol")}</span>`}${pm.small_sample_threshold ? ` · ${L(`小样本阈值 n<${pm.small_sample_threshold}`, `Small-n < ${pm.small_sample_threshold}`)}` : ""}${pm.budget_note ? ` · ${L("预算", "Budget")}: ${esc(pm.budget_note)}` : ""}</div>
-            </div>
-            ${secs.length ? `
-              <div class="mc-tile">
-                <span class="mc-k">${L("辅助/约束指标", "Secondary / Constraint Metrics")}</span>
-                <div class="mc-v">${secs.map((s) => {
-                  const sd = s.higher_is_better === false ? "↓" : (s.higher_is_better === true ? "↑" : "");
-                  return `<span class="mc-sec-chip"><b>${esc(s.label)}</b>${s.unit ? ` (${esc(s.unit)})` : ""}${sd ? ` ${sd}` : ""}${s.description ? `: ${esc(s.description)}` : ""}</span>`;
-                }).join(" ")}</div>
-              </div>` : ""}
           </div>
-          <div class="mc-guard-strip ${(hasMixedModes || hasMixedScopes || missingProtoCnt > 0 || specMissing.length > 0) ? "has-warn" : ""}">
-            <span>🛡️ ${L("可比红线：仅当「评测口径 + 整体/局部范围 + 实际/模拟环境 + 样本量 + 预算」一致且非作废/撤回时才计算胜负 Δ；不同口径或缺失口径绝不直接宣布胜负。", "Comparability Rule: Win/loss Δ is computed ONLY when cohort, overall/local scope, real/simulated mode, sample size, and budget align (and run is not invalidated/withdrawn).")}</span>
-            ${hasMixedModes ? `<span class="pill pill-failed">${L("⚠️ 含模拟与实际混合记录", "⚠️ Mixed Simulated + Real")}</span>` : ""}
-            ${hasMixedScopes ? `<span class="pill pill-queued">${L("⚠️ 含局部与整体混合记录", "⚠️ Mixed Local + Overall")}</span>` : ""}
-            ${missingProtoCnt > 0 ? `<span class="pill pill-queued">${L(`⚠️ ${missingProtoCnt} 条记录缺可比口径`, `⚠️ ${missingProtoCnt} run(s) missing protocol`)}</span>` : ""}
+          <div class="mc-tile">
+            <span class="mc-k">${esc(denomFieldLbl)}</span>
+            <div class="mc-v">${esc(denomTxt)}${pm.small_sample_threshold ?
+              `<div>${L("小样本阈值", "Small sample")} <b>n &lt; ${esc(pm.small_sample_threshold)}</b></div>` : ""}</div>
           </div>
+          <div class="mc-tile">
+            <span class="mc-k">${L("默认评测方式", "Default evaluation")}</span>
+            <div class="mc-v">${pm.eval_method ? esc(pm.eval_method) :
+              `<span class="mc-unset">${L("见各节点协议", "See per-run protocol")}</span>`}
+              ${pm.budget_note ? `<div>${L("预算", "Budget")} · ${esc(pm.budget_note)}</div>` : ""}</div>
+          </div>
+          ${secondary ? `<div class="mc-tile"><span class="mc-k">${L("辅助与约束指标", "Secondary metrics & constraints")}</span>
+            <div class="mc-v">${secondary}
+              ${definitions ? `<details class="mc-definitions"><summary>${L("查看指标定义", "Metric definitions")}</summary>${definitions}</details>` : ""}
+            </div></div>` : ""}
         </div>
-      </div>`;
+        <div class="mc-guard-strip${notices.length ? " has-warn" : ""}">
+          <span class="mc-rule">${LT.ico("shield")}<span>${L("只有评测组、范围、实测或模拟环境、样本量与预算一致，且记录有效时，才能用差值判断胜负。", "Use differences to rank valid runs only when cohort, scope, real or simulated environment, sample size and budget match.")}</span></span>
+          ${notices.length ? `<span class="mc-notices">${LT.ico("alert")}<span>${esc(notices.join(" · "))}</span></span>` : ""}
+        </div>
+      </div>
+    </section>`;
   }
 
   function renderBranchReasoningChain(branch, nodeMap, branchMap) {
@@ -706,8 +714,8 @@
     // 1. Prior bottleneck / parent link
     const priorTxt = branch.prior_bottleneck || formatBranchRationale(branch) || "";
     const parentHtml = parent
-      ? `<button type="button" class="rc-branch-link" data-ho-branch="${esc(parent.id)}">↖ ${L("承接上游分支：", "From parent: ")}<b>${esc(parent.title)}</b> <span class="code-tag">${esc(parent.status)}</span>${getBranchTakeaway(parent) ? ` — ${esc(getBranchTakeaway(parent).slice(0, 90))}` : ""}</button>`
-      : `<div class="rc-root-note">🌱 ${L("独立起点分支（未声明上游父分支；请勿按排列先后推断父子因果）", "Independent root track (no parent branch declared; order does not imply causality)")}</div>`;
+      ? `<button type="button" class="rc-branch-link" data-ho-branch="${esc(parent.id)}">${LT.ico("git-branch")} ${L("承接上游分支：", "From parent: ")}<b>${esc(parent.title)}</b> <span class="code-tag">${esc(parent.status)}</span>${getBranchTakeaway(parent) ? ` — ${esc(getBranchTakeaway(parent).slice(0, 90))}` : ""}</button>`
+      : `<div class="rc-root-note">${LT.ico("git-branch")} ${L("独立起点分支（未声明上游父分支；请勿按排列先后推断父子因果）", "Independent root track (no parent branch declared; order does not imply causality)")}</div>`;
 
     // 2. Hypothesis & Changes
     const hyp = branch.hypothesis || getBranchPurpose(branch) || "";
@@ -730,8 +738,8 @@
       }
     }
     const ctrlHtml = ctrlSet.size
-      ? [...ctrlSet.values()].map((cn) => `<button type="button" class="ev-jump-chip mono" data-ho-node="${esc(cn.id)}">👑 ${esc(plainName(cn))} (${esc(cn.id)}: ${esc(fmtPrimaryShort(cn))})</button>`).join(" ")
-      : `<span class="ho-missing-tag">⚠️ ${L("本分支未显式绑定对照节点（请核对全局基线或补录 control_id）", "No explicit paired control linked")}</span>`;
+      ? [...ctrlSet.values()].map((cn) => `<button type="button" class="ev-jump-chip mono" data-ho-node="${esc(cn.id)}">${LT.ico("flag")} ${esc(plainName(cn))} (${esc(cn.id)}: ${esc(fmtPrimaryShort(cn))})</button>`).join(" ")
+      : `<span class="ho-missing-tag">${LT.ico("alert")} ${L("本分支未显式绑定对照节点（请核对全局基线或补录 control_id）", "No explicit paired control linked")}</span>`;
     const scopeMeta = [
       cohorts.size ? `${L("口径", "Cohort")}: ${[...cohorts].join(", ")}` : "",
       scopes.size ? `${L("范围", "Scope")}: ${[...scopes].join(", ")}` : "",
@@ -766,8 +774,8 @@
 
     return `
       <div class="d-section rc-section" data-toc-label="${L("推理链", "Reasoning")}">
-        <div class="d-sec-title">🧭 ${L("研究推理链（问题 → 假设与改动 → 对照 → 结果 → 局限 → 决策）", "Research Reasoning Chain (Problem → Hypothesis → Control → Result → Limits → Decision)")}</div>
-        ${negReason ? `<div class="ov-callout is-rose"><b>${st === "withdrawn" ? L("↩️ 撤回原因：", "↩️ Withdrawal Reason: ") : L("⏹️ 停止 / 失败原因：", "⏹️ Stop / Failure Reason: ")}</b>${esc(negReason)}</div>` : ""}
+        <div class="d-sec-title">${LT.ico("compass")} ${L("研究推理链（问题 → 假设与改动 → 对照 → 结果 → 局限 → 决策）", "Research Reasoning Chain (Problem → Hypothesis → Control → Result → Limits → Decision)")}</div>
+        ${negReason ? `<div class="ov-callout is-rose"><b>${st === "withdrawn" ? LT.ico("history") + L(" 撤回原因：", " Withdrawal Reason: ") : LT.ico("stop") + L(" 停止 / 失败原因：", " Stop / Failure Reason: ")}</b>${esc(negReason)}</div>` : ""}
         <div class="rc-steps">
           <div class="rc-step">
             <span class="rc-step-n">1</span>
@@ -816,10 +824,10 @@
             <div class="rc-step-body">
               <div class="rc-step-k">${L("后续决策、复现入口与延伸分支", "Decision, Repro & Next Branches")}</div>
               <div class="rc-step-v"><b>${L("决策/结论：", "Decision: ")}</b>${decTxt ? esc(decTxt) : `<span class="ho-missing-tag">${L("待决策", "Pending decision")}</span>`}</div>
-              ${contTxt ? `<div class="rc-step-v"><b>✅ ${L("继续条件：", "Continue: ")}</b>${esc(contTxt)}</div>` : ""}
-              ${stopTxt ? `<div class="rc-step-v"><b>🛑 ${L("停止条件：", "Stop: ")}</b>${esc(stopTxt)}</div>` : ""}
-              ${mats.length ? `<div class="rc-step-v"><b>📦 ${L("所需材料：", "Materials: ")}</b>${esc(mats.join(" · "))}</div>` : ""}
-              ${repro ? `<div class="ho-cmd-row" style="margin-top:4px;"><code class="ho-cmd mono">${esc(repro)}</code><button type="button" class="copy-mini-btn" data-ho-copy-val="${esc(repro)}">📋 ${L("复制", "Copy")}</button></div>` : ""}
+              ${contTxt ? `<div class="rc-step-v"><b>${LT.ico("check")} ${L("继续条件：", "Continue: ")}</b>${esc(contTxt)}</div>` : ""}
+              ${stopTxt ? `<div class="rc-step-v"><b>${LT.ico("stop")} ${L("停止条件：", "Stop: ")}</b>${esc(stopTxt)}</div>` : ""}
+              ${mats.length ? `<div class="rc-step-v"><b>${LT.ico("box")} ${L("所需材料：", "Materials: ")}</b>${esc(mats.join(" · "))}</div>` : ""}
+              ${repro ? `<div class="ho-cmd-row" style="margin-top:4px;"><code class="ho-cmd mono">${esc(repro)}</code><button type="button" class="copy-mini-btn" data-ho-copy-val="${esc(repro)}">${LT.ico("copy")} ${L("复制", "Copy")}</button></div>` : ""}
               ${children.length ? `
                 <div class="rc-children">
                   <span class="rc-step-sub">${L(`由此分叉出的后续路线 (${children.length})：`, `Spawned child branch(es) (${children.length}):`)}</span>
@@ -849,7 +857,7 @@
         ];
     return `
       <div class="recorder-hint-box">
-        <div class="rh-title">📝 ${L("录入防遗漏自检（避免接手者遇到信息缺口）", "Recorder Completeness Checklist")}</div>
+        <div class="rh-title">${LT.ico("edit")} ${L("录入防遗漏自检（避免接手者遇到信息缺口）", "Recorder Completeness Checklist")}</div>
         <ul class="ho-mini-list">${items.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
       </div>`;
   }
@@ -893,7 +901,7 @@
         const ho = getHandoffPackage();
         if (!ho) return;
         const txt = L(ho.zh_recorder_feedback || ho.recorder_feedback, ho.recorder_feedback);
-        if (txt) copyText(txt, L("📋 已复制补录反馈清单，可直接发给记录者", "📋 Copied recorder feedback checklist"));
+        if (txt) copyText(txt, L("已复制补录反馈清单", "Copied recorder feedback checklist"));
       });
     });
   }
