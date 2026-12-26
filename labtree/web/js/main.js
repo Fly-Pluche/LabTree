@@ -5,6 +5,7 @@
   const { $, DEFAULT_META, L, applyLang, applyTheme, closeDrawer, copyResearchBrief, esc, fmtClock, fmtRelative, fmtVerifiedTime, getBranchMap, getBranches, getDiscoveredNodes, getGlossary, getHighlightedBranches, getHighlightedNodes, getMeta, getNodeMap, getNodes, getRev, getSessions, getTextHighlights, hasOverview, hideMarkPop, initAutoSync, initLangFromPayload, initOverlayListeners, initTheme, isDiagPanelOpen, isGraveNode, isNum, openBranchDrawer, openBranchFormDrawer, openBriefModal, openGlossaryModal, openHighlightsDrawer, openMemoryDrawer, openNodeDrawer, openSessionsDrawer, openShortcutsModal, renderCompareControls, renderGlossaryModalBody, renderOpsTab, renderOverviewTab, renderScatter, renderScorecard, renderTreeTab, setTreeZoom, showToast, ui, updateAutoSyncLabel } = LT;
 
   function switchTab(tabName) {
+    const prevTab = ui.activeTab;
     if (tabName !== "compare") {
       LT.closeScatterPicker();
       LT.dismissScatterTip();
@@ -32,6 +33,9 @@
       renderScorecard();
     } else if (tabName === "ops") {
       renderOpsTab();
+    }
+    if (prevTab && prevTab !== tabName && typeof window !== "undefined" && typeof window.scrollTo === "function") {
+      window.scrollTo(0, 0);
     }
   }
 
