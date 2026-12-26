@@ -32,16 +32,16 @@
 
   function branchStatusLabel(status) {
     const enMap = {
-      running: "🔥 Running",
-      completed: "✅ Done",
-      done: "✅ Done",
-      paused: "⏸️ Paused",
-      planned: "📋 Planned",
-      failed: "❌ Failed",
-      stopped: "⏹️ Stopped",
-      withdrawn: "↩️ Withdrawn",
-      abandoned: "🚫 Abandoned",
-      invalidated: "🪦 Invalidated",
+      running: "Running",
+      completed: "Done",
+      done: "Done",
+      paused: "Paused",
+      planned: "Planned",
+      failed: "Failed",
+      stopped: "Stopped",
+      withdrawn: "Withdrawn",
+      abandoned: "Abandoned",
+      invalidated: "Invalidated",
     };
     if (isEn()) return enMap[status] || enMap.planned;
     return (BRANCH_STATUS_META[status] && BRANCH_STATUS_META[status].label) || BRANCH_STATUS_META.planned.label;

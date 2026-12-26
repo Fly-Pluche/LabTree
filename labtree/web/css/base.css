@@ -213,13 +213,29 @@ header.topbar {
 .pill {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10.5px;
-  font-weight: 600;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 550;
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   border: 1px solid transparent;
   white-space: nowrap;
+}
+/* Legacy live status markup already supplies a dot. Use just one indicator. */
+.pill:is(.pill-running, .pill-done, .pill-completed, .pill-paused, .pill-planned,
+  .pill-failed, .pill-abandoned, .pill-invalidated, .pill-queued, .pill-blocked):not(:has(> .dot, > .lt-ico))::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pill > .dot {
+  flex: 0 0 6px;
+  height: 6px;
+  background: currentColor;
+  animation: none;
 }
 .pill-running { color: var(--pill-run-text); background: var(--sky-bg); border-color: var(--sky-border); }
 .pill-queued { color: var(--pill-queue-text); background: var(--amber-bg); border-color: var(--amber-border); }
@@ -320,41 +336,126 @@ header.topbar {
 /* ---------- Right Slide-Over Drawer ---------- */
 .drawer-backdrop {
   position: fixed; inset: 0; z-index: 60;
-  background: rgba(5, 8, 14, 0.54);
+  background: rgba(5, 8, 14, 0.45);
   opacity: 0; pointer-events: none; transition: opacity 0.2s ease;
 }
+:root[data-theme="light"] .drawer-backdrop { background: rgba(15, 23, 42, 0.22); }
 .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
 .drawer {
   position: fixed; top: 0; right: 0; bottom: 0;
   width: min(680px, 95vw); z-index: 65;
-  background: var(--drawer-bg); border-left: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-drawer);
+  --drawer-pad-x: 22px;
+  --drawer-pad-y: 14px;
+  background: var(--drawer-bg); border-left: 1px solid var(--border);
   transform: translateX(100%);
   transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
   display: flex; flex-direction: column;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }
 .drawer.has-ablation { width: min(880px, 95vw); }
-.drawer.open { transform: translateX(0); }
+.drawer.open { transform: translateX(0); box-shadow: var(--shadow-drawer); }
 .drawer-head {
-  padding: 15px 18px; border-bottom: 1px solid var(--border);
-  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 18px var(--drawer-pad-x) 14px;
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+  flex: none;
+  max-height: 35dvh;
+  overflow-y: auto;
+  border-bottom: 1px solid var(--border);
   background: var(--drawer-head-bg);
 }
-.drawer-title-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.drawer-subtitle { font-size: 12px; color: var(--text-2); margin-top: 3px; }
+.drawer-title-row { display: flex; align-items: center; gap: 6px 8px; flex-wrap: wrap; }
+.drawer-title-row > * { min-width: 0; max-width: 100%; }
+.drawer-title-row :is(.code-tag, .period-chip, .cohort-tag, .pill) {
+  white-space: normal;
+  line-height: 1.45;
+  font-size: 11px;
+}
+.drawer-entity-title {
+  flex-basis: 100%;
+  order: 1;
+  margin-top: 3px;
+  font-size: 19px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -0.012em;
+  color: var(--text-strong);
+}
+.drawer-subtitle { font-size: 12.5px; color: var(--text-2); margin-top: 5px; line-height: 1.55; }
+.drawer-subtitle:empty { display: none; }
 .drawer-close {
   background: none; border: 1px solid var(--border); color: var(--text-2);
   width: 28px; height: 28px; border-radius: var(--radius-sm);
   cursor: pointer; font-size: 15px; line-height: 1; flex-shrink: 0;
 }
 .drawer-close:hover { background: var(--card-hover); color: var(--text); }
-.drawer-scroll { flex: 1; overflow-y: auto; padding: 14px 18px 26px; display: flex; flex-direction: column; gap: 14px; }
+.drawer-head .drawer-close {
+  position: sticky;
+  top: 0;
+  width: 34px;
+  height: 34px;
+  border-color: transparent;
+  font-size: 22px;
+}
+.drawer-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--drawer-pad-y) var(--drawer-pad-x) max(28px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  line-height: 1.6;
+}
+.drawer-scroll > * { min-width: 0; }
 .drawer-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .d-section {
-  background: var(--bg-elev); border: 1px solid var(--border); border-radius: 10px;
-  padding: 12px 13px; display: flex; flex-direction: column; gap: 9px; flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex-shrink: 0;
+  min-width: 0;
 }
-.d-sec-title { font-size: 11px; font-weight: 700; color: var(--text-3); text-transform: uppercase; letter-spacing: 0.04em; }
+.d-sec-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1.5;
+  color: var(--text-strong);
+}
+.d-sec-title .lt-ico { color: var(--pill-run-text); }
+.drawer :is(.d-section, .drawer-head) :is(.pill, .code-tag, .parent-link-chip, .diff-chip) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 640px) {
+  .drawer, .drawer.has-ablation {
+    --drawer-pad-x: 14px;
+    width: 100%;
+    border-left: 0;
+  }
+  .drawer-head { padding-block: 12px; gap: 6px; }
+  .drawer-head .drawer-close {
+    width: 44px;
+    height: 44px;
+    margin: -4px -6px 0 0;
+    background: var(--surface-sub);
+  }
+  .drawer-title-row { gap: 5px; }
+  .drawer-entity-title { font-size: 17px; }
+  .drawer-scroll { gap: 16px; }
+  .drawer .drawer-actions { gap: 6px; }
+  .drawer .d-section .btn { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .drawer, .drawer-backdrop { transition: none; }
+}
 .kv-grid { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 6px 10px; font-size: 12px; align-items: baseline; }
 .kv-k { color: var(--text-3); font-size: 11.5px; }
 .kv-v { color: var(--text); word-break: break-word; }

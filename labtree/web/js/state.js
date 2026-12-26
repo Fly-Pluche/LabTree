@@ -46,16 +46,16 @@ window.LT = window.LT || {};
   };
 
   const BRANCH_STATUS_META = {
-    running:     { label: "🔥 进行中", pill: "pill-running",     dot: "dot-running" },
-    completed:   { label: "✅ 已完赛", pill: "pill-done",        dot: "dot-done" },
-    done:        { label: "✅ 已完赛", pill: "pill-done",        dot: "dot-done" },
-    paused:      { label: "⏸️ 已暂停", pill: "pill-paused",      dot: "dot-paused" },
-    planned:     { label: "📋 未进行", pill: "pill-planned",     dot: "dot-planned" },
-    failed:      { label: "❌ 已失败", pill: "pill-failed",      dot: "dot-failed" },
-    stopped:     { label: "⏹️ 已停止", pill: "pill-paused",      dot: "dot-stopped" },
-    withdrawn:   { label: "↩️ 已撤回", pill: "pill-invalidated", dot: "dot-invalidated" },
-    abandoned:   { label: "🚫 已放弃", pill: "pill-abandoned",   dot: "dot-abandoned" },
-    invalidated: { label: "🪦 已作废", pill: "pill-invalidated", dot: "dot-invalidated" },
+    running:     { label: "进行中", pill: "pill-running",     dot: "dot-running" },
+    completed:   { label: "已完赛", pill: "pill-done",        dot: "dot-done" },
+    done:        { label: "已完赛", pill: "pill-done",        dot: "dot-done" },
+    paused:      { label: "已暂停", pill: "pill-paused",      dot: "dot-paused" },
+    planned:     { label: "未进行", pill: "pill-planned",     dot: "dot-planned" },
+    failed:      { label: "已失败", pill: "pill-failed",      dot: "dot-failed" },
+    stopped:     { label: "已停止", pill: "pill-paused",      dot: "dot-stopped" },
+    withdrawn:   { label: "已撤回", pill: "pill-invalidated", dot: "dot-invalidated" },
+    abandoned:   { label: "已放弃", pill: "pill-abandoned",   dot: "dot-abandoned" },
+    invalidated: { label: "已作废", pill: "pill-invalidated", dot: "dot-invalidated" },
   };
 
   const ui = {

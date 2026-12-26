@@ -40,6 +40,31 @@
     lock: "M3 7h10v7H3ZM5 7V4a3 3 0 0 1 6 0v3M8 10v1",
     edit: "M2 11 11.5 1.5l3 3L5 14H2ZM10 3l3 3",
     plus: "M8 2v12M2 8h12",
+    calendar: "M2 3.5h12v11H2ZM5 1.5v4m6-4v4M2 7h12M5 10h.2M8 10h.2",
+    pin: "M6 2h4m-3 0L6 7l-2 2v1h8V9l-2-2-1-5M8 10v5",
+    paperclip: "M14 7 7.5 13.5a3.5 3.5 0 0 1-5-5L9 2a2.4 2.4 0 0 1 3.4 3.4l-6.2 6.2a1.2 1.2 0 0 1-1.7-1.7L10 4.4",
+    shield: "M8 1 14 3v4q0 5-6 8-6-3-6-8V3ZM5.5 8 7 9.5l3.5-3.5",
+    chart: "M2 2v12h12M5.5 11V8M9 11V3m3.5 8V6",
+    trend: "M1.5 12 6 7.5l3 3L14.5 4M10 4h4.5v4.5",
+    lightbulb: "M6 14.5h4M6 11.5q0-1.5-1.5-3a4.6 4.6 0 1 1 7 0Q10 10 10 11.5Z",
+    trash: "M2 4h12M6 4V1.5h4V4M3.5 4l.7 10h7.6l.7-10M6.5 7v4m3-4v4",
+    copy: "M6 6h8.5v8.5H6ZM2 10V2h8",
+    "zoom-in": "M11.7 6.6a5.1 5.1 0 1 1-10.2 0 5.1 5.1 0 1 1 10.2 0ZM10.5 10.5l4 4M4.5 6.6h4.2M6.6 4.5v4.2",
+    "zoom-out": "M11.7 6.6a5.1 5.1 0 1 1-10.2 0 5.1 5.1 0 1 1 10.2 0ZM10.5 10.5l4 4M4.5 6.6h4.2",
+    "chevron-down": "M3 6l5 5 5-5",
+    collapse: "M2 6h4V2m8 4h-4V2M2 10h4v4m8-4h-4v4",
+    clock: "M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM8 4v4l3 1.5",
+    flag: "M3 15V2q3-1 5 0t5 0v7q-3 1-5 0T3 9",
+    archive: "M1.5 2h13v3h-13ZM3 5v9h10V5M6.5 8h3",
+    history: "M1.5 2.5V6H5M2 6a6.4 6.4 0 1 1 .5 5M8 5v3l2.5 1.5",
+    layers: "M1 5l7-3.5L15 5 8 8.5ZM1 8l7 3.5L15 8M1 11l7 3.5 7-3.5",
+    link: "M6 5 8.5 2.5a3.5 3.5 0 1 1 5 5L11 10M5 6 2.5 8.5a3.5 3.5 0 1 0 5 5L10 11M6 10l4-4",
+    stop: "M3 3h10v10H3Z",
+    close: "M3 3l10 10M3 13 13 3",
+    play: "M4 2l10 6-10 6Z",
+    box: "M2 4.5 8 1l6 3.5v7L8 15l-6-3.5ZM2 4.5 8 8l6-3.5M8 8v7",
+    route: "M5 3a1.7 1.7 0 1 1-3.4 0A1.7 1.7 0 1 1 5 3Zm0 0h6a2.5 2.5 0 0 1 0 5H5a2.5 2.5 0 0 0 0 5h9m-2-2 2 2-2 2",
+    info: "M14.5 8a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM8 7v4M8 4.5v.1",
   };
 
   function ico(name, extraClass = "") {
@@ -386,15 +411,15 @@
       }
       const chips = [...refs].map((nid) => {
         const nd = nodeMap.get(nid);
-        return `<button type="button" class="ev-jump-chip mono" data-open-node="${esc(nid)}" title="${L("点击查看原始证据节点", "Inspect evidence run")}: ${esc(nd ? plainName(nd) : nid)}">📎 ${esc(nid)}</button>`;
+        return `<button type="button" class="ev-jump-chip mono" data-open-node="${esc(nid)}" title="${L("点击查看原始证据节点", "Inspect evidence run")}: ${esc(nd ? plainName(nd) : nid)}">${ico("paperclip")} ${esc(nid)}</button>`;
       });
       if (f.report_path) {
         const url = !ui.staticMode && resolveReportUrl(f.report_path);
         const label = f.report_path.split("/").pop() || f.report_path;
         if (url) {
-          chips.push(`<a class="ev-jump-chip mono" href="${esc(url)}" target="_blank" rel="noopener noreferrer">📄 ${esc(label)}</a>`);
+          chips.push(`<a class="ev-jump-chip mono" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ico("file-text")} ${esc(label)}</a>`);
         } else {
-          chips.push(`<span class="ev-jump-chip mono is-static" title="${esc(f.report_path)}">📄 ${esc(label)}</span>`);
+          chips.push(`<span class="ev-jump-chip mono is-static" title="${esc(f.report_path)}">${ico("file-text")} ${esc(label)}</span>`);
         }
       }
       return chips.length ? `<span class="finding-ev-chips">${chips.join("")}</span>` : "";
@@ -803,7 +828,7 @@
         score: isNum(srv.score) ? srv.score : 0,
         tier: String(srv.tier || "tbd"),
         label: L(srv.label || "待补录", srv.en_label || srv.label || "TBD"),
-        pillCls: srv.pill_cls || "pill-muted",
+        pillCls: esc(srv.pill_cls || "pill-muted"),
       };
     }
     const sp = (branch && branch.step_plan && typeof branch.step_plan === "object") ? branch.step_plan : null;
@@ -826,7 +851,7 @@
     const anchorNode = anchorToken && nodeMap.has(anchorToken) ? nodeMap.get(anchorToken) : null;
     const anchorHtml = anchorRaw
       ? (anchorNode
-        ? `<button type="button" class="parent-link-chip" data-open-node="${esc(anchorNode.id)}" style="margin-top:2px;">⚓ ${esc(anchorRaw)}</button>`
+        ? `<button type="button" class="parent-link-chip" data-open-node="${esc(anchorNode.id)}" style="margin-top:2px;">${ico("history")} ${esc(anchorRaw)}</button>`
         : `<div class="step-gate-v">${esc(anchorRaw)}</div>`)
       : `<div class="step-gate-v is-missing">${L("待补录", "TBD")}</div>`;
 
@@ -855,8 +880,8 @@
     if (srv && typeof srv === "object") {
       return {
         hops: Array.isArray(srv.hops) ? srv.hops : [],
-        label: L(srv.label || "• 待验证", srv.en_label || srv.label || "• Unverified"),
-        tone: srv.tone || "pill-planned",
+        label: String(L(srv.label || "待验证", srv.en_label || "Unverified")).replace(/^[↘→↗↱•]\s*/u, ""),
+        tone: esc(srv.tone || "pill-planned"),
       };
     }
     const bMap = getBranchMap();
@@ -884,18 +909,18 @@
     });
     const curSt = chain.length ? normBranchStatus(chain[chain.length - 1].status) : "planned";
     if (curSt === "failed" || curSt === "abandoned" || (negCnt >= 2 && posCnt === 0)) {
-      return { hops, label: L("↘ 负向 / 需变轨", "↘ Negative / Pivot"), tone: "pill-failed" };
+      return { hops, label: L("负向 / 需变轨", "Negative / Pivot"), tone: "pill-failed" };
     }
     if (curSt === "running") {
-      return { hops, label: L("→ 推进中", "→ In Progress"), tone: "pill-running" };
+      return { hops, label: L("推进中", "In Progress"), tone: "pill-running" };
     }
     if (posCnt >= 2 && negCnt === 0) {
-      return { hops, label: L("↗ 持续正向", "↗ Sustaining Gain"), tone: "pill-done" };
+      return { hops, label: L("持续正向", "Sustaining Gain"), tone: "pill-done" };
     }
     if (negCnt >= 1 && posCnt >= 1) {
-      return { hops, label: L("↱ 变轨修正", "↱ Pivoted"), tone: "pill-queued" };
+      return { hops, label: L("变轨修正", "Pivoted"), tone: "pill-queued" };
     }
-    return { hops, label: L("• 待验证", "• Unverified"), tone: "pill-planned" };
+    return { hops, label: L("待验证", "Unverified"), tone: "pill-planned" };
   }
 
   /* Server-backed Pre-Flight & Hygiene readers (never surface pre-flight alerts on completed/abandoned/failed branches) */
@@ -1100,13 +1125,13 @@
     const chips = primary.slice(0, maxChips).map(item => {
       const url = !ui.staticMode && resolveReportUrl(item.path);
       const title = esc(`${item.title} · ${item.path}`);
-      const label = `<span class="report-chip-ico">📄</span><span class="report-chip-title">${esc(item.title)}</span>${reportKind(item)}`;
+      const label = `<span class="report-chip-ico">${ico("file-text")}</span><span class="report-chip-title">${esc(item.title)}</span>${reportKind(item)}`;
       return url ? `<a class="report-chip" href="${esc(url)}" target="_blank" rel="noopener noreferrer" title="${title}">${label}</a>`
         : `<span class="report-chip is-static" title="${title}">${label}</span>`;
     });
     const extra = reports.length - chips.length;
     if (extra && branchId) {
-      const label = chips.length ? `+${extra}` : `📎 ${L(`${extra} 份附件`, `${extra} ${extra === 1 ? "file" : "files"}`)}`;
+      const label = chips.length ? `+${extra}` : `${ico("paperclip")} ${L(`${extra} 份附件`, `${extra} ${extra === 1 ? "file" : "files"}`)}`;
       chips.push(`<button type="button" class="report-more-chip${chips.length ? "" : " is-secondary-only"}" data-inspect-branch="${esc(branchId)}" title="${L("查看全部报告", "View all reports")}">${label}</button>`);
     }
     if (!chips.length) return "";
@@ -1120,13 +1145,13 @@
       return `<div class="report-card">
         <div class="report-info">
           <strong>${esc(item.title)}</strong> ${reportKind(item)}
-          ${showRoleBadge && item.role === "secondary" ? `<span class="pill pill-muted">📎 ${L("附件", "Attachment")}</span>` : ""}
+          ${showRoleBadge && item.role === "secondary" ? `<span class="pill pill-muted">${ico("paperclip")} ${L("附件", "Attachment")}</span>` : ""}
           ${showSourceBranch && item._branchTitle ? `<span class="pill pill-muted">${esc(item._branchTitle)}</span>` : ""}
           ${item.summary ? `<div class="report-card-summary">${esc(item.summary)}</div>` : ""}
           <div class="report-card-path mono">${esc(item.path)}</div>
         </div>
-        ${url ? `<a class="btn btn-sm btn-primary report-open-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">📄 ${L("打开报告 ↗", "Open Report ↗")}</a>`
-          : `<button type="button" class="btn btn-sm btn-ghost" data-copy-report-path="${esc(item.path)}">📋 ${L("复制路径", "Copy Path")}</button>`}
+        ${url ? `<a class="btn btn-sm btn-primary report-open-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${ico("external")} ${L("打开报告", "Open Report")}</a>`
+          : `<button type="button" class="btn btn-sm btn-ghost" data-copy-report-path="${esc(item.path)}">${ico("copy")} ${L("复制路径", "Copy Path")}</button>`}
       </div>`;
     }).join("")}</div>`;
   }

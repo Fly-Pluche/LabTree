@@ -8,11 +8,11 @@
     if (!isDiagPanelOpen()) return "";
     const branches = getBranches();
     const tabDefs = [
-      { key: "axes",     label: L("🧭 覆盖维度", "🧭 Coverage"), cnt: `${coverage.covered}/${coverage.totalAxes}` },
-      { key: "purpose",  label: L("🎯 实验目的与结论", "🎯 Purposes & Takeaways"), cnt: branches.length },
-      { key: "step",     label: L("📊 成本收益与止损", "📊 Step Plan & Gates"), cnt: branches.filter((b) => { const s = normBranchStatus(b.status); return s === "running" || s === "planned" || Boolean(b.step_plan); }).length },
-      { key: "momentum", label: L("🔭 动量与预检避坑", "🔭 Trajectory & Pre-flight"), cnt: preflightAll.length },
-      { key: "decay",    label: L("🧹 健康清理", "🧹 Hygiene"), cnt: hygieneAll.length },
+      { key: "axes",     icon: "compass", label: L("覆盖维度", "Coverage"), cnt: `${coverage.covered}/${coverage.totalAxes}` },
+      { key: "purpose",  icon: "target", label: L("实验目的与结论", "Purposes & Takeaways"), cnt: branches.length },
+      { key: "step",     icon: "chart", label: L("成本收益与止损", "Step Plan & Gates"), cnt: branches.filter((b) => { const s = normBranchStatus(b.status); return s === "running" || s === "planned" || Boolean(b.step_plan); }).length },
+      { key: "momentum", icon: "route", label: L("动量与预检避坑", "Trajectory & Pre-flight"), cnt: preflightAll.length },
+      { key: "decay",    icon: "shield", label: L("健康清理", "Hygiene"), cnt: hygieneAll.length },
     ];
 
     let bodyHtml = "";
@@ -23,23 +23,23 @@
         const colNames = coverage.collinear.map((a) => L(a.label, a.en)).join(" / ");
         const blkNames = coverage.blank.map((a) => L(a.label, a.en)).join(" / ");
         const insight = [
-          colNames ? L(`🔴 过度集中：${colNames}（同维多支边际递减或占比 ≥40%）`, `🔴 Over-concentrated: ${colNames}`) : L("✓ 暂无过度集中维度", "✓ No over-concentrated axis"),
-          blkNames ? L(`🔵 尚未探索：${blkNames}`, `🔵 Unexplored: ${blkNames}`) : L("✓ 全部维度已有实测覆盖", "✓ All axes covered"),
+          colNames ? L(`过度集中：${colNames}（同维多支边际递减或占比 ≥40%）`, `Over-concentrated: ${colNames}`) : L("✓ 暂无过度集中维度", "✓ No over-concentrated axis"),
+          blkNames ? L(`尚未探索：${blkNames}`, `Unexplored: ${blkNames}`) : L("✓ 全部维度已有实测覆盖", "✓ All axes covered"),
         ].join(" · ");
         const stBadge = {
-          collinear:    { zh: "🔴 过度集中", en: "🔴 Over-concentrated", cls: "pill-failed" },
-          breakthrough: { zh: "🟢 已突破",   en: "🟢 Breakthrough", cls: "pill-done" },
-          blank:        { zh: "🔵 未探索",   en: "🔵 Unexplored", cls: "pill-planned" },
-          balanced:     { zh: "⚪ 均衡推进", en: "⚪ Balanced", cls: "pill-muted" },
+          collinear:    { zh: "过度集中", en: "Over-concentrated", cls: "pill-failed" },
+          breakthrough: { zh: "已突破",   en: "Breakthrough", cls: "pill-done" },
+          blank:        { zh: "未探索",   en: "Unexplored", cls: "pill-planned" },
+          balanced:     { zh: "均衡推进", en: "Balanced", cls: "pill-muted" },
         };
         let axisStripHtml = "";
         if (ui.axisFilter) {
           const matched = branches.filter((b) => Array.isArray(b.axes) && b.axes.map((x) => String(x).toLowerCase()).includes(ui.axisFilter));
-          const axName = axisLabelById(ui.axisFilter);
+          const axName = esc(axisLabelById(ui.axisFilter));
           axisStripHtml = `
             <div class="axis-purpose-strip" id="axis-purpose-strip">
               <div class="axis-strip-head">
-                <span class="axis-strip-title">🧭 ${L(`当前维度「${axName}」· ${matched.length} 支实验目的速览`, `Axis "${axName}" · ${matched.length} Branch Purpose(s)`)}</span>
+                <span class="axis-strip-title">${LT.ico("compass")} ${L(`当前维度「${axName}」· ${matched.length} 支实验目的速览`, `Axis "${axName}" · ${matched.length} Branch Purpose(s)`)}</span>
                 <button type="button" class="btn btn-sm btn-ghost" data-clear-axis-strip="1">${L("清除维度筛选 ×", "Clear ×")}</button>
               </div>
               ${matched.length ? `
@@ -53,8 +53,8 @@
                       <button type="button" class="axis-strip-row" data-inspect-branch="${esc(b.id)}">
                         <span class="pill ${bm.pill}">${branchStatusLabel(st)}</span>
                         <span class="axis-strip-name">${esc(b.title || b.id)}</span>
-                        <span class="axis-strip-purp">🎯 ${esc(purp || "—")}</span>
-                        ${tk ? `<span class="axis-strip-tk">→ 💡 ${esc(tk)}</span>` : ""}
+                        <span class="axis-strip-purp">${LT.ico("target")} ${esc(purp || "—")}</span>
+                        ${tk ? `<span class="axis-strip-tk">${LT.ico("lightbulb")} ${esc(tk)}</span>` : ""}
                       </button>`;
                   }).join("")}
                 </div>
@@ -68,7 +68,7 @@
               const sb = stBadge[ax.status] || stBadge.balanced;
               const isAct = ui.axisFilter === ax.id;
               return `
-                <button type="button" class="axis-card st-${esc(ax.status)} ${isAct ? "is-active" : ""}" data-axis-filter="${esc(ax.id)}" title="${esc(ax.desc || "")}">
+                <button type="button" class="axis-card st-${esc(ax.status)} ${isAct ? "is-active" : ""}" data-axis-filter="${esc(ax.id)}" title="${esc(ax.desc || "")}" aria-pressed="${isAct}">
                   <div class="axis-card-top">
                     <span class="axis-card-name">${esc(L(ax.label, ax.en))}</span>
                     <span class="pill ${sb.cls}">${L(sb.zh, sb.en)}</span>
@@ -78,7 +78,7 @@
                     <span>${Math.round((ax.share || 0) * 100)}%</span>
                   </div>
                   <div class="axis-dots">
-                    ${ax.dots.length ? ax.dots.map((c) => `<span class="axis-dot" style="background:${c};"></span>`).join("") : `<span style="font-size:10px;color:var(--text-3);">${L("尚未实测", "Untested")}</span>`}
+                    ${ax.dots.length ? ax.dots.map((c) => `<span class="axis-dot" style="background:${esc(c)};"></span>`).join("") : `<span style="font-size:10px;color:var(--text-3);">${L("尚未实测", "Untested")}</span>`}
                   </div>
                 </button>`;
             }).join("")}
@@ -118,7 +118,7 @@
         <div class="purpose-toolbar">
           <div class="purpose-filters">
             <button type="button" class="purpose-chip ${activeMode === "all" ? "active" : ""}" data-purpose-filter="all">${L(`全部 (${sortedAll.length})`, `All (${sortedAll.length})`)}</button>
-            ${ui.axisFilter ? `<button type="button" class="purpose-chip ${activeMode === "axis" ? "active" : ""}" data-purpose-filter="axis">🧭 ${L(`仅看「${axisLabelById(ui.axisFilter)}」(${axisMatchedCount})`, `Axis: ${axisLabelById(ui.axisFilter)} (${axisMatchedCount})`)}</button>` : ""}
+            ${ui.axisFilter ? `<button type="button" class="purpose-chip ${activeMode === "axis" ? "active" : ""}" data-purpose-filter="axis">${LT.ico("compass")} ${L(`仅看「${esc(axisLabelById(ui.axisFilter))}」(${axisMatchedCount})`, `Axis: ${esc(axisLabelById(ui.axisFilter))} (${axisMatchedCount})`)}</button>` : ""}
             <button type="button" class="purpose-chip ${activeMode === "open" ? "active" : ""}" data-purpose-filter="open">${L(`仅看未完赛 (${openCount})`, `Open Only (${openCount})`)}</button>
           </div>
           <span class="purpose-hint">${L("每行 1 支实验：一眼看清为什么要做 + 拍板结论（点击分支打开详情）", "One row per branch: purpose + decisive takeaway (click to inspect)")}</span>
@@ -129,8 +129,8 @@
               <tr>
                 <th class="pt-col-branch">${L("实验分支", "Branch")}</th>
                 <th class="pt-col-axes">${L("维度", "Axes")}</th>
-                <th class="pt-col-purpose">🎯 ${L("实验目的", "Purpose")}</th>
-                <th class="pt-col-takeaway">💡 ${L("核心结论", "Key Takeaway")}</th>
+                <th class="pt-col-purpose">${LT.ico("target")} ${L("实验目的", "Purpose")}</th>
+                <th class="pt-col-takeaway">${LT.ico("lightbulb")} ${L("核心结论", "Key Takeaway")}</th>
               </tr>
             </thead>
             <tbody>
@@ -194,11 +194,10 @@
                     </div>
                     ${sp.risk_level ? `<span class="pill ${riskCls}">${esc(riskMap[sp.risk_level] || sp.risk_level)}</span>` : ""}
                   </div>
-                  ${purp ? `<div class="diag-purpose-line">🎯 <b>${L("实验目的：", "Purpose: ")}</b>${esc(purp)}</div>` : ""}
+                  ${purp ? `<div class="diag-purpose-line">${LT.ico("target")} <b>${L("实验目的：", "Purpose: ")}</b>${esc(purp)}</div>` : ""}
                   <div class="step-meta-row">
-                    <span>📈 <b>${L("预期收益：", "Gain: ")}</b>${esc(sp.expected_gain || L("待补录", "TBD"))}</span>
-                    <span>·</span>
-                    <span>💰 <b>${L("预估成本：", "Cost: ")}</b>${esc(sp.cost_estimate || L("待补录", "TBD"))}</span>
+                    <span>${LT.ico("trend")} <b>${L("预期收益：", "Gain: ")}</b>${esc(sp.expected_gain || L("待补录", "TBD"))}</span>
+                    <span>${LT.ico("sliders")} <b>${L("预估成本：", "Cost: ")}</b>${esc(sp.cost_estimate || L("待补录", "TBD"))}</span>
                   </div>
                   ${renderStepPlanGatesHtml(b, nodeMap)}
                 </div>`;
@@ -220,13 +219,13 @@
               <span style="font-size:12px;font-weight:650;color:var(--text-strong);cursor:pointer;" data-inspect-branch="${esc(b.id)}">${esc(b.title)}</span>
               <span class="pill ${mom.tone}">${esc(mom.label)}</span>
             </div>
-            ${purp ? `<div class="diag-purpose-line">🎯 <b>${L("目的：", "Purpose: ")}</b>${esc(purp)}</div>` : ""}
+            ${purp ? `<div class="diag-purpose-line">${LT.ico("target")} <b>${L("目的：", "Purpose: ")}</b>${esc(purp)}</div>` : ""}
             <div class="mom-trail">
               ${mom.hops.map((h, idx) => {
                 const hb = bMapLocal.get(h.id);
                 const hPurp = hb ? getBranchPurpose(hb) : "";
                 const hTk = hb ? getBranchTakeaway(hb) : "";
-                const tip = [h.title, hPurp ? `🎯 ${L("目的：", "Goal: ")}${hPurp}` : "", hTk ? `💡 ${L("结论：", "Takeaway: ")}${hTk}` : ""].filter(Boolean).join("\n");
+                const tip = [h.title, hPurp ? `${L("目的：", "Goal: ")}${hPurp}` : "", hTk ? `${L("结论：", "Takeaway: ")}${hTk}` : ""].filter(Boolean).join("\n");
                 return `${idx > 0 ? "<span>→</span>" : ""}<button type="button" class="mom-hop" data-inspect-branch="${esc(h.id)}" title="${esc(tip)}">${esc(h.title.length > 20 ? `${h.title.slice(0, 19)}…` : h.title)}</button>`;
               }).join("")}
             </div>
@@ -287,7 +286,7 @@
                       <span class="pill ${sevCls}">${esc(kindLbl[d.kind] || d.kind)}</span>
                       <span style="font-weight:600;color:var(--text-strong);">${esc(L(d.zh_title || d.title, d.title))}</span>
                     </div>
-                    <div class="decay-act">💡 ${esc(L(d.zh_action || d.action, d.action))}</div>
+                    <div class="decay-act">${LT.ico("lightbulb")} ${esc(L(d.zh_action || d.action, d.action))}</div>
                   </div>
                   ${jumpAttr ? `<button type="button" class="btn btn-sm btn-ghost" ${jumpAttr}>${L("查看 →", "Open →")}</button>` : ""}
                 </div>`;
@@ -302,12 +301,12 @@
         <div class="diag-head">
           <div class="diag-tabs" role="tablist">
             ${tabDefs.map((t) => `
-              <button type="button" class="diag-tab ${ui.diagTab === t.key ? "active" : ""}" data-diag-tab="${t.key}">
-                <span>${t.label}</span>
+              <button type="button" class="diag-tab ${ui.diagTab === t.key ? "active" : ""}" role="tab" aria-selected="${ui.diagTab === t.key}" data-diag-tab="${esc(t.key)}">
+                ${LT.ico(t.icon)}<span>${esc(t.label)}</span>
                 <span class="tab-count mono">${esc(t.cnt)}</span>
               </button>`).join("")}
           </div>
-          <button type="button" class="btn btn-sm btn-ghost" id="btn-close-diag" title="${L("隐藏诊断面板 (d)", "Hide diagnostics (d)")}">▴ ${L("隐藏诊断", "Hide Diagnostics")}</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="btn-close-diag" title="${L("隐藏诊断面板 (d)", "Hide diagnostics (d)")}">${LT.ico("close")} ${L("隐藏诊断", "Hide Diagnostics")}</button>
         </div>
         <div class="diag-body">${bodyHtml}</div>
       </div>`;
@@ -1029,7 +1028,7 @@
       </button>`;
     }).join("");
     return `<div class="${compact ? "mini-waterfall" : "ablation-waterfall"}">
-      <strong>🌊 ${esc(title)}
+      <strong>${LT.ico("layers")} ${esc(title)}
         ${steps.length >= 2 ? `<span class="waterfall-kind">${isChain ? L("连续链", "Continuous chain") : L("多起点对比", "Multi-origin deltas")}</span>` : ""}
       </strong>
       ${body}${ablationMore(b.id, steps.length - shown.length, L("步 / 详情", "steps / Details"))}
@@ -1199,7 +1198,7 @@
         ${tbl.stats_note ? `<div class="compact-kpi-sub mono">${esc(tbl.stats_note)}</div>` : ""}
         <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-top:2px;">
           <button type="button" class="cmp-expand-btn" data-toggle-cmp-table="${esc(cardKey)}">
-            📊 ${L(`展开本支对照表 (${tbl.rows.length} 行) ▾`, `Expand table (${tbl.rows.length} rows) ▾`)}
+            ${LT.ico("chart")} ${L(`展开本支对照表 (${tbl.rows.length} 行) ▾`, `Expand table (${tbl.rows.length} rows) ▾`)}
           </button>
           <button type="button" class="cmp-expand-btn" data-inspect-branch="${esc(b.id)}">
             ${L("全量明细 →", "Full Details →")}
@@ -1217,6 +1216,16 @@
       const lbl = pb ? (pb.title || pid) : pid;
       return `<button type="button" class="merge-parent-chip" data-inspect-branch="${esc(pid)}" title="${L("额外融合父分支：", "Merged parent branch: ")}${esc(lbl)}">⊕ ${L("融合自", "Merged")}: ${esc(lbl.length > 22 ? `${lbl.slice(0, 21)}…` : lbl)}</button>`;
     }).join("")}</div>`;
+  }
+
+  function renderSubtreeToggle(branch, count, collapsed, detailed = false) {
+    if (!count) return "";
+    const label = detailed
+      ? (collapsed ? L(`展开 ${count} 个子分支`, `Expand ${count} child(ren)`) : L(`${count} 个子分支`, `${count} child(ren)`))
+      : (collapsed ? L(`展开 ${count} 支`, `+${count}`) : L(`${count} 子分支`, `${count} sub`));
+    const title = collapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches");
+    return `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(branch.id)}"
+      aria-expanded="${!collapsed}" title="${title}">${LT.ico(collapsed ? "chevron-right" : "chevron-down")}${esc(label)}</button>`;
   }
 
   function renderHumanBranchCard(b, depth, nodeMap, branchMap, missingParent, isFiltered, childCount, isCollapsed, isSearchHit, isAncestorCtx, rootCount) {
@@ -1241,25 +1250,23 @@
     const takeaway = getBranchTakeaway(b);
     const purpose = getBranchPurpose(b);
     const negReason = b.withdrawal_reason || b.stop_reason || "";
-    const summaryLine = takeaway ? `💡 ${takeaway}` : (purpose ? `🎯 ${purpose}` : "");
+    const summaryLine = takeaway || purpose;
     const mergeHtml = renderMergeParentChips(b, branchMap);
-    const subtreeBtn = childCount > 0
-      ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ ${childCount} 子分支`, `▾ ${childCount} sub`)}</button>`
-      : "";
+    const subtreeBtn = renderSubtreeToggle(b, childCount, isCollapsed);
     const quickDirsHtml = (!ui.staticMode && isActionable) ? `
       <div class="human-dir-bar">
-        <button type="button" class="hdir-btn" data-directive-quick="approve" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("批准该方向继续推进", "Approve this branch")}">👍 ${L("批准", "Approve")}</button>
-        <button type="button" class="hdir-btn" data-directive-quick="park" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("暂缓该分支", "Park this branch")}">⏸ ${L("暂缓", "Park")}</button>
-        <button type="button" class="hdir-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("写一条决策批注给 Agent", "Leave a note for Agent")}">💬 ${L("批注", "Note")}</button>
+        <button type="button" class="hdir-btn" data-directive-quick="approve" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("批准该方向继续推进", "Approve this branch")}">${LT.ico("check")} ${L("批准", "Approve")}</button>
+        <button type="button" class="hdir-btn" data-directive-quick="park" data-directive-target="${esc(b.id)}" data-directive-title="${esc(b.title || b.id)}" title="${L("暂缓该分支", "Park this branch")}">${LT.ico("pause")} ${L("暂缓", "Park")}</button>
+        <button type="button" class="hdir-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("写一条决策批注给 Agent", "Leave a note for Agent")}">${LT.ico("message")} ${L("批注", "Note")}</button>
       </div>` : "";
     const compactNoteBtn = (!ui.staticMode && !isActionable)
-      ? `<button type="button" class="bc-act-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("对该分支留一条批注给 Agent", "Leave a note on this branch")}">💬</button>`
+      ? `<button type="button" class="bc-act-btn" data-directive-open="branch" data-directive-target="${esc(b.id)}" data-directive-label="${esc(b.title || b.id)}" title="${L("对该分支留一条批注给 Agent", "Leave a note on this branch")}">${LT.ico("message")}</button>`
       : "";
 
     return `
       <article class="branch-card is-human status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
-        ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先", "Ancestor")}</div>` : ""}
-        ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">🌱 ${L("独立并行路线", "Parallel Root")}</div>` : ""}
+        ${isAncestorCtx ? `<div class="ancestor-ctx-chip">${LT.ico("link")} ${L("上下文祖先", "Ancestor")}</div>` : ""}
+        ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">${LT.ico("git-branch")} ${L("独立并行路线", "Parallel Root")}</div>` : ""}
         ${missingParent ? `<div class="parent-ref-chip">↖ ${esc(missingParent.title)}</div>` : ""}
         ${mergeHtml}
         <div class="bc-top-row">
@@ -1267,7 +1274,7 @@
             ${statusPillHtml}
             ${isP0Main ? `<span class="pill pill-p0">P0</span>` : ""}
             ${rawCnt > 0 ? `<span class="pill pill-muted mono" title="${L("过程试验默认在人类视图折叠，切至 Harness 视图可查看全量", "Raw sweep trials collapsed in Human View")}">+${rawCnt} ${L("过程试验", "raw")}</span>` : ""}
-            ${openBranchDirs.length > 0 ? `<span class="pill pill-queued mono">💬 ${openBranchDirs.length}</span>` : ""}
+            ${openBranchDirs.length > 0 ? `<span class="pill pill-queued mono">${LT.ico("message")} ${openBranchDirs.length}</span>` : ""}
           </div>
           <div class="bc-top-actions">
             ${compactNoteBtn}
@@ -1277,10 +1284,10 @@
         <div class="bc-head-main" data-inspect-branch="${esc(b.id)}">
           <h2 class="bc-title">${esc(b.title || b.id)}</h2>
         </div>
-        ${changes ? `<div class="human-changes" title="${esc(changes)}">🔧 ${esc(changes)}</div>` : ""}
+        ${changes ? `<div class="human-changes" title="${esc(changes)}">${LT.ico("wrench")}<span>${esc(changes)}</span></div>` : ""}
         ${reportChips}
         ${kpiHtml}
-        ${summaryLine ? `<div class="human-summary">${esc(summaryLine)}</div>` : ""}
+        ${summaryLine ? `<div class="human-summary">${LT.ico(takeaway ? "lightbulb" : "target")}<span>${esc(summaryLine)}</span></div>` : ""}
         ${(isNegStatus && negReason) ? `<div class="bc-neg-reason">${esc(negReason)}</div>` : ""}
         ${quickDirsHtml}
         ${subtreeBtn}
@@ -1312,7 +1319,7 @@
 
     if (isBirdMode) {
       const birdBadges = [];
-      if (isHlBranch) birdBadges.push(`<span class="pill hl-pill hl-${hlColor}" title="${esc(b.highlight_note || L("重点高亮分支", "Highlighted branch"))}">★</span>`);
+      if (isHlBranch) birdBadges.push(`<span class="pill hl-pill hl-${hlColor}" title="${esc(b.highlight_note || L("重点高亮分支", "Highlighted branch"))}">${LT.ico("star")}</span>`);
       if (LT.renderReconciledBranchStatusPill) {
         birdBadges.push(LT.renderReconciledBranchStatusPill(b, { short: true }));
       } else if (st === "running") {
@@ -1322,14 +1329,14 @@
       }
       if (isP0Main) birdBadges.push(`<span class="pill pill-p0">P0</span>`);
       if (rawCnt > 0) birdBadges.push(`<span class="pill pill-muted mono">+${rawCnt} raw</span>`);
-      if (b.period) birdBadges.push(`<span class="period-chip">${esc(b.period)}</span>`);
+      if (b.period) birdBadges.push(`<span class="period-chip">${LT.ico("calendar")} ${esc(b.period)}</span>`);
 
       const birdActionsHtml = `
         <div class="bc-actions">
-          ${LT.canEditUi() ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
+          ${LT.canEditUi() ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${LT.ico("star")}</button>` : ""}
           ${LT.canEditUi() ? `
-            <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支分叉新实验", "Fork child branch")}">+</button>
-            <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">✎</button>
+            <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支分叉新实验", "Fork child branch")}">${LT.ico("plus")}</button>
+            <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">${LT.ico("edit")}</button>
           ` : ""}
         </div>`;
 
@@ -1339,21 +1346,16 @@
         || renderBirdKpi(b, nodeMap);
       const birdTakeaway = getBranchTakeaway(b);
       const birdPurpose = getBranchPurpose(b);
-      const birdSummary = birdTakeaway
-        ? `💡 ${birdTakeaway}`
-        : (birdPurpose ? `🎯 ${birdPurpose}` : "");
+      const birdSummary = birdTakeaway || birdPurpose;
       const birdTip = [
-        birdPurpose ? `🎯 ${L("目的：", "Purpose: ")}${birdPurpose}` : "",
-        birdTakeaway ? `💡 ${L("结论：", "Takeaway: ")}${birdTakeaway}` : "",
+        birdPurpose ? `${L("目的：", "Purpose: ")}${birdPurpose}` : "",
+        birdTakeaway ? `${L("结论：", "Takeaway: ")}${birdTakeaway}` : "",
       ].filter(Boolean).join("\n");
-      const birdSubtreeBtn = childCount > 0
-        ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 支`, `▸ +${childCount}`) : L(`▾ ${childCount} 子分支`, `▾ ${childCount} sub`)}</button>`
-        : "";
-
+      const birdSubtreeBtn = renderSubtreeToggle(b, childCount, isCollapsed);
       return `
         <article class="branch-card is-bird status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isHlBranch ? `is-highlighted hl-${hlColor}` : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
-          ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("祖先上下文", "Ancestor")}</div>` : ""}
-          ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">🌱 ${L("独立并行路线", "Independent Root")}</div>` : ""}
+          ${isAncestorCtx ? `<div class="ancestor-ctx-chip">${LT.ico("link")} ${L("祖先上下文", "Ancestor")}</div>` : ""}
+          ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">${LT.ico("git-branch")} ${L("独立并行路线", "Independent Root")}</div>` : ""}
           ${missingParent ? `<div class="parent-ref-chip">↖ ${esc(missingParent.title)}</div>` : ""}
           ${mergeChipsHtml}
           <div class="bc-top-row">
@@ -1365,7 +1367,7 @@
           </div>
           ${reportChips}
           ${birdKpiHtml}
-          ${birdSummary ? `<div class="bird-summary" title="${esc(birdTip)}">${esc(birdSummary)}</div>` : ""}
+          ${birdSummary ? `<div class="bird-summary" title="${esc(birdTip)}">${LT.ico(birdTakeaway ? "lightbulb" : "target")} ${esc(birdSummary)}</div>` : ""}
           ${birdSubtreeBtn}
         </article>
       `;
@@ -1373,7 +1375,7 @@
 
     const badges = [];
     if (isHlBranch) {
-      badges.push(`<span class="pill hl-pill hl-${hlColor}" title="${esc(b.highlight_note || L("重点高亮分支", "Highlighted branch"))}">★ ${L("重点", "Focus")}</span>`);
+      badges.push(`<span class="pill hl-pill hl-${hlColor}" title="${esc(b.highlight_note || L("重点高亮分支", "Highlighted branch"))}">${LT.ico("star")} ${L("重点", "Focus")}</span>`);
     }
     if (LT.renderReconciledBranchStatusPill) {
       badges.push(LT.renderReconciledBranchStatusPill(b, { short: false }));
@@ -1388,10 +1390,10 @@
       badges.push(`<span class="pill pill-muted">P1</span>`);
     }
     if (childCount >= 2) {
-      badges.push(`<span class="period-chip" title="${L("由此分叉出多条并行路线", "Forks into parallel routes")}">⑂ ${L(`并行 ×${childCount}`, `Parallel ×${childCount}`)}</span>`);
+      badges.push(`<span class="period-chip" title="${L("由此分叉出多条并行路线", "Forks into parallel routes")}">${LT.ico("git-branch")} ${L(`并行 ×${childCount}`, `Parallel ×${childCount}`)}</span>`);
     }
     if (b.period) {
-      badges.push(`<span class="period-chip" title="${L("实验周期", "Experiment period")}">📅 ${esc(b.period)}</span>`);
+      badges.push(`<span class="period-chip" title="${L("实验周期", "Experiment period")}">${LT.ico("calendar")} ${esc(b.period)}</span>`);
     }
 
     if (b.owner_session_id) {
@@ -1399,21 +1401,21 @@
       const rawOwner = (sess && sess.label) ? String(sess.label) : String(b.owner_session_id);
       const ownerName = rawOwner.replace(/^([a-z0-9_-]+:[0-9a-f]{8})-[0-9a-f-]{12,}$/i, "$1");
       const staleCls = (sess && sess.is_stale) ? " stale" : "";
-      badges.push(`<span class="owner-chip${staleCls}" title="${L("当前认领会话：", "Claimed by: ")}${esc(b.owner_session_id)}">👤 ${esc(ownerName)}</span>`);
+      badges.push(`<span class="owner-chip${staleCls}" title="${L("当前认领会话：", "Claimed by: ")}${esc(b.owner_session_id)}">${LT.ico("user")} ${esc(ownerName)}</span>`);
     }
     const branchBeliefs = getBranchBeliefs(b.id);
     if (branchBeliefs.length > 0) {
       const hasTension = branchBeliefs.some((bel) => bel.status === "weakened" || bel.status === "refuted");
-      badges.push(`<span class="belief-pill-chip${hasTension ? " has-tension" : ""}" title="${L("关联研究信念（点击详情查看证据谱系）", "Linked research beliefs (click Details to inspect)")}">🧠 ${branchBeliefs.length} ${L("信念", branchBeliefs.length === 1 ? "belief" : "beliefs")}</span>`);
+      badges.push(`<span class="belief-pill-chip${hasTension ? " has-tension" : ""}" title="${L("关联研究信念（点击详情查看证据谱系）", "Linked research beliefs (click Details to inspect)")}">${LT.ico("brain")} ${branchBeliefs.length} ${L("信念", branchBeliefs.length === 1 ? "belief" : "beliefs")}</span>`);
     }
     if (Array.isArray(b.axes) && b.axes.length > 0) {
       const primaryAxis = b.axes[0];
       const extraTip = b.axes.length > 1 ? ` (+${b.axes.slice(1).map(axisLabelById).join(", ")})` : "";
-      badges.push(`<span class="axis-mini-chip" title="${L("探索维度：", "Exploration axis: ")}${esc(axisLabelById(primaryAxis))}${esc(extraTip)}">🧭 ${esc(axisLabelById(primaryAxis))}</span>`);
+      badges.push(`<span class="axis-mini-chip" title="${L("探索维度：", "Exploration axis: ")}${esc(axisLabelById(primaryAxis))}${esc(extraTip)}">${LT.ico("compass")} ${esc(axisLabelById(primaryAxis))}</span>`);
     }
     const brAlert = branchAlertMap && branchAlertMap.get(b.id);
     if (brAlert) {
-      badges.push(`<span class="warn-dot-chip ${brAlert.severity === "blocker" ? "is-blocker" : "is-warn"}" title="${esc(brAlert.title)}">${esc(brAlert.label)}</span>`);
+      badges.push(`<span class="warn-dot-chip ${brAlert.severity === "blocker" ? "is-blocker" : "is-warn"}" title="${esc(brAlert.title)}">${LT.ico("alert")} ${esc(brAlert.label)}</span>`);
     }
 
     if (rawCnt > 0) {
@@ -1421,11 +1423,11 @@
     }
     const actionsHtml = `
       <div class="bc-actions">
-        ${LT.canEditUi() ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${isHlBranch ? "★" : "☆"}</button>` : ""}
+        ${LT.canEditUi() ? `<button type="button" class="bc-act-btn hl-star-btn ${isHlBranch ? `is-on hl-${hlColor}` : ""}" data-toggle-branch-hl="${esc(b.id)}" title="${isHlBranch ? L("取消收藏", "Unstar branch") : L("收藏为重点", "Star branch")}">${LT.ico("star")}</button>` : ""}
         ${LT.canEditUi() ? `
-          <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支分叉新实验", "Fork child branch")}">${L("+ 分叉", "+ Fork")}</button>
-          <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">✎</button>
-          <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="${L("删除分支", "Delete branch")}">×</button>
+          <button type="button" class="bc-act-btn fork" data-fork-branch="${esc(b.id)}" title="${L("从此分支分叉新实验", "Fork child branch")}">${LT.ico("git-branch")} ${L("分叉", "Fork")}</button>
+          <button type="button" class="bc-act-btn" data-edit-branch="${esc(b.id)}" title="${L("编辑分支", "Edit branch")}">${LT.ico("edit")}</button>
+          <button type="button" class="bc-act-btn del" data-delete-branch="${esc(b.id)}" title="${L("删除分支", "Delete branch")}">${LT.ico("trash")}</button>
         ` : `<button type="button" class="bc-act-btn" data-inspect-branch="${esc(b.id)}" title="${L("查看分支详情", "Inspect details")}">${L("详情", "Details")}</button>`}
       </div>`;
 
@@ -1462,7 +1464,7 @@
       ].filter(Boolean).join("");
     } else if (viewKind === "comparison_table" && hasCmpTable) {
       const collapseInlineBtn = isCompactMode
-        ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="card:${esc(b.id)}">▴ ${L("收起本支对照表", "Collapse table")}</button>`
+        ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="card:${esc(b.id)}">${LT.ico("collapse")} ${L("收起本支对照表", "Collapse table")}</button>`
         : "";
       dataBlockHtml = [
         renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }),
@@ -1480,7 +1482,7 @@
       dataBlockHtml = renderBranchMetricTable(b, nodeMap) + (hasCmpTable ? renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }) : "") + protoChipsHtml;
     } else if (hasCmpTable) {
       const collapseInlineBtn = isCompactMode
-        ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="card:${esc(b.id)}">▴ ${L("收起本支对照表", "Collapse table")}</button>`
+        ? `<button type="button" class="cmp-expand-btn" data-toggle-cmp-table="card:${esc(b.id)}">${LT.ico("collapse")} ${L("收起本支对照表", "Collapse table")}</button>`
         : "";
       dataBlockHtml = [
         renderComparisonTable(b.comparison_table, { compact: true, toggleKey: b.id }),
@@ -1497,24 +1499,21 @@
       const open = ui.expandedDetails.has(b.id);
       collapsibleDetailsHtml = `
         <div style="display:flex;flex-direction:column;gap:6px;">
-          <button type="button" class="details-toggle-btn" data-toggle-details="${esc(b.id)}">
-            ${open ? "▾" : "▸"} ${L("关键发现", "Key Findings")} (${findings.length})${execNotes.length ? ` · 📋 ${execNotes.length}` : ""}
+          <button type="button" class="details-toggle-btn" data-toggle-details="${esc(b.id)}" aria-expanded="${open}">
+            ${LT.ico(open ? "chevron-down" : "chevron-right")} ${L("关键发现", "Key Findings")} (${findings.length})${execNotes.length ? ` · ${LT.ico("file-text")} ${execNotes.length}` : ""}
           </button>
           ${open ? `
             ${renderFindingsList(findings, { compact: true })}
-            ${execNotes.length ? `<button type="button" class="exec-notes-hint-btn" data-inspect-branch="${esc(b.id)}">📋 ${L(`另含 ${execNotes.length} 条过程与执行细节（点详情展开）`, `+${execNotes.length} execution note(s) in Details →`)}</button>` : ""}
+            ${execNotes.length ? `<button type="button" class="exec-notes-hint-btn" data-inspect-branch="${esc(b.id)}">${LT.ico("file-text")} ${L(`另含 ${execNotes.length} 条过程与执行细节（点详情展开）`, `+${execNotes.length} execution note(s) in Details →`)}</button>` : ""}
           ` : ""}
         </div>`;
     }
 
-    const subtreeBtnHtml = childCount > 0
-      ? `<button type="button" class="subtree-collapse-btn" data-toggle-subtree="${esc(b.id)}" title="${isCollapsed ? L("展开子分支", "Expand child branches") : L("折叠子分支", "Fold child branches")}">${isCollapsed ? L(`▸ 展开 ${childCount} 个子分支`, `▸ Expand ${childCount} child(ren)`) : L(`▾ ${childCount} 个子分支`, `▾ ${childCount} child(ren)`)}</button>`
-      : "";
-
+    const subtreeBtnHtml = renderSubtreeToggle(b, childCount, isCollapsed, true);
     return `
       <article class="branch-card status-${esc(st)} ${depthCls} ${isP0Main ? "is-p0-main" : ""} ${isHlBranch ? `is-highlighted hl-${hlColor}` : ""} ${hasCmpTable ? "has-cmp-table" : ""} ${isSearchHit ? "search-match" : ""} ${isAncestorCtx ? "is-ancestor-ctx" : ""}" data-branch-id="${esc(b.id)}">
-        ${isAncestorCtx ? `<div class="ancestor-ctx-chip">🔗 ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
-        ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">🌱 ${L("独立并行起点（无上游父分支）", "Independent Parallel Root")}</div>` : ""}
+        ${isAncestorCtx ? `<div class="ancestor-ctx-chip">${LT.ico("link")} ${L("上下文祖先（保留因果链）", "Ancestor Context")}</div>` : ""}
+        ${isIndependentRoot && !isAncestorCtx ? `<div class="parent-ref-chip is-root-chip">${LT.ico("git-branch")} ${L("独立并行起点（无上游父分支）", "Independent Parallel Root")}</div>` : ""}
         ${missingParent ? `<div class="parent-ref-chip">↖ ${L("承自：", "From: ")}${esc(missingParent.title)}</div>` : ""}
         ${mergeChipsHtml}
         <div class="bc-head">
@@ -1527,13 +1526,13 @@
             ${b.subtitle ? `<div class="bc-sub">${esc(b.subtitle)}</div>` : ""}
           </div>
         </div>
-        ${isHlBranch && b.highlight_note ? `<div class="hl-card-note hl-${hlColor}">★ ${esc(b.highlight_note)}</div>` : ""}
+        ${isHlBranch && b.highlight_note ? `<div class="hl-card-note hl-${hlColor}">${LT.ico("star")} ${esc(b.highlight_note)}</div>` : ""}
         ${reportChips}
         ${whyHtml}
-        ${negReason ? `<div class="bc-neg-reason">${st === "withdrawn" ? "↩️ " : "⏹️ "}${esc(negReason)}</div>` : ""}
+        ${negReason ? `<div class="bc-neg-reason">${LT.ico(st === "withdrawn" ? "ban" : "stop")} ${esc(negReason)}</div>` : ""}
         ${dataBlockHtml}
         ${collapsibleDetailsHtml}
-        ${brLims.length && !isCompactMode ? `<div class="bc-lim-foot">⚠️ <b>${L("局限：", "Limits: ")}</b>${esc(brLims[0])}${brLims.length > 1 ? ` (+${brLims.length - 1})` : ""}</div>` : ""}
+        ${brLims.length && !isCompactMode ? `<div class="bc-lim-foot">${LT.ico("alert")} <b>${L("局限：", "Limits: ")}</b>${esc(brLims[0])}${brLims.length > 1 ? ` (+${brLims.length - 1})` : ""}</div>` : ""}
         ${b.decision_gate && !isCompactMode ? `<div class="gate-foot">${esc(b.decision_gate)}</div>` : ""}
         ${subtreeBtnHtml}
       </article>
@@ -1561,7 +1560,7 @@
           <div class="bar-row-top">
             <div class="bar-row-name">
               <span class="plain-title">${esc(plainName(n))}</span>
-              ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">👑</span>` : ""}
+              ${n.is_baseline ? `<span title="${esc(meta.baseline_label)}">${LT.ico("flag")}</span>` : ""}
               ${isHi && b.highlight_note ? `<span class="pill pill-invalidated" style="font-size:9.5px;padding:1px 5px;">${esc(b.highlight_note)}</span>` : ""}
             </div>
             <div class="bar-row-nums mono">
@@ -1785,10 +1784,29 @@
       : "";
     const execNotes = getBranchExecutionNotes(b);
     const execHintHtml = execNotes.length
-      ? `<button type="button" class="exec-notes-hint-btn" data-inspect-branch="${esc(b.id)}">📋 ${L(`另含 ${execNotes.length} 条过程与执行细节（点详情展开）`, `+${execNotes.length} execution note(s) in Details →`)}</button>`
+      ? `<button type="button" class="exec-notes-hint-btn" data-inspect-branch="${esc(b.id)}">${LT.ico("file-text")} ${L(`另含 ${execNotes.length} 条过程与执行细节（点详情展开）`, `+${execNotes.length} execution note(s) in Details →`)}</button>`
       : "";
 
     return `${linkedHtml}${findingsHtml}${execHintHtml}`;
+  }
+
+  // The shared handoff fragments still supply their own leading pictograms.
+  // Only touch UI labels, never reported evidence or research notes.
+  function adaptHandoffIcons(slot) {
+    const labels = [
+      [".ts-head-left > .pill, .ts-meta-chip.is-missing, .ov-stale-note, .ho-missing-tag, .ho-empty-note", "alert"],
+      [".ts-subhead, .ho-slot-k, .ho-prob-k, .tree-handoff-body .panel-title > span", "info"],
+      ["[data-ho-brief], [data-ho-copy-val], [data-copy-recorder-feedback]", "file-text"],
+      [".ts-ev-chip > span:first-child, .ev-jump-chip", "link"],
+    ];
+    for (const [selector, icon] of labels) {
+      slot.querySelectorAll(selector).forEach(el => {
+        const node = el.firstChild;
+        if (node?.nodeType !== Node.TEXT_NODE || !/^\p{Extended_Pictographic}/u.test(node.data)) return;
+        node.data = node.data.replace(/^\p{Extended_Pictographic}\uFE0F?/u, "");
+        el.insertAdjacentHTML("afterbegin", LT.ico(icon));
+      });
+    }
   }
 
   function renderTreeTab() {
@@ -1825,7 +1843,7 @@
         branchAlertMap.set(w.branch_id, {
           severity: w.severity || "warn",
           title: L(w.zh_note || w.note, w.note) || "",
-          label: w.severity === "blocker" ? L("⚠️ 阻断", "⚠️ Blocker") : L("⚠️ 预检", "⚠️ Caution"),
+          label: w.severity === "blocker" ? L("阻断", "Blocker") : L("预检", "Caution"),
         });
       }
     }
@@ -1836,7 +1854,7 @@
         branchAlertMap.set(d.branch_id, {
           severity: d.severity || "warn",
           title: L(d.zh_title || d.title, d.title) || "",
-          label: L("🧹 待清理", "🧹 Hygiene"),
+          label: L("待清理", "Hygiene"),
         });
       }
     }
@@ -1848,7 +1866,7 @@
         branchAlertMap.set(c.target_id, {
           severity: c.severity || "warn",
           title: L(c.zh_title || c.title, c.title) || "",
-          label: c.severity === "blocker" ? L("🚨 状态冲突", "🚨 Conflict") : L("⚠️ 待复核", "⚠️ Review"),
+          label: c.severity === "blocker" ? L("状态冲突", "Conflict") : L("待复核", "Review"),
         });
       }
     }
@@ -1867,7 +1885,7 @@
       return `
         <details class="tree-handoff-fold" ${openByDef ? "open" : ""}>
           <summary class="tree-handoff-sum">
-            <span>🚀 ${L("接手执行指南 · 下一步动作 / 复现入口 / 停止条件与信息缺口", "Handoff Guide · Next Actions, Repro Entrypoints & Missing Gaps")}</span>
+            <span>${LT.ico("play")} ${L("接手执行指南 · 下一步动作 / 复现入口 / 停止条件与信息缺口", "Handoff Guide · Next Actions, Repro Entrypoints & Missing Gaps")}</span>
             <span class="pill ${gapCnt > 0 ? "pill-queued" : "pill-done"} mono">${gapCnt > 0 ? L(`${gapCnt} 项信息缺口`, `${gapCnt} gaps`) : L("信息齐备", "Complete")} ▾</span>
           </summary>
           <div class="tree-handoff-body">
@@ -1888,8 +1906,8 @@
           <div class="hero-strip">
             <div class="hero-left">
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="hero-eyebrow">${L("🔥 当前核心问题", "🔥 P0 RESEARCH QUESTION")}</span>
-                ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">🧭 ${L("接手必读（背景 / 架构 / 口径 / 术语）→", "Onboarding Brief (Charter / Architecture / Terms) →")}</button>` : ""}
+                <span class="hero-eyebrow">${LT.ico("target")} ${L("当前核心问题", "P0 RESEARCH QUESTION")}</span>
+                ${hasOverview() ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="overview" style="padding:2px 8px;font-size:11px;">${LT.ico("compass")} ${L("接手必读（背景 / 架构 / 口径 / 术语）→", "Onboarding Brief (Charter / Architecture / Terms) →")}</button>` : ""}
               </div>
               <h1 class="hero-question">${esc(heroQuestion)}</h1>
               ${heroSub ? `<div class="hero-sub">${esc(heroSub)}</div>` : ""}
@@ -1899,6 +1917,7 @@
           ${treeFreshnessHtml}
           ${noOverviewHandoffHtml}
         `;
+        adaptHandoffIcons(heroSlot);
         if (LT.wireHandoffInteractions) LT.wireHandoffInteractions(heroSlot);
       }
     }
@@ -1911,28 +1930,28 @@
     }
     const filterDefs = [
       { key: "all",       label: L("全部分支", "All"),                       cnt: branches.length },
-      ...(hlBranchCount > 0 ? [{ key: "highlighted", label: L("⭐ 重点", "⭐ Starred"), cnt: hlBranchCount }] : []),
-      ...(p0Count > 0 ? [{ key: "p0", label: L("🔥 P0 主线", "🔥 P0"), cnt: p0Count }] : []),
-      { key: "running",   label: L("进行中", "Running"),                     cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
-      { key: "pending",   label: L("📋 待启动 / 暂停", "📋 Planned / Paused"), cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
-      { key: "completed", label: L("✅ 已完赛", "✅ Done"),                   cnt: branches.filter((b) => branchMatchesFilter(b, "completed")).length },
-      { key: "negative",  label: L("🚫 失败 / 停止 / 撤回", "🚫 Failed / Stopped / Withdrawn"), cnt: branches.filter((b) => branchMatchesFilter(b, "negative")).length },
+      ...(hlBranchCount > 0 ? [{ key: "highlighted", icon: "star", label: L("重点", "Starred"), cnt: hlBranchCount }] : []),
+      ...(p0Count > 0 ? [{ key: "p0", icon: "flag", label: L("P0 主线", "P0"), cnt: p0Count }] : []),
+      { key: "running",   icon: "play", label: L("进行中", "Running"),                     cnt: branches.filter((b) => branchMatchesFilter(b, "running")).length },
+      { key: "pending",   icon: "pause", label: L("待启动 / 暂停", "Planned / Paused"), cnt: branches.filter((b) => branchMatchesFilter(b, "pending")).length },
+      { key: "completed", icon: "check", label: L("已完赛", "Done"),                   cnt: branches.filter((b) => branchMatchesFilter(b, "completed")).length },
+      { key: "negative",  icon: "ban", label: L("失败 / 停止 / 撤回", "Failed / Stopped / Withdrawn"), cnt: branches.filter((b) => branchMatchesFilter(b, "negative")).length },
     ];
 
     const qTrim = (ui.searchQuery || "").trim();
     const hintsPillInToolbar = (discovered.length === 0 && hints.length > 0)
-      ? `<button type="button" class="btn btn-sm hints-toolbar-pill" data-jump-tab="ops" title="${L(`查看并转换 ${hints.length} 条外部记录线索`, `Inspect ${hints.length} external ledger hints`)}">📜 ${hints.length} ${L("线索", "hints")}</button>`
+      ? `<button type="button" class="btn btn-sm hints-toolbar-pill" data-jump-tab="ops" title="${L(`查看并转换 ${hints.length} 条外部记录线索`, `Inspect ${hints.length} external ledger hints`)}">${LT.ico("history")} ${hints.length} ${L("线索", "hints")}</button>`
       : "";
 
     if (filterSlot) {
       filterSlot.innerHTML = `
         ${filterDefs.map((f) => `
-          <button type="button" class="filter-pill ${ui.branchFilter === f.key ? "active" : ""}" data-bfilter="${f.key}">
-            <span>${f.label}</span>
+          <button type="button" class="filter-pill ${ui.branchFilter === f.key ? "active" : ""}" data-bfilter="${esc(f.key)}" aria-pressed="${ui.branchFilter === f.key}">
+            ${f.icon ? LT.ico(f.icon) : ""}<span>${esc(f.label)}</span>
             <span class="cnt mono">${f.cnt}</span>
           </button>
         `).join("")}
-        ${ui.axisFilter ? `<button type="button" class="axis-active-pill" id="btn-clear-axis-filter" title="${L("点击清除探索维度筛选", "Clear axis filter")}">🧭 ${esc(axisLabelById(ui.axisFilter))} ×</button>` : ""}
+        ${ui.axisFilter ? `<button type="button" class="axis-active-pill" id="btn-clear-axis-filter" title="${L("点击清除探索维度筛选", "Clear axis filter")}">${LT.ico("compass")} ${esc(axisLabelById(ui.axisFilter))} ×</button>` : ""}
       `;
     }
 
@@ -1940,12 +1959,12 @@
       ctrlLeft.innerHTML = humanMode ? "" : `
         ${branches.length >= 2 ? `
           <div class="density-seg" title="${L("切换视图密度：鸟瞰一屏看拓扑，紧凑看主结论，完整展开内联表", "Switch density: Bird's-eye, Compact, or Detailed")}">
-            <button type="button" data-density="bird" class="${density === "bird" ? "active" : ""}">${L("🔭 鸟瞰", "🔭 Bird")}</button>
-            <button type="button" data-density="compact" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
-            <button type="button" data-density="detailed" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
+            <button type="button" data-density="bird" aria-pressed="${density === "bird"}" class="${density === "bird" ? "active" : ""}">${LT.ico("layers")} ${L("鸟瞰", "Bird")}</button>
+            <button type="button" data-density="compact" aria-pressed="${density === "compact"}" class="${density === "compact" ? "active" : ""}">${L("紧凑", "Compact")}</button>
+            <button type="button" data-density="detailed" aria-pressed="${density === "detailed"}" class="${density === "detailed" ? "active" : ""}">${L("完整", "Detailed")}</button>
           </div>` : ""}
-        <button type="button" class="btn btn-sm diag-toggle-btn ${diagOpenNow ? "active" : ""}" id="btn-toggle-diag" title="${L("展开/隐藏探索诊断面板：覆盖维度 / 止损门控 / 预检避坑 / 健康清理 (d)", "Toggle Diagnostics panel (d)")}">
-          🧭 ${L("诊断", "Diagnostics")}${diagAlertCnt > 0 ? `<span class="diag-badge mono">${diagAlertCnt}</span>` : ""}
+        <button type="button" class="btn btn-sm diag-toggle-btn ${diagOpenNow ? "active" : ""}" id="btn-toggle-diag" aria-expanded="${diagOpenNow}" title="${L("展开/隐藏探索诊断面板：覆盖维度 / 止损门控 / 预检避坑 / 健康清理 (d)", "Toggle Diagnostics panel (d)")}">
+          ${LT.ico("compass")} ${L("诊断", "Diagnostics")}${diagAlertCnt > 0 ? `<span class="diag-badge mono">${diagAlertCnt}</span>` : ""}
         </button>
         ${hintsPillInToolbar}
       `;
@@ -1956,6 +1975,8 @@
     if (searchInput && !ui.imeComposing && searchInput.value !== ui.searchQuery) {
       searchInput.value = ui.searchQuery;
     }
+    const searchIcon = $("tree-search-box")?.querySelector("span:first-child");
+    if (searchIcon && !searchIcon.querySelector("svg")) searchIcon.innerHTML = LT.ico("search");
     const clearSearchBtn = $("btn-search-clear");
     const kbdHintEl = $("search-kbd-hint");
     if (clearSearchBtn) clearSearchBtn.style.display = qTrim ? "inline-flex" : "none";
@@ -1965,9 +1986,9 @@
     if (ctrlRight) {
       ctrlRight.innerHTML = `
         <div class="zoom-group" title="${L("画布缩放（- / + / 0，支持 ⌘/Ctrl+滚轮）", "Canvas zoom (- / + / 0, or Cmd/Ctrl + wheel)")}">
-          <button type="button" class="zoom-btn" id="btn-zoom-out" title="${L("缩小 (-)", "Zoom out (-)")}">−</button>
+          <button type="button" class="zoom-btn" id="btn-zoom-out" title="${L("缩小 (-)", "Zoom out (-)")}">${LT.ico("zoom-out")}</button>
           <button type="button" class="zoom-btn zoom-readout" id="zoom-readout" title="${L("重置为 100% (0)", "Reset 100% (0)")}">${Math.round(ui.zoom * 100)}%</button>
-          <button type="button" class="zoom-btn" id="btn-zoom-in" title="${L("放大 (+)", "Zoom in (+)")}">+</button>
+          <button type="button" class="zoom-btn" id="btn-zoom-in" title="${L("放大 (+)", "Zoom in (+)")}">${LT.ico("zoom-in")}</button>
           <button type="button" class="zoom-btn" id="btn-zoom-fit" title="${L("自动适应视口宽度", "Fit tree to viewport")}">${L("适应", "Fit")}</button>
           ${hasSubtrees ? `
             <button type="button" class="zoom-btn" id="btn-toggle-all-subtrees" title="${ui.collapsedBranches.size > 0 ? L("展开所有子分支", "Expand all subtrees") : L("折叠所有子分支", "Fold all subtrees")}">${ui.collapsedBranches.size > 0 ? L("展开子树", "Expand All") : L("折叠子树", "Fold All")}</button>
@@ -1977,7 +1998,16 @@
     }
 
     if (diagSlot) {
+      const tabFocused = diagSlot.contains(document.activeElement) && document.activeElement.matches("[data-diag-tab]");
       diagSlot.innerHTML = humanMode ? "" : renderTreeDiagPanel(coverage, preflightAll, hygieneAll, nodeMap);
+      const current = diagSlot.querySelector('[data-diag-tab][aria-selected="true"]');
+      if (current) {
+        const tabs = current.parentElement;
+        if (tabs.scrollWidth > tabs.clientWidth) {
+          tabs.scrollLeft = current.offsetLeft - (tabs.clientWidth - current.offsetWidth) / 2;
+        }
+        if (tabFocused) current.focus({ preventScroll: true });
+      }
     }
 
     // Active unadopted discovered runs banner (Harness Mode only)
@@ -1997,13 +2027,13 @@
       }).join("");
 
       const hintsPill = hints.length > 0
-        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="${L("在集群与墓地页查看外部记录线索", "Inspect external ledger hints in Ops tab")}">📜 ${L(`${hints.length} 线索`, `${hints.length} hints`)} →</button>`
+        ? `<button type="button" class="btn btn-sm btn-ghost" data-jump-tab="ops" title="${L("在集群与墓地页查看外部记录线索", "Inspect external ledger hints in Ops tab")}">${LT.ico("history")} ${L(`${hints.length} 线索`, `${hints.length} hints`)} →</button>`
         : "";
 
       syncBannerHtml = `
         <div class="sync-strip" id="sync-banner">
           <div class="sync-strip-left">
-            <span class="sync-strip-label">${L(`⚡ 发现 ${discovered.length} 项未纳管实验`, `⚡ ${discovered.length} unadopted run(s) found`)}</span>
+            <span class="sync-strip-label">${LT.ico("zap")} ${L(`发现 ${discovered.length} 项未纳管实验`, `${discovered.length} unadopted run(s) found`)}</span>
             ${discItems}
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
@@ -2112,8 +2142,8 @@
     const filterCountNote = ((ui.branchFilter !== "all" || ui.axisFilter) && !qTrim && ancestorCtxIds.size > 0)
       ? `<span class="mono" style="color:var(--pill-run-text);">${L(`命中 ${directMatched.length} 支（含 ${ancestorCtxIds.size} 支上下文祖先）`, `${directMatched.length} matched (+${ancestorCtxIds.size} ancestor context)`)}</span>`
       : (humanMode
-        ? `<span>${L("👤 人类决策视图：仅保留核心指标与结论 · 按 v 切至 Harness 完整视图", "👤 Human Decision View: key metrics & takeaways only · press v for Harness View")}</span>`
-        : `<span>${density === "bird" ? L("🔭 鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与证据", "🔭 Bird's-eye mode: full tree at a glance · click any card to inspect details") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & runs inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「🔭 鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`);
+        ? `<span>${L("人类决策视图：仅保留核心指标与结论 · 按 v 切至 Harness 完整视图", "Human Decision View: key metrics & takeaways only · press v for Harness View")}</span>`
+        : `<span>${density === "bird" ? L("鸟瞰模式：一屏看清全局发散拓扑与核心指标 · 点任意卡片看全量对照表与证据", "Bird's-eye mode: full tree at a glance · click any card to inspect details") : (density === "compact" ? L("紧凑模式：展示主指标与实验节点，可切「完整」展开所有内联表", "Compact mode: KPIs & runs inline · switch to Detailed for full tables") : L("完整模式：已展开全部内联对照表，可切「鸟瞰」一屏俯瞰拓扑", "Detailed mode: full tables inline · switch to Bird for 1-screen overview"))}</span>`);
 
     const legendStripHtml = `
       <div class="tree-legend-strip">
@@ -2126,15 +2156,19 @@
         <div>${filterCountNote}</div>
       </div>`;
 
+    const tabName = (label, fallback) => {
+      const name = String(label || "").replace(/^[\p{Extended_Pictographic}\uFE0F\s]+/u, "");
+      return esc(!name || (LT.isEn() && /\p{Script=Han}/u.test(name)) ? fallback : name);
+    };
     const ghosts = (ui.payload && ui.payload.ghost_queues) || [];
     const graveCount = getNodes().filter(isGraveNode).length;
     const footHtml = humanMode ? `
       <div class="story-foot">
         <span>${L("点击任意分支查看摘要与主报告 · 按 ", "Click any branch for concise summary & reports · press ")}<kbd class="kbd-key" style="padding:0 4px;font-size:10px;">v</kbd>${L(" 切换 Harness 调试视图", " for Harness View")}</span>
         <span>·</span>
-        <button type="button" class="foot-link" data-jump-tab="compare">${esc(meta.tab_labels.compare)} →</button>
+        <button type="button" class="foot-link" data-jump-tab="compare">${LT.ico("flask")} ${tabName(meta.tab_labels.compare, L("实验工作台", "Experiments"))} →</button>
         <span>·</span>
-        <button type="button" class="foot-link" data-switch-harness="1">🤖 ${L("切换至 Harness 完整视图", "Switch to Harness View")} →</button>
+        <button type="button" class="foot-link" data-switch-harness="1">${LT.ico("cpu")} ${L("切换至 Harness 完整视图", "Switch to Harness View")} →</button>
       </div>
     ` : `
       <div class="story-foot">
@@ -2142,15 +2176,18 @@
           ? L(`点击分支卡片查看详情与记录实验 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> 开记忆体检 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch card to inspect or log runs · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> for Memory & Reflect · <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)
           : L(`点击分支卡片查看详情与报告 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> 开记忆体检 · 按 <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> 看快捷键`, `Click any branch card to inspect details & reports · press <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">m</kbd> for Memory & Reflect · <kbd class="kbd-key" style="padding:0 4px;font-size:10px;">?</kbd> for shortcuts`)}</span>
         <span>·</span>
-        <button type="button" class="foot-link" data-jump-tab="compare">${esc(meta.tab_labels.compare)} →</button>
+        <button type="button" class="foot-link" data-jump-tab="compare">${LT.ico("flask")} ${tabName(meta.tab_labels.compare, L("实验工作台", "Experiments"))} →</button>
         <span>·</span>
         <button type="button" class="foot-link" data-jump-tab="ops">
-          ${esc(meta.tab_labels.ops)}${ghosts.length + discovered.length ? L(`（⚠️ ${ghosts.length + discovered.length} 待纳管）`, ` (⚠️ ${ghosts.length + discovered.length} new)`) : ""} · ${L("墓地", "Graveyard")} ${graveCount} →
+          ${LT.ico("server")} ${tabName(meta.tab_labels.ops, L("队列", "Ops"))}${ghosts.length + discovered.length ? L(`（${ghosts.length + discovered.length} 待纳管）`, ` (${ghosts.length + discovered.length} new)`) : ""} · ${L("墓地", "Graveyard")} ${graveCount} →
         </button>
       </div>
     `;
 
     canvasSlot.innerHTML = `${treeBodyHtml}${legendStripHtml}${footHtml}`;
+    canvasSlot.querySelectorAll(".pill-reconcile").forEach(pill => {
+      pill.innerHTML = LT.ico("alert") + esc(pill.textContent.replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u, ""));
+    });
     applyTreeZoom();
     wireTreeCanvasInteractions(canvasSlot.querySelector(".tree-viewport"));
 
