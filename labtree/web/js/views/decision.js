@@ -99,10 +99,127 @@
     return "";
   }
 
+  const savingsMetric = (m, board) => m?.key && (m.key === board?.reported_savings_key ||
+    /(?:cost|fee|usd).*sav(?:ed|ing)|sav(?:ed|ing).*(?:cost|fee|usd)/i.test(m.key));
+
+  function reviewReason(n) {
+    if (!n) return L("缺少对照", "Missing control");
+    if (n.fact_mutated || LT.getNodeComparability(n).fact_mutated) return L("封存后有改动，待核", "Changed after sealing · unverified");
+    if (smallSample(n)) return L("小样本，仅展示记录值", "Small sample · recorded values only");
+    if (n.comparable === false || n.unverified) return L("数据待核", "Unverified");
+    return "";
+  }
+
   function checkControl(n, ref, board) {
     const pair = LT.checkPairComparability(n, ref);
-    const reason = board?.automatic && pair.comparable && protocolMismatch(n, ref);
+    const hardInvalid = x => x && (x.comparable === false || x.unverified) ? L("数据待核", "Unverified") : "";
+    const reason = pair.comparable && (hardInvalid(n) || hardInvalid(ref) || (board?.automatic && protocolMismatch(n, ref)));
     return reason ? {...pair, comparable: false, blockers: [reason]} : pair;
+  }
+
+  // Normalize only the display coordinates, never the underlying observations.
+  // The caller owns the population (report totals, panel rounds or live cohort).
+  function comparison(items, pick, base, quality, resource, eligible, label) {
+    const points = items.filter(eligible).map(item => ({
+      item, id: item.id, label: label(item), y: quality.number(item), x: resource?.number(item),
+      missing: item.missing || item.metrics?.missing_bills,
+    })).filter(p => isNum(p.y));
+    const ref = points.find(p => p.item === base);
+    const focus = points.find(p => p.item === pick);
+    const top = quality.higher_is_better && points.reduce((best, p) => !best || p.y > best.y ? p : best, null);
+    const priced = points.filter(p => isNum(p.x) && p.x >= 0);
+    const byItem = new Map(points.map(p => [p.item,p]));
+    function scale(metric, key) {
+      const values = points.map(p => p[key]).filter(isNum);
+      if (values.some(v => v < 0)) return 0;
+      return metric?.percent && values.every(v => v <= 100) ? 100 : Math.max(0, ...values);
+    }
+    const limits = {y: scale(quality, "y"), x: scale(resource, "x")};
+    function bar(item, metric) {
+      const key = metric === quality ? "y" : metric === resource ? "x" : "";
+      const value = byItem.get(item)?.[key], max = limits[key];
+      if (!max || !isNum(value) || !isNum(ref?.[key])) return "";
+      return `<div aria-hidden="true" class="decision-bar ${key === "x" ? "resource-bar" : ""}">
+        <i style="width:${100 * value / max}%"></i><b style="left:${100 * ref[key] / max}%"></b></div>`;
+    }
+    function badges(item, role = "") {
+      const labels = [role, item === base && L("基线", "Baseline"),
+        top && points.length > 1 && byItem.get(item)?.y === top.y && L("最高", "Highest")].filter(Boolean);
+      return labels.map(v => `<span class="decision-tag">${esc(v)}</span>`).join("");
+    }
+    return {ref, focus, top, quality, resource, priced, bar, badges};
+  }
+
+  function tradeoff({ref, focus, top, quality, resource, priced}) {
+    if (!top || !ref || !priced.includes(focus) || resource?.higher_is_better !== false) return "";
+    const high = metricLabel(quality), low = metricLabel(resource);
+    const a = focus.label;
+    const best = focus.y === top.y;
+    const other = best ? ref : top;
+    if (!priced.includes(other) || focus.x >= other.x || focus.y === other.y || focus.missing) return "";
+    const b = other.label;
+    // A cost preference here is between these two options, not a global minimum.
+    const money = resource.prefix === "$";
+    const warning = other.missing ? L("* 账单不全，标星费用是下限。", "* Incomplete bill. Starred costs are lower bounds.") : "";
+    const gap = quality.percent ? L(`${(other.y-focus.y).toFixed(1)} 个百分点`, `${(other.y-focus.y).toFixed(1)} pp`)
+      : formatDelta(quality, other.y, focus.y).replace(/^\+/, "");
+    const saving = (100 * (1 - focus.x / other.x)).toFixed(1) + "%";
+    const prices = `${resource.display(other.item)} → ${resource.display(focus.item)}`;
+    const title = best ? L(`本次记录比基线的${high}更高，${low}更低`, `Higher observed ${high} and lower ${low} than baseline`)
+      : L(`${b} 的${high}最高，${a} 的${low}更低`, `${b} for ${high}, ${a} for lower ${low}`);
+    const detail = best ? "" : L(`${a} 比 ${b} 低 ${gap}，按记录${money ? "少花" : "少用"}约 ${saving}（${prices}）。`,
+      `Against ${b}, ${a} gives up ${gap} in ${high} for about ${saving} less in recorded ${low} (${prices}).`);
+    return `<div class="decision-tradeoff">${LT.ico(best ? "check" : "sliders")}
+      <div><strong>${esc(title)}</strong>${detail ? `<p>${esc(detail)}</p>` : ""}${warning ? `<small>${esc(warning)}</small>` : ""}</div></div>`;
+  }
+
+  function miniPlot({priced, ref, focus, quality, resource}) {
+    if (priced.length < 3 || !priced.includes(ref) || !quality.higher_is_better || resource?.higher_is_better !== false) return "";
+    const xs = priced.map(p => p.x), ys = priced.map(p => p.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    const x = p => x0 === x1 ? 164 : 34 + 260 * (p.x - x0) / (x1 - x0);
+    const y = p => y0 === y1 ? 66 : 109 - 87 * (p.y - y0) / (y1 - y0);
+    const bx = x(ref), by = y(ref);
+    // Reserve all points before placing labels. Dense clusters keep accessible
+    // titles and focus targets even when there's no room for another label.
+    const boxes = priced.map(p => [x(p)-7, y(p)-7, 14, 14]);
+    function place(p, text) {
+      const w = Array.from(text).reduce((sum,c) => sum + (c.charCodeAt(0) > 127 ? 13 : 8), 2);
+      for (const [dx,dy] of [[9,4],[-w-9,4],[-w/2,-10],[-w/2,19],[8,18],[-w-8,-9]]) {
+        const l = x(p)+dx, t = y(p)+dy-11;
+        if (l < 2 || t < 1 || l+w > 318 || t+15 > 131 ||
+            boxes.some(([a,b,c,d]) => a < l+w && a+c > l && b < t+15 && b+d > t)) continue;
+        boxes.push([l,t,w,15]);
+        return `<text x="${l}" y="${t+11}" data-plot-label="${esc(p.id)}">${esc(text)}</text>`;
+      }
+      return "";
+    }
+    const points = [...new Set([priced.includes(focus) ? focus : ref, ref, ...priced])];
+    const title = L(`${metricLabel(quality)} 越上越高 · ${metricLabel(resource)} 越左越省`,
+      `${metricLabel(quality)} ↑ higher · ${metricLabel(resource)} ← lower`);
+    return `<figure class="decision-pareto">
+      <figcaption>${esc(title)}<span>${L("虚线为基线", "Dashed lines mark baseline")}</span></figcaption>
+      <svg viewBox="0 0 320 132" role="group" aria-label="${esc(title)}">
+        <rect x="4" y="4" width="${bx-4}" height="${by-4}" fill="var(--emerald-bg)"/>
+        <path d="M4 4V128H316" stroke="var(--border-strong)" fill="none"/>
+        <path d="M4 ${by}H316M${bx} 4V128" stroke="var(--text-2)" stroke-dasharray="3 4"/>
+        ${points.map(p => {
+          const name = String(p.id);
+          const short = name.length <= 8 ? name : `${name.slice(0,3)}…${name.slice(-3)}`;
+          const tip = [name, p.label !== name && p.label, quality.display(p.item), resource.display(p.item)].filter(Boolean).join(" · ");
+          return `<g transform="translate(${x(p)} ${y(p)})" data-plot-id="${esc(p.id)}" role="button" tabindex="0"
+              class="${p === focus ? "is-pick" : p === ref ? "is-base" : ""}" aria-label="${esc(tip)}">
+            <title>${esc(tip)}</title><circle r="9" class="plot-halo"/><circle r="${p === focus ? 5 : 3.7}"/>
+          </g>${place(p,short + (p.missing ? "*" : ""))}`;
+        }).reverse().join("")}
+      </svg>
+    </figure>`;
+  }
+
+  function conclusion(chart, note) {
+    const body = tradeoff(chart) + note;
+    const plot = miniPlot(chart);
+    return plot ? `<div class="decision-outlook"><div>${body}</div>${plot}</div>` : body;
   }
 
   function decisionContext(board) {
@@ -198,6 +315,7 @@
     const lower = metric.higher_is_better === false;
     const ranking = lower ? L("最低记录", "Lowest recorded") : L("最高记录", "Highest recorded");
     const label = probe ? L("小样本 · 仅供参考", "Small sample · directional only")
+      : reviewReason(focus) ? L("记录待核", "Unverified record")
       : projectChoice ? (ctx.board?.panels ? L("场景重点", "Scenario focus")
         : ctx.board?.rows ? L("首轮推荐", "First-round pick") : L("项目推荐", "Project pick"))
       : scored.length === 1 ? L("仅一条有效记录", "Only one eligible result")
@@ -218,17 +336,22 @@
       const short = String(caveat).split(/[。；]/)[0];
       concerns.push(short.length > 100 ? short.slice(0, 99) + "…" : short);
     }
-    const stats = [metric, ...metrics.filter(m => m !== metric)].slice(0, 3).map(m => {
+    const stats = [metric, ...metrics.filter(m => m !== metric)].filter(m => isNum(m.number(focus))).slice(0, 3).map(m => {
       const val = m.number(focus);
-      if (!isNum(val)) return "";
+      if (savingsMetric(m, ctx.board) && (!pair?.comparable || reviewReason(focus) || reviewReason(control))) return stat(metricLabel(m), L("待核", "Unverified"));
       const ref = control && m.number(control);
       const change = !probe && pair?.comparable && isNum(ref) ? summaryChange(m, focus, control) : "";
-      return stat(metricLabel(m), m.display(focus), change, tone(m, val, ref));
-    }).join("");
+      const cautious = Boolean(pair?.cautions?.length || reviewReason(focus) || reviewReason(control));
+      return stat(metricLabel(m), m.display(focus), change, cautious ? "" : tone(m, val, ref));
+    });
+    if (stats.length < 3 && control && control !== focus && isNum(metric.number(control)) && !savingsMetric(metric,ctx.board)) {
+      stats.push(stat(L("对照记录", "Control value"), metric.display(control)));
+    }
     const comparison = control && pair?.comparable && !probe
       ? L("对照方案", "Compared with") + " " + nodeLink(control) : "";
     return `${decisionTitle(nodeLink(focus, name), label)}
-      <div class="decision-summary">${stats}</div>
+      ${focus.config_diff ? `<p class="board-thesis">${esc(focus.config_diff)}</p>` : ""}
+      <div class="decision-summary">${stats.join("")}</div>
       <div class="decision-scope">${[comparison, ...scope.map(v => esc(v))].filter(Boolean).join(" · ")}</div>
       ${concerns.length ? `<div class="decision-warning">${esc(concerns.join(" · "))}
         <button type="button" class="decision-link" data-see-evidence>${L("查看依据", "See why")} ↓</button></div>` : ""}`;
@@ -244,24 +367,24 @@
     if (!focus) return "";
     const columns = [metric, ...metrics.filter(m => m !== metric)];
     const list = [...new Set([focus, control, ...scored, ...runs].filter(Boolean))];
-    const max = scored.reduce((max, n) => Math.max(max, metric.number(n)), 0);
-    const bar = max > 0 && scored.every(n => metric.number(n) >= 0);
+    const chart = ctx.chart;
     const row = n => {
       const check = control && n !== control ? checkControl(n, control, ctx.board) : null;
       const val = metric.number(n);
       const ref = control && metric.number(control);
       const delta = !ctx.probe && check?.comparable && isNum(val) && isNum(ref);
-      const tag = n === control ? L("对照", "Control") : n === recommended ?
-        (ctx.board?.panels ? L("重点", "Focus") : ctx.board?.rows ? L("首轮", "Round 1") : L("推荐", "Pick")) : "";
-      const desc = check?.blockers[0] || check?.cautions[0] || "";
+      const tag = n === recommended ? L("推荐", "Pick") : n === focus && n !== control ? L("当前", "Focus") : "";
+      const reviewNote = n === control ? "" : (reviewReason(n) || reviewReason(control));
+      const desc = check?.blockers[0] || reviewNote || check?.cautions[0] || "";
       const blocked = check && !check.comparable;
+      const cautious = Boolean(reviewNote || check?.cautions?.length);
       const method = changeFacts(n, control, ctx.board).text;
-      return `<tr class="${n === focus ? "is-focus" : ""}">
-        <th scope="row">${tag ? `<span class="decision-tag">${tag}</span>` : ""}${nodeLink(n)}</th>
+      return `<tr class="${n === focus ? "is-focus" : ""}" data-compare-id="${esc(n.id)}">
+        <th scope="row">${chart.badges(n, tag)}${nodeLink(n)}</th>
         <td class="board-copy">${esc(method)}</td>
-        ${columns.map(m => `<td>${esc(m.display(n))}${m === metric && bar && isNum(val) ?
-          `<div class="decision-bar"><i style="width:${Math.min(100, val / max * 100)}%"></i></div>` : ""}</td>`).join("")}
-        <td title="${esc(desc)}" class="${delta ? tone(metric, val, ref) : ""}">${delta
+        ${columns.map(m => savingsMetric(m, ctx.board) && (!check?.comparable || reviewNote) ? `<td>${L("待核","Unverified")}</td>`
+          : `<td>${esc(m.display(n))}${chart.bar(n,m)}</td>`).join("")}
+        <td title="${esc(desc)}" class="${delta && !cautious ? tone(metric, val, ref) : ""}">${delta
           ? esc(formatDelta(metric, val, ref)) + (desc ? " *" : "")
           : blocked ? L("不可比", "Blocked") : "—"}</td>
       </tr>`;
@@ -354,13 +477,21 @@
   }
 
   // Project-wide activity is independent of the selected cohort or report date.
-  function renderStatus(exec, progressHtml = "") {
+  function renderStatus(exec, progressHtml, activeIds, activeCohort) {
     const running = exec.running || {};
     const queue = running.first_queue;
     const run = running.first_node;
     const progress = isNum(queue?.progress_done) && queue.progress_total > 0 ? ` · ${queue.progress_done}/${queue.progress_total}` : "";
     const issues = LT.getNodes().filter(n => n.tier !== "raw" && !LT.isExcludedNode(n) &&
       (n.status === "failed" || n.status === "blocked"));
+    const nodes = LT.getNodeMap();
+    const cohorts = new Set(activeCohort ? [activeCohort] : activeIds.map(id => cohortOf(nodes.get(id))).filter(Boolean));
+    const involved = issues.some(n => activeIds.includes(n.id) || cohorts.has(cohortOf(n)) ||
+      activeIds.some(id => nodes.get(id)?.control_id === n.id));
+    const unknown = !cohorts.size || issues.some(n => !cohortOf(n));
+    const impact = involved ? L("涉及当前评测组 · 建议复核", "In active cohort · review")
+      : unknown ? L("评测组不明 · 影响待核", "Cohort unknown · review")
+      : L("不影响当前推荐", "No impact on current pick");
     const actions = LT.getHandoffPackage()?.next_actions;
     const branches = LT.getBranchMap();
     const next = Array.isArray(actions) && actions.find(a => a?.title && a.status === "planned" &&
@@ -374,8 +505,14 @@
       ${queue || run ? `<div>${L("进行中", "Running")} · ${queue
         ? esc((queue.current_task || queue.queue_id) + progress) : nodeLink(run, run.title || run.id)}</div>` : ""}
       ${issues.length ? `<details class="decision-issues">
-        <summary>${L(`项目中失败或受阻的实验 · ${issues.length} 项`, `Failed or blocked project runs · ${issues.length}`)}</summary>
-        ${issues.map(n => `<div>${n.status === "failed" ? L("失败", "Failed") : L("受阻", "Blocked")} · ${nodeLink(n)}</div>`).join("")}
+        <summary>${L(`失败或受阻 · ${issues.length} 项`, `Failed or blocked · ${issues.length}`)}
+          <span class="decision-impact ${involved || unknown ? "review" : ""}">${esc(impact)}</span></summary>
+        ${issues.map(n => {
+          const notes = String(n.notes || n.error || n.blocked_reason || "").trim();
+          return `<div><span class="decision-tag">${n.status === "failed" ? L("失败", "Failed") : L("受阻", "Blocked")}</span>
+            ${nodeLink(n)}<span>${esc(cohortLabel(cohortOf(n)))}</span>
+            ${notes ? `<small>${esc(notes.length > 90 ? notes.slice(0,89)+"…" : notes)}</small>` : ""}</div>`;
+        }).join("")}
       </details>` : ""}
       ${next ? `<div>${L("下一步", "Next planned")} · ${next.branch_id
         ? `<button type="button" class="decision-link" data-inspect-branch="${esc(next.branch_id)}">${esc(next.title)}</button>`
@@ -415,6 +552,9 @@
     if (!ref) return skip(L("缺少对照", "Missing control"));
     if (ref === n) return skip(L("基线", "Baseline"));
     if (!completedResult(ref)) return skip(L("对照未完成或已失效", "Control incomplete or excluded"));
+    if (n.comparable === false || n.unverified || ref.comparable === false || ref.unverified) {
+      return skip(L("数据待核", "Unverified"));
+    }
     const { pair, noiseBand } = LT.ablationComparisons(ref, [n]).pairs.get(n);
     if (!pair.comparable) return skip(pair.blockers[0].split(/[（(]/)[0].trim());
     const mismatch = protocolMismatch(n, ref);
@@ -424,7 +564,9 @@
     const delta = formatDelta(pm, score, baseline);
     const gain = tone(pm, score, baseline);
     const result = gain === "is-gain" ? L("改善", "improved") : gain === "is-cost" ? L("退化", "regressed") : L("持平", "unchanged");
-    const caution = smallSample(n) || smallSample(ref) ? L("小样本，仅供参考", "Small sample")
+    const mutated = n.fact_mutated || info.fact_mutated || ref.fact_mutated || base.fact_mutated;
+    const caution = mutated ? L("封存后有改动，待核", "Changed after sealing · unverified")
+      : smallSample(n) || smallSample(ref) ? L("小样本，仅供参考", "Small sample")
       : noiseBand > 0 && Math.abs(score - baseline) <= noiseBand ? L("差异在轮间波动内", "Within run variation")
       : n.params?.num_runs !== ref.params?.num_runs ? L("重复次数待核", "Check repeats")
       : n.seed !== ref.seed ? L("随机种子不同", "Different seeds")
@@ -484,7 +626,9 @@
     const visible = ui.liveAll ? comparisons : comparisons.slice(0, 2);
     const hasValues = sec && visible.some(({n}) => isNum(n.metrics?.[sec.key]));
     const rows = visible.map(({n, ref, facts, change}) => {
-      const value = change.delta ? `${fmtPrimaryShort(ref)} → ${fmtPrimaryShort(n)}` : fmtPrimaryLabel(n);
+      const hiddenSaving = !change.delta && savingsMetric(pm, board);
+      const value = change.delta ? `${fmtPrimaryShort(ref)} → ${fmtPrimaryShort(n)}` :
+        hiddenSaving ? L("待核", "Unverified") : fmtPrimaryLabel(n);
       const cost = sec && isNum(n.metrics?.[sec.key]) ? fmtSecondaryVal(n, sec) : "—";
       const refCost = sec && change.delta && isNum(ref?.metrics?.[sec.key]) && cost !== "—" ?
         fmtSecondaryVal(ref, sec) + " → " : "";
@@ -493,14 +637,15 @@
         ? LT.fmtPrimaryDelta(100 * (n.metrics[sec.key] / ref.metrics[sec.key] - 1), {format:"percent"}, {decimals:2, unit:"%"}) : "";
       const rateDiff = quality && change.delta && isNum(n.metrics?.[quality.key]) && isNum(ref.metrics?.[quality.key])
         ? LT.fmtPrimaryDelta(n.metrics[quality.key] - ref.metrics[quality.key], {format:"percent"}, {decimals:2, unit:" pp"}) : "";
+      const [verdict, ...detail] = change.reason.split(" · ");
       return `<tr data-result-id="${esc(n.id)}">
         <th scope="row">${nodeLink(n, n.short_label || plainName(n))}<small>${esc(cohortLabel(cohortOf(n)))}</small></th>
         <td class="board-copy">${esc(facts.text)}${ref && ref !== n ? `<small>${L("对照", "vs")} · ${nodeLink(ref, ref.id)}</small>` : ""}</td>
-        ${quality ? `<td>${esc(cost !== "—" ? refCost + cost : metricLabel(pm) + " " + fmtPrimaryShort(n))}</td>
-          <td>${esc(costDiff || "—")}</td><td>${rateDiff ? esc(rate(ref)) + " → " : ""}${esc(rate(n))}</td>
-          <td>${esc(rateDiff || "—")}</td>` : `<td>${esc(value)}</td><td class="${change.color}">${esc(change.delta || "—")}</td>
+        ${quality ? `<td>${esc(cost !== "—" ? refCost + cost : hiddenSaving ? L("待核", "Unverified") : metricLabel(pm) + " " + fmtPrimaryShort(n))}</td>
+          <td class="${costDiff ? tone(sec, n.metrics[sec.key], ref.metrics[sec.key]) : ""}">${esc(costDiff || "—")}</td><td>${rateDiff ? esc(rate(ref)) + " → " : ""}${esc(rate(n))}</td>
+          <td class="${rateDiff ? tone(quality, n.metrics[quality.key], ref.metrics[quality.key]) : ""}">${esc(rateDiff || "—")}</td>` : `<td>${esc(value)}</td><td class="${change.color}">${esc(change.delta || "—")}</td>
           ${hasValues ? `<td>${esc(refCost + cost)}</td>` : ""}`}
-        <td class="board-copy">${esc(change.reason)}${board?.warnings?.[n.id] ? `<small>${esc(board.warnings[n.id])}</small>` : ""}</td>
+        <td class="board-copy"><span class="live-verdict ${change.color}">${esc(verdict)}</span>${detail.length ? `<small>${esc(detail.join(" · "))}</small>` : ""}${board?.warnings?.[n.id] ? `<small>${esc(board.warnings[n.id])}</small>` : ""}</td>
       </tr>`;
     }).join("");
     return `<section class="live-results">
@@ -562,7 +707,7 @@
       excluded && L(`${excluded} 项已隔离`, `${excluded} excluded`),
       ctx.cohorts.size > 1 ? L(`${ctx.cohorts.size} 个评测组`, `${ctx.cohorts.size} cohorts`) : ctx.cohort,
     ].filter(Boolean);
-    return `<div class="board-progress">${parts.map(s => `<span>${esc(s)}</span>`).join(" · ")}</div>`;
+    return `<div class="board-progress board-counts">${parts.map(s => `<span>${esc(s)}</span>`).join("")}</div>`;
   }
 
   function boardSource(path, label) {
@@ -579,7 +724,8 @@
     const nodes = LT.getNodeMap();
     const effects = Array.isArray(board?.effects) ? board.effects.filter(e => e?.label && isNum(e.trials) && e.trials > 0 &&
       [e.before, e.after].every(v => isNum(v) && v >= 0 && v <= e.trials) &&
-      [e.from_id, e.to_id].every(id => !id || (completedResult(nodes.get(id)) && !nodes.get(id).fact_mutated))) : [];
+      [e.from_id, e.to_id].every(id => !id || (completedResult(nodes.get(id)) && !reviewReason(nodes.get(id)))) &&
+      ((!e.from_id && !e.to_id) || (e.from_id && e.to_id && checkControl(nodes.get(e.to_id), nodes.get(e.from_id)).comparable))) : [];
     // Only pairs with exactly one recorded factor and no missing keys are
     // candidates for module-level interpretation. Keep uncertainty visible.
     const singles = live.comparisons.filter(c => c.change.single && !c.change.caution);
@@ -615,7 +761,7 @@
 
   // A live panel names the reference and evaluation group, never a copy of the
   // measurements. New comparable milestones can join without editing the report.
-  function panelSummary(board, panel, status) {
+  function panelSummary(board, panel, steps) {
     const nodes = LT.getNodeMap();
     const base = nodes.get(panel.baseline);
     const cohort = panel.cohort || cohortOf(base);
@@ -648,9 +794,9 @@
       suffix: resource.suffix === " calls" ? L(" 次", " calls") : resource.suffix}) : "—";
     const pair = n => {
       if (!ref || n === ref || !valid(n) || !valid(ref)) return null;
-      const check = LT.checkPairComparability(n, ref);
+      const check = checkControl(n, ref, board);
+      if (total(n) !== total(ref) || !check.comparable || reviewReason(n) || reviewReason(ref)) return null;
       if (n.eval_method && ref.eval_method && n.eval_method !== ref.eval_method) return null;
-      if (total(n) !== total(ref) || !check.comparable || n.fact_mutated || ref.fact_mutated) return null;
       return {
         change: LT.fmtPrimaryDelta(rate(n) - rate(ref), {format:"percent"}, {decimals: precision, unit:""}),
         caution: check.cautions[0] || "",
@@ -669,7 +815,7 @@
     // display that reported metric instead of inferring a new comparison.
     const reported = resource?.prefix === "$" && board.reported_savings_key && ref &&
       items.every(n => n === ref || (n.control_id === ref.id && isNum(n.metrics[board.reported_savings_key])));
-    const resourceDelta = (n, cmp) => reported && n !== ref
+    const resourceDelta = (n, cmp) => cmp && reported && n !== ref
       ? LT.fmtPrimaryDelta(-n.metrics[board.reported_savings_key], {format:"percent"}, {unit:"%", decimals:precision})
       : resourceChange(n, cmp);
     const order = keys.some(([key]) => key === ui.decisionSort) ? ui.decisionSort : "pick";
@@ -681,24 +827,34 @@
       items.sort((a,b) => score(a) - score(b));
     }
     const diff = pick && pair(pick);
+    const quality = {label: L("通过率", "Pass rate"), percent: true, higher_is_better: true, number: rate, display: pct};
+    const cost = resource && {...resource, label: name, number: amount, display: value};
+    const chart = comparison(items, pick, ref, quality, cost, n => n === ref ? !reviewReason(n) : pair(n), label);
+    const status = renderStatus(LT.getExecutiveSummary() || {}, steps,
+      [panel.recommendation, panel.baseline, ...items.map(n => n.id)], cohort);
     const method = n => board.methods?.[n.id] || changeFacts(n, ref, board).text;
     const row = n => {
       const cmp = pair(n);
-      return `<tr class="${n === pick ? "is-focus" : ""}" data-panel-run="${esc(n.id)}">
-        <th scope="row">${nodeLink(n, label(n))}</th>
+      return `<tr class="${n === pick ? "is-focus" : ""}" data-panel-run="${esc(n.id)}" data-compare-id="${esc(n.id)}">
+        <th scope="row">${chart.badges(n, n === pick ? L("推荐", "Pick") : "")}${nodeLink(n, label(n))}</th>
         <td class="board-copy">${esc(method(n))}</td>
-        <td>${valid(n) ? `${esc(tally(n))}/${esc(count(n))} · ${pct(n)}` : "—"}</td>
+        <td>${valid(n) ? `${esc(tally(n))}/${esc(count(n))} · ${pct(n)}` : "—"}${chart.bar(n, quality)}</td>
         <td class="${cmp && !cmp.caution ? tone({higher_is_better:true},rate(n),rate(ref)) : ""}"
           title="${esc(cmp?.caution || "")}">${cmp ? esc(cmp.change) + (cmp.caution ? " *" : "") : n === ref ? "—" : L("待核", "Verify")}</td>
-        ${showResource ? `<td>${esc(value(n))}</td><td>${esc(resourceDelta(n, cmp))}</td>` : ""}
+        ${showResource ? `<td>${esc(value(n))}${chart.bar(n, cost)}</td><td class="${cmp && isNum(amount(n)) && isNum(amount(ref)) ? tone(resource, amount(n), amount(ref)) : ""}">${esc(resourceDelta(n, cmp))}</td>` : ""}
       </tr>`;
     };
     const sources = panel.report ? boardSource(panel.report, L("查看原报告", "Source report")) : "";
     const panels = `<div class="board-panels" role="group" aria-label="${L("实验场景", "Evaluation")}">
       ${board.panels.map(p => `<button type="button" data-board-panel="${esc(p.id)}" aria-pressed="${p === panel}">${esc(p.label)}</button>`).join("")}
     </div>`;
-    const change = pick && showResource && !pick.fact_mutated && !ref?.fact_mutated ? resourceDelta(pick, diff) : "—";
+    const change = diff && showResource ? resourceDelta(pick, diff) : "—";
     const vs = ref && pick && pick !== ref;
+    const reason = !pick || !ref ? L("原方案或基线缺少有效结果", "Pick or baseline unavailable")
+      : reviewReason(pick) || reviewReason(ref) || (vs && !diff &&
+        (checkControl(pick, ref).blockers[0]?.split(/[（(]/)[0] || L("评测条件不同", "Different protocols")));
+    const note = reason ? `<p class="decision-warning">${esc(reason)} · ${L("仅列记录值，暂不比较", "Recorded values only")}</p>`
+      : `<p class="board-takeaway">${esc(panel.takeaway)}</p>`;
     return `${boardNav(panels)}
     <div class="decision-lead" aria-live="polite">
       ${decisionTitle(pick ? nodeLink(pick, label(pick)) : L("原方案需复核", "Review previous choice"), panel.role)}
@@ -711,8 +867,7 @@
         </div>` : ""}
       <div class="decision-scope">${[vs && L("基线", "Control") + " " + nodeLink(ref, label(ref)),
         esc(panel.scope), panel.as_of && `<time>${esc(panel.as_of)}</time>`].filter(Boolean).join(" · ")}</div>
-      ${pick && ref && !pick.fact_mutated && !ref.fact_mutated ? `<p class="board-takeaway">${esc(panel.takeaway)}</p>`
-        : `<p class="decision-warning">${L("记录有变化，请重新核对该组结论。", "Records changed. Review this conclusion.")}</p>`}
+      ${conclusion(chart, note)}
     </div>
     ${status}
     <div class="decision-table-head"><h2>${L("方案对照", "Approaches")}</h2>
@@ -745,7 +900,10 @@
     const record = n => {
       const finished = !LT.isExcludedNode(n) && ["completed", "done"].includes(n.status);
       const metric = metrics.find(m => m?.key && isNum(n.metrics?.[m.key]));
-      const score = metric ? `${metric.label} ${fmtSecondaryVal(n, metric)}` :
+      const ref = nodes.get(n.control_id);
+      const mask = savingsMetric(metric || LT.getMeta().primary_metric, board) &&
+        (!completedResult(ref) || !checkControl(n,ref,board).comparable || reviewReason(n) || reviewReason(ref));
+      const score = mask ? L("省费率待核", "Savings unverified") : metric ? `${metric.label} ${fmtSecondaryVal(n, metric)}` :
         `${metricLabel(LT.getMeta().primary_metric)} ${fmtPrimaryLabel(n)}`;
       const result = finished ? score : LT.nodeStatusLabel(n.status);
       return `<tr data-record-id="${esc(n.id)}"><th scope="row">${nodeLink(n, board.labels?.[n.id] || n.short_label || plainName(n))}</th>
@@ -765,12 +923,15 @@
     const live = liveResults(board);
     const branches = LT.getBranchMap();
     const progress = Array.isArray(board.progress) ? board.progress.filter(p => p && branches.has(p.branch_id)) : [];
-    const steps = progress.length ? `<div class="board-progress">${progress.map(p => `<button type="button" class="decision-link" data-inspect-branch="${esc(p.branch_id)}">${esc(p.label)}</button>`).join('<span aria-hidden="true">→</span>')}</div>` : "";
-    const status = renderStatus(LT.getExecutiveSummary() || {}, steps);
+    const steps = progress.length ? `<div class="board-progress board-steps">${progress.map((p,i) => {
+      const done = ["completed","done"].includes(branches.get(p.branch_id).status);
+      return `<button type="button" class="decision-link${done ? " done" : ""}" data-inspect-branch="${esc(p.branch_id)}"
+        ${i === progress.length-1 ? 'aria-current="step"' : ""}><i aria-hidden="true">${done ? LT.ico("check") : ""}</i>${esc(p.label)}</button>`;
+    }).join("")}</div>` : "";
     if (board.panels) {
       const panel = activePanel(board);
       return `<section id="exec-decision-strip" class="exec-strip board-report">
-        ${panelSummary(board, panel, status)}
+        ${panelSummary(board, panel, steps)}
         ${renderLiveResults(live)}${renderEffects(board, live)}
         ${Array.isArray(board.history) && board.history.length ? `<details class="decision-fold board-history">
           <summary>${L("历史实验摘要", "Earlier results")} · ${board.history.length}</summary>
@@ -799,7 +960,12 @@
     const sorted = [...rows];
     if (sort === "cost") sorted.sort((a,b) => a.cost - b.cost);
     else if (sort !== "pick") sorted.sort((a,b) => b[score] - a[score]);
-    const best = Math.max(...rows.map(r => r[score]));
+    // A signed-off row describes all report trials, not the live run with the same ID.
+    const verified = r => r && !r.fact_mutated && !r.unverified && !r.is_small_sample &&
+      r.comparable !== false && r.confidence !== "smoke";
+    const reportReady = verified(board) && trials >= (LT.getMeta().small_sample_threshold || 0);
+    const eligible = r => reportReady && verified(base) && verified(r);
+    const status = renderStatus(LT.getExecutiveSummary() || {}, steps, [board.recommendation, ...rows.map(r => r.id)], board.cohort);
     const rate = r => (r[score] * 100 / trials).toFixed(1) + "%";
     const price = r => `$${r.cost.toFixed(3)}${r.missing ? "*" : ""}`;
     const costDelta = r => base.cost ? LT.fmtPrimaryDelta((r.cost / base.cost - 1) * 100, {format: "percent"}, {unit: "%"}) : "—";
@@ -807,7 +973,12 @@
       ["pick", L("交付优先", "Delivery")], ["passed", L("综合通过率", "Pass rate")],
       ["clean", L("按时通过率", "On-time rate")], ["cost", L("云费最低", "Lowest cost")],
     ];
-    const top = rows.reduce((a, b) => a.passed >= b.passed ? a : b);
+    const quality = {label: score === "clean" ? L("按时通过率", "On-time rate") : L("综合通过率", "Pass rate"),
+      higher_is_better:true, percent:true, number: r => r[score]*100/trials, display: rate};
+    const cost = {label:L("每轮谷时云费","Off-peak / round"), prefix: "$", higher_is_better:false, number:r => r.cost, display:price};
+    const chart = comparison(rows, pick, base, quality, cost, eligible, r => r.id);
+    const top = chart.top?.item;
+    const heading = score === "clean" ? L("按时通过率最高", "Highest on-time rate") : L("通过率最高", "Highest pass rate");
     const label = r => `${esc(r.id)} · ${esc(r.label)}`;
     return `<section id="exec-decision-strip" class="exec-strip board-report">
       ${boardNav()}
@@ -815,16 +986,16 @@
         ${decisionTitle(pick ? label(pick) : L("原交付方案待复核", "Review delivery choice"), L("主交付方案", "Delivery choice"))}
         ${pick ? `<p class="board-thesis">${esc(methods?.[pick.id])}</p>
           <div class="decision-summary">
-            ${stat(L("综合通过率", "Pass rate"), (pick.passed * 100 / trials).toFixed(1) + "%",
-              `${pointChange(pick.passed, base.passed, trials)} ${L("个百分点", "pp")}`)}
-            ${stat(L("每轮谷时云费", "Off-peak / round"), price(pick), costDelta(pick), tone({higher_is_better:false}, pick.cost, base.cost))}
-            ${top !== pick ? stat(L("通过率最高", "Highest pass rate"), `${top.id} · ${(top.passed * 100 / trials).toFixed(1)}%`) : ""}
+            ${stat(quality.label, rate(pick), eligible(pick) ?
+              `${pointChange(pick[score], base[score], trials)} ${L("个百分点", "pp")}` : L("待核", "Unverified"),
+              eligible(pick) ? tone(quality,pick[score],base[score]) : "")}
+            ${stat(cost.label, price(pick), eligible(pick) ? costDelta(pick) : "", eligible(pick) ? tone(cost,pick.cost,base.cost) : "")}
+            ${top && top !== pick ? stat(heading, `${top.id} · ${rate(top)}`) : stat(L("基线", "Baseline"), `${base.id} · ${rate(base)}`)}
           </div>` : ""}
         <div class="decision-scope">${L("基线", "Baseline")} ${label(base)} · ${esc(board.scope)} · <time>${esc(board.as_of)}</time> ${L("终报", "report")}</div>
-        ${pick ? `<p class="board-takeaway">${esc(board.takeaway)}</p>` : ""}
+        ${conclusion(chart, eligible(pick) && score === "passed" ? `<p class="board-takeaway">${esc(board.takeaway)}</p>` : "")}
       </div>
       ${status}
-      ${renderLiveResults(live)}
       <div class="decision-table-head">
         <h2>${L("终报方案对照", "Report approaches")}</h2>
         <span>${L("基线", "Baseline")} · ${label(base)}</span>
@@ -835,14 +1006,15 @@
           <th>${score === "clean" ? L("按时通过率", "On-time rate") : L("综合通过率", "Pass rate")}</th>
           <th>${L("变化（百分点）", "Change (pp)")}</th>
           <th>${L("每轮谷时云费", "Off-peak / round")}</th><th>${L("费用变化", "Cost change")}</th></tr></thead>
-        <tbody>${sorted.map(r => `<tr class="${r===pick ? "is-focus" : ""}">
-          <th scope="row">${label(r)}</th><td class="board-copy">${esc(r.method || methods?.[r.id] || L("改动未记录", "Not recorded"))}</td>
-          <td class="${r[score] === best ? "board-top" : ""}" title="${r[score]}/${trials}${isNum(r[score === "clean" ? "clean_sd" : "sd"]) ? " · SD " + r[score === "clean" ? "clean_sd" : "sd"] + "%" : ""}">${rate(r)}</td>
-          <td class="${tone({ higher_is_better:true },r[score],base[score])}">${r===base ? "—" : pointChange(r[score],base[score],trials)}</td>
-          <td>${price(r)}</td><td class="${tone({higher_is_better:false},r.cost,base.cost)}">${r===base ? "—" : costDelta(r)}</td>
+        <tbody>${sorted.map(r => `<tr class="${r===pick ? "is-focus" : ""}" data-compare-id="${esc(r.id)}">
+          <th scope="row">${chart.badges(r,r===pick ? L("推荐","Pick") : "")}${label(r)}</th><td class="board-copy">${esc(r.method || methods?.[r.id] || L("改动未记录", "Not recorded"))}</td>
+          <td class="${top && eligible(r) && r[score] === top[score] ? "board-top" : ""}" title="${r[score]}/${trials}${isNum(r[score === "clean" ? "clean_sd" : "sd"]) ? " · SD " + r[score === "clean" ? "clean_sd" : "sd"] + "%" : ""}">${rate(r)}${chart.bar(r,quality)}</td>
+          <td class="${eligible(r) ? tone(quality,r[score],base[score]) : ""}">${r===base ? "—" : eligible(r) ? pointChange(r[score],base[score],trials) : L("待核","Unverified")}</td>
+          <td>${price(r)}${chart.bar(r,cost)}</td><td class="${eligible(r) ? tone(cost,r.cost,base.cost) : ""}">${r===base ? "—" : eligible(r) ? costDelta(r) : L("待核","Unverified")}</td>
         </tr>`).join("")}</tbody>
       </table></div>
-      <p class="decision-caption">${L("* 有缺账，费用为下界。分差按未取整的通过次数计算。", "* Incomplete bill, cost is a lower bound. Changes use unrounded counts.")}</p>
+      <p class="decision-caption">${rows.some(r => r.missing) ? L("* 有缺账，费用为下界。", "* Incomplete bill, cost is a lower bound. ") : ""}${L("分差按未取整的通过次数计算。","Changes use unrounded counts.")}</p>
+      ${renderLiveResults(live)}
       ${renderEffects(board, live)}
       <div class="board-sources">
         <span>${L("终报快照", "Report snapshot")} · ${esc(board.as_of)}</span>
@@ -864,6 +1036,11 @@
     const board = custom || {automatic: true};
     const ctx = decisionContext(board);
     ctx.board = board;
+    const resource = ctx.metrics.slice(1).find(m => m.higher_is_better === false && (m.prefix === "$" || /cost|calls|duration|time|latency|tokens|usd/i.test(m.key)));
+    const quality = savingsMetric(ctx.metrics[0], board)
+      ? ctx.metrics.find(m => m.key === board.rate_key) : ctx.metrics[0];
+    ctx.chart = comparison(ctx.runs, ctx.focus, ctx.control, quality || ctx.metrics[0], quality && resource,
+      n => ctx.control && !ctx.probe && !reviewReason(n) && !reviewReason(ctx.control) && (n === ctx.control || checkControl(n, ctx.control, board).comparable), plainName);
     const live = ui.decisionSummary ? liveResults(board) : null;
     const glossary = LT.getGlossary();
     const { metric, rec, recommended, exec, audit } = ctx;
@@ -877,8 +1054,10 @@
       <div class="decision-lead" aria-live="polite">
         ${rec.node_id && !recommended ? `<div class="decision-warning">${L("原推荐缺少有效实测，已退出比较。", "Previous pick unavailable or excluded.")}</div>` : ""}
         ${renderLead(ctx)}
+        ${ctx.focus ? conclusion(ctx.chart, "") : ""}
       </div>
-      ${renderStatus(exec, live ? renderAutoProgress(ctx, live) : "")}
+      ${renderStatus(exec, live ? renderAutoProgress(ctx, live) : "",
+        [ctx.rec.node_id, ctx.focus?.control_id, ctx.control?.id, ...ctx.runs.map(n => n.id)].filter(Boolean), ctx.cohort)}
       ${renderTable(ctx)}
       ${desc && desc.length <= 72 ? `<p class="decision-caption">${esc(desc)}</p>` : ""}
       ${renderEvidence(ctx, desc?.length > 72 ? desc : "")}
@@ -910,6 +1089,29 @@
   }
 
   function wireDecision(root) {
+    root.querySelectorAll(".decision-fold summary, .decision-issues summary").forEach(summary => {
+      summary.insertAdjacentHTML("afterbegin", LT.ico("chevron-right", "fold-chevron"));
+    });
+    const rows = new Map([...root.querySelectorAll("[data-compare-id]")].map(row => [row.dataset.compareId, row]));
+    root.querySelectorAll("[data-plot-id], [data-plot-label]").forEach(point => {
+      const row = rows.get(point.dataset.plotId ?? point.dataset.plotLabel);
+      if (!row) return;
+      const mark = () => row.classList.add("is-marked");
+      const clear = () => row.classList.remove("is-marked");
+      point.onfocus = point.onmouseenter = mark;
+      point.onblur = clear;
+      point.onmouseleave = () => { if (document.activeElement !== point) clear(); };
+      point.onclick = () => {
+        clear();
+        if (!row.getClientRects().length) root.querySelector("[data-more-runs]")?.click();
+        row.tabIndex = -1;
+        row.focus({preventScroll:true});
+        row.scrollIntoView({block:"center",inline:"nearest"});
+      };
+      point.onkeydown = e => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); point.onclick(); }
+      };
+    });
     const all = root.querySelector("[data-live-all]");
     if (all) all.onclick = () => {
       ui.liveAll = !ui.liveAll;
