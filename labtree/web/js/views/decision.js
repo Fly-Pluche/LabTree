@@ -173,6 +173,15 @@
     </div>`;
   }
 
+  function decisionTitle(nameHtml, role) {
+    return `<div class="decision-title"><h1>${nameHtml}</h1><span>${esc(role)}</span></div>`;
+  }
+
+  function stat(label, value, change = "", color = "") {
+    return `<div class="decision-stat"><span>${esc(label)}</span>
+      <strong>${esc(value)}</strong>${change ? `<b class="${color}">${esc(change)}</b>` : ""}</div>`;
+  }
+
   function renderLead(ctx) {
     const { focus, metric, metrics, control, pair, scored, ties, recommended, audit, projectChoice, probe } = ctx;
     if (!ctx.cohorts.size) {
@@ -214,12 +223,13 @@
       if (!isNum(val)) return "";
       const ref = control && m.number(control);
       const change = !probe && pair?.comparable && isNum(ref) ? summaryChange(m, focus, control) : "";
-      return `<span>${esc(metricLabel(m))} ${esc(m.display(focus))}${change ? ` <b class="${tone(m, val, ref)}">${esc(change)}</b>` : ""}</span>`;
+      return stat(metricLabel(m), m.display(focus), change, tone(m, val, ref));
     }).join("");
-    const comparison = control && pair?.comparable && !probe ? L("与对照相比", "vs control") : "";
-    return `<div class="decision-kicker">${esc([label, ...scope, comparison].filter(Boolean).join("  ·  "))}</div>
-      <h1>${nodeLink(focus, name)}</h1>
+    const comparison = control && pair?.comparable && !probe
+      ? L("对照方案", "Compared with") + " " + nodeLink(control) : "";
+    return `${decisionTitle(nodeLink(focus, name), label)}
       <div class="decision-summary">${stats}</div>
+      <div class="decision-scope">${[comparison, ...scope.map(v => esc(v))].filter(Boolean).join(" · ")}</div>
       ${concerns.length ? `<div class="decision-warning">${esc(concerns.join(" · "))}
         <button type="button" class="decision-link" data-see-evidence>${L("查看依据", "See why")} ↓</button></div>` : ""}`;
   }
@@ -343,20 +353,39 @@
     </section>`;
   }
 
-  function renderStatus(exec) {
+  // Project-wide activity is independent of the selected cohort or report date.
+  function renderStatus(exec, progressHtml = "") {
     const running = exec.running || {};
     const queue = running.first_queue;
     const run = running.first_node;
     const progress = isNum(queue?.progress_done) && queue.progress_total > 0 ? ` · ${queue.progress_done}/${queue.progress_total}` : "";
+    const issues = LT.getNodes().filter(n => n.tier !== "raw" && !LT.isExcludedNode(n) &&
+      (n.status === "failed" || n.status === "blocked"));
+    const actions = LT.getHandoffPackage()?.next_actions;
+    const branches = LT.getBranchMap();
+    const next = Array.isArray(actions) && actions.find(a => a?.title && a.status === "planned" &&
+      (!a.branch_id || (branches.get(a.branch_id)?.status === "planned" &&
+        !LT.getBranchConflictInfo(a.branch_id)?.has_status_conflict)));
     const directives = LT.getOpenDirectives().slice().reverse();
     const count = directives.length;
-    return `${queue || run ? `<div class="decision-live">${L("进行中", "Running")} · ${queue
-      ? esc((queue.current_task || queue.queue_id) + progress) : nodeLink(run, run.title || run.id)}</div>` : ""}
+    if (!progressHtml && !queue && !run && !issues.length && !next && !count) return "";
+    return `<section class="decision-status" aria-label="${L("项目进展", "Project activity")}">
+      ${progressHtml}
+      ${queue || run ? `<div>${L("进行中", "Running")} · ${queue
+        ? esc((queue.current_task || queue.queue_id) + progress) : nodeLink(run, run.title || run.id)}</div>` : ""}
+      ${issues.length ? `<details class="decision-issues">
+        <summary>${L(`项目中失败或受阻的实验 · ${issues.length} 项`, `Failed or blocked project runs · ${issues.length}`)}</summary>
+        ${issues.map(n => `<div>${n.status === "failed" ? L("失败", "Failed") : L("受阻", "Blocked")} · ${nodeLink(n)}</div>`).join("")}
+      </details>` : ""}
+      ${next ? `<div>${L("下一步", "Next planned")} · ${next.branch_id
+        ? `<button type="button" class="decision-link" data-inspect-branch="${esc(next.branch_id)}">${esc(next.title)}</button>`
+        : esc(next.title)}</div>` : ""}
       ${count ? `<div class="exec-dir-list"><b>${L(`${count} 待处理`, `${count} open`)}</b>
         ${directives.map(d => `<div class="exec-dir-row">
           <span class="exec-dir-txt"><b>${esc(d.target_id || L("全局", "All"))}</b> · ${esc(d.text)}</span>
           ${!ui.staticMode ? `<button type="button" class="exec-dir-done" data-resolve-directive="${esc(d.id)}">${L("完成", "Resolve")}</button>` : ""}
-        </div>`).join("")}</div>` : ""}`;
+        </div>`).join("")}</div>` : ""}
+    </section>`;
   }
 
   // Always derive live comparisons from the current payload. A report row may
@@ -405,7 +434,7 @@
       : pair.cautions[0];
     const single = !facts.unknown && facts.changes.length === 1;
     const scope = facts.changes.length > 1 ? L("多项同时改动", "Multiple changes")
-      : facts.unknown ? L("参数不全，不能拆分贡献", "Incomplete parameters")
+      : facts.unknown ? L("参数不全，无法判断单项效果", "Incomplete parameters")
       : !single ? L("未记录参数变化", "No parameter change")
       : facts.changes[0];
     const reason = [scope, caution || (single ? result : "")].filter(Boolean).join(" · ");
@@ -487,7 +516,7 @@
             <th>${esc(metricLabel(quality))}</th><th>${L("通过率变化", "Rate delta")}</th>`
             : `<th>${esc(metricLabel(pm))}</th><th>${L("变化", "Delta")}</th>
               ${hasValues ? `<th>${esc(metricLabel(sec))}</th>` : ""}`}
-          <th>${L("模块判断", "Module evidence")}</th></tr></thead>
+          <th>${L("能否判断改动效果", "What the change shows")}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table></div>
     </section>`;
@@ -509,12 +538,13 @@
     return rows.some(r => r.id === board.baseline) ? { ...board, rows } : null;
   }
 
-  function boardNav() {
+  function boardNav(panels = "") {
     return `<div class="board-nav">
       <div class="decision-options" role="group" aria-label="${L("选择范围", "Scope")}">
         <button type="button" data-board-page="summary" aria-pressed="${ui.decisionSummary}">${L("实验总表", "Project summary")}</button>
         <button type="button" data-board-page="group" aria-pressed="${!ui.decisionSummary}">${L("分组对照", "By cohort")}</button>
       </div>
+      ${panels}
       <button type="button" class="decision-link" data-show-tree>${L("实验分支", "Branches")} · ${LT.getBranches().length} ↓</button>
     </div>`;
   }
@@ -585,7 +615,7 @@
 
   // A live panel names the reference and evaluation group, never a copy of the
   // measurements. New comparable milestones can join without editing the report.
-  function panelSummary(board, panel) {
+  function panelSummary(board, panel, status) {
     const nodes = LT.getNodeMap();
     const base = nodes.get(panel.baseline);
     const cohort = panel.cohort || cohortOf(base);
@@ -639,6 +669,9 @@
     // display that reported metric instead of inferring a new comparison.
     const reported = resource?.prefix === "$" && board.reported_savings_key && ref &&
       items.every(n => n === ref || (n.control_id === ref.id && isNum(n.metrics[board.reported_savings_key])));
+    const resourceDelta = (n, cmp) => reported && n !== ref
+      ? LT.fmtPrimaryDelta(-n.metrics[board.reported_savings_key], {format:"percent"}, {unit:"%", decimals:precision})
+      : resourceChange(n, cmp);
     const order = keys.some(([key]) => key === ui.decisionSort) ? ui.decisionSort : "pick";
     const rank = n => n === pick ? 0 : n === ref ? 1 : 2;
     if (order === "pick") items.sort((a,b) => rank(a) - rank(b));
@@ -657,27 +690,31 @@
         <td>${valid(n) ? `${esc(tally(n))}/${esc(count(n))} · ${pct(n)}` : "—"}</td>
         <td class="${cmp && !cmp.caution ? tone({higher_is_better:true},rate(n),rate(ref)) : ""}"
           title="${esc(cmp?.caution || "")}">${cmp ? esc(cmp.change) + (cmp.caution ? " *" : "") : n === ref ? "—" : L("待核", "Verify")}</td>
-        ${showResource ? `<td>${esc(value(n))}</td><td>${reported && n !== ref
-          ? esc(LT.fmtPrimaryDelta(-n.metrics[board.reported_savings_key], {format:"percent"}, {unit:"%", decimals:precision}))
-          : esc(resourceChange(n, cmp))}</td>` : ""}
+        ${showResource ? `<td>${esc(value(n))}</td><td>${esc(resourceDelta(n, cmp))}</td>` : ""}
       </tr>`;
     };
     const sources = panel.report ? boardSource(panel.report, L("查看原报告", "Source report")) : "";
-    return `<div class="board-panels" role="group" aria-label="${L("实验场景", "Evaluation")}">
+    const panels = `<div class="board-panels" role="group" aria-label="${L("实验场景", "Evaluation")}">
       ${board.panels.map(p => `<button type="button" data-board-panel="${esc(p.id)}" aria-pressed="${p === panel}">${esc(p.label)}</button>`).join("")}
-    </div>
-    <div class="decision-lead">
-      <div class="decision-kicker">${esc(panel.role)} · ${esc(panel.scope)} · ${esc(panel.as_of)}</div>
-      <h1>${pick ? nodeLink(pick, label(pick)) : L("原方案需复核", "Review previous choice")}</h1>
+    </div>`;
+    const change = pick && showResource && !pick.fact_mutated && !ref?.fact_mutated ? resourceDelta(pick, diff) : "—";
+    const vs = ref && pick && pick !== ref;
+    return `${boardNav(panels)}
+    <div class="decision-lead" aria-live="polite">
+      ${decisionTitle(pick ? nodeLink(pick, label(pick)) : L("原方案需复核", "Review previous choice"), panel.role)}
       ${pick ? `<p class="board-thesis">${esc(method(pick))}</p>
-        <div class="decision-summary"><span>${L("通过率", "Pass rate")} <strong>${pct(pick)}</strong> · ${esc(tally(pick))}/${esc(count(pick))}</span>
-          ${diff ? `<span>${L("较基线", "vs control")} <strong>${esc(diff.change)} ${L("个百分点", "pp")}</strong></span>` : ""}
-          ${showResource ? `<span>${esc(name)} <strong>${esc(value(pick))}</strong></span>` : ""}
-          ${ref && pick !== ref ? `<span>${L("基线", "Control")} · ${nodeLink(ref, label(ref))}</span>` : ""}
+        <div class="decision-summary">
+          ${stat(L("通过率", "Pass rate"), pct(pick), `${tally(pick)}/${count(pick)}`)}
+          ${vs ? stat(L("较基线", "vs control"), diff ? `${diff.change} ${L("个百分点", "pp")}` : L("分差待核", "Unverified")) : ""}
+          ${showResource ? stat(name, value(pick), change === "—" ? "" : change,
+            diff && !diff.caution && !reported ? tone(resource, amount(pick), amount(ref)) : "") : ""}
         </div>` : ""}
+      <div class="decision-scope">${[vs && L("基线", "Control") + " " + nodeLink(ref, label(ref)),
+        esc(panel.scope), panel.as_of && `<time>${esc(panel.as_of)}</time>`].filter(Boolean).join(" · ")}</div>
       ${pick && ref && !pick.fact_mutated && !ref.fact_mutated ? `<p class="board-takeaway">${esc(panel.takeaway)}</p>`
         : `<p class="decision-warning">${L("记录有变化，请重新核对该组结论。", "Records changed. Review this conclusion.")}</p>`}
     </div>
+    ${status}
     <div class="decision-table-head"><h2>${L("方案对照", "Approaches")}</h2>
       ${sources}
       ${panel.branch_id && LT.getBranchMap().has(panel.branch_id) ? `<button type="button" class="decision-link board-panel-source" data-inspect-branch="${esc(panel.branch_id)}">${L("分支证据", "Evidence")} →</button>` : ""}
@@ -728,11 +765,12 @@
     const live = liveResults(board);
     const branches = LT.getBranchMap();
     const progress = Array.isArray(board.progress) ? board.progress.filter(p => p && branches.has(p.branch_id)) : [];
-    const steps = `<div class="board-progress">${progress.map(p => `<button type="button" class="decision-link" data-inspect-branch="${esc(p.branch_id)}">${esc(p.label)}</button>`).join('<span aria-hidden="true">→</span>')}</div>`;
+    const steps = progress.length ? `<div class="board-progress">${progress.map(p => `<button type="button" class="decision-link" data-inspect-branch="${esc(p.branch_id)}">${esc(p.label)}</button>`).join('<span aria-hidden="true">→</span>')}</div>` : "";
+    const status = renderStatus(LT.getExecutiveSummary() || {}, steps);
     if (board.panels) {
       const panel = activePanel(board);
       return `<section id="exec-decision-strip" class="exec-strip board-report">
-        ${boardNav()}${steps}${panelSummary(board,panel)}
+        ${panelSummary(board, panel, status)}
         ${renderLiveResults(live)}${renderEffects(board, live)}
         ${Array.isArray(board.history) && board.history.length ? `<details class="decision-fold board-history">
           <summary>${L("历史实验摘要", "Earlier results")} · ${board.history.length}</summary>
@@ -750,7 +788,7 @@
         </div>
         <details class="decision-fold"><summary>${L("历史范围与证据限制", "History & limitations")}</summary>
           ${(Array.isArray(board.notes) ? board.notes : []).map(n => `<p class="decision-caption">${esc(n)}</p>`).join("")}
-        </details>${renderStatus(LT.getExecutiveSummary() || {})}
+        </details>
       </section>`;
     }
     const { rows, trials, methods } = board;
@@ -774,18 +812,18 @@
     return `<section id="exec-decision-strip" class="exec-strip board-report">
       ${boardNav()}
       <div class="decision-lead">
-        <div class="decision-kicker">${L("主交付方案", "Delivery choice")} · ${esc(board.scope)} · ${esc(board.as_of)} ${L("终报", "report")}</div>
-        <h1>${pick ? label(pick) : L("原交付方案待复核", "Review delivery choice")}</h1>
+        ${decisionTitle(pick ? label(pick) : L("原交付方案待复核", "Review delivery choice"), L("主交付方案", "Delivery choice"))}
         ${pick ? `<p class="board-thesis">${esc(methods?.[pick.id])}</p>
           <div class="decision-summary">
-            <span>${L("综合通过率", "Pass rate")} <strong>${(pick.passed * 100 / trials).toFixed(1)}%</strong>
-              <b>${pointChange(pick.passed,base.passed,trials)} ${L("个百分点", "pp")}</b></span>
-            <span>${L("每轮谷时云费", "Off-peak / round")} <strong>${price(pick)}</strong> <b class="${tone({higher_is_better:false},pick.cost,base.cost)}">${costDelta(pick)}</b></span>
-            ${top !== pick ? `<span>${L("通过率最高", "Highest pass rate")} <strong>${esc(top.id)} · ${(top.passed * 100 / trials).toFixed(1)}%</strong></span>` : ""}
-          </div>
-          <p class="decision-caption">${esc(board.takeaway)}</p>` : ""}
+            ${stat(L("综合通过率", "Pass rate"), (pick.passed * 100 / trials).toFixed(1) + "%",
+              `${pointChange(pick.passed, base.passed, trials)} ${L("个百分点", "pp")}`)}
+            ${stat(L("每轮谷时云费", "Off-peak / round"), price(pick), costDelta(pick), tone({higher_is_better:false}, pick.cost, base.cost))}
+            ${top !== pick ? stat(L("通过率最高", "Highest pass rate"), `${top.id} · ${(top.passed * 100 / trials).toFixed(1)}%`) : ""}
+          </div>` : ""}
+        <div class="decision-scope">${L("基线", "Baseline")} ${label(base)} · ${esc(board.scope)} · <time>${esc(board.as_of)}</time> ${L("终报", "report")}</div>
+        ${pick ? `<p class="board-takeaway">${esc(board.takeaway)}</p>` : ""}
       </div>
-      ${steps}
+      ${status}
       ${renderLiveResults(live)}
       <div class="decision-table-head">
         <h2>${L("终报方案对照", "Report approaches")}</h2>
@@ -814,7 +852,6 @@
       <details class="decision-fold"><summary>${L("统计口径与未入表方案", "Method & exclusions")}</summary>
         ${(Array.isArray(board.notes) ? board.notes : []).map(n => `<p class="decision-caption">${esc(n)}</p>`).join("")}
       </details>
-      ${renderStatus(LT.getExecutiveSummary() || {})}
     </section>`;
   }
 
@@ -836,18 +873,17 @@
     const desc = metric.description || def?.short || def?.full;
     return `<section id="exec-decision-strip" class="exec-strip${live ? " board-report board-auto" : ""}">
       ${boardNav()}
-      ${live ? renderAutoProgress(ctx, live) : ""}
       ${ctx.cohorts.size ? renderPicker(ctx) : ""}
       <div class="decision-lead" aria-live="polite">
         ${rec.node_id && !recommended ? `<div class="decision-warning">${L("原推荐缺少有效实测，已退出比较。", "Previous pick unavailable or excluded.")}</div>` : ""}
         ${renderLead(ctx)}
       </div>
+      ${renderStatus(exec, live ? renderAutoProgress(ctx, live) : "")}
       ${renderTable(ctx)}
       ${desc && desc.length <= 72 ? `<p class="decision-caption">${esc(desc)}</p>` : ""}
       ${renderEvidence(ctx, desc?.length > 72 ? desc : "")}
       ${renderOtherRuns(ctx)}
       ${live ? renderLiveResults(live) + renderEffects(board, live) + renderRecordIndex(board) : ""}
-      ${renderStatus(exec)}
       <div class="decision-actions">
         ${LT.hasOverview() ? `<button type="button" class="decision-link" data-jump-tab="overview">${L("项目背景与报告", "Background & reports")}</button>` : ""}
         ${latest && latest !== ctx.focus && completedResult(latest) ? nodeLink(latest, L("最近实测", "Latest result")) : ""}

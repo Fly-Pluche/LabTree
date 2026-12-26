@@ -1385,7 +1385,10 @@ a.report-chip:hover { border-color: var(--sky); }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 20px 26px;
-  box-shadow: var(--shadow-card);
+}
+.exec-strip :is(button, summary, select, a, .decision-scroll):focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
 }
 .decision-path { margin-top: 16px; }
 .decision-picker, .decision-options, .decision-cohort, .decision-actions, .decision-table-head,
@@ -1432,17 +1435,22 @@ a.report-chip:hover { border-color: var(--sky); }
   padding: 7px;
   cursor: pointer;
 }
-.decision-lead { margin: 23px 0; }
-.decision-kicker { font-weight: 600; font-size: 12px; color: var(--pill-run-text); }
+.decision-lead { margin-bottom: 20px; }
+.decision-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; }
+.decision-title span, .decision-scope { color: var(--text-2); font-size: 13px; }
+.decision-scope:not(:empty) { margin-top: 10px; }
+.decision-scope time { display: inline-block; max-width: 100%; }
 .decision-lead h1 {
-  font-size: clamp(19px, 2vw, 26px);
+  font-size: 1.625rem;
   letter-spacing: -0.02em;
   color: var(--text-strong);
   line-height: 1.35;
-  margin: 6px 0 12px;
 }
-.decision-summary { gap: 6px 24px; font-size: 15px; font-variant-numeric: tabular-nums; color: var(--text); }
-.decision-summary b { font-size: 13px; font-weight: 550; margin-left: 3px; }
+.decision-summary { gap: 12px 4%; margin-top: 16px; font-variant-numeric: tabular-nums; }
+.decision-stat { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; color: var(--text-2); }
+.decision-stat span { flex-basis: 100%; }
+.decision-stat strong { font-size: 1.25rem; font-weight: 650; color: var(--text-strong); }
+.decision-stat b { font-size: 14px; font-weight: 500; color: var(--text-body); }
 .exec-strip .is-gain { color: var(--pill-done-text); }
 .exec-strip .is-cost { color: var(--pill-fail-text); }
 .decision-warning { margin-top: 10px; color: var(--pill-queue-text); font-size: 12.5px; }
@@ -1460,7 +1468,7 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
 .decision-table thead { color: var(--text-2); background: var(--bg-elev); }
 .decision-table thead th { font-size: 12px; }
 .decision-table tbody tr { border-top: 1px solid var(--border); }
-.decision-table tr.is-focus { color: var(--text-strong); background: var(--sky-bg); box-shadow: inset 3px 0 var(--sky); }
+.decision-table tr.is-focus { color: var(--text-strong); background: var(--sky-bg); }
 .decision-table tbody tr:hover { background: var(--card-hover); }
 .decision-tag { font-size: 11px; color: var(--text-2); margin-right: 8px; }
 .is-focus .decision-tag { color: var(--pill-run-text); }
@@ -1473,7 +1481,7 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
   font-size: 12px;
   color: var(--text-2);
 }
-.decision-caption, .decision-actions, [data-more-runs], [data-more-steps], .decision-live, .exec-dir-list { margin-top: 12px; }
+.decision-caption, .decision-actions, [data-more-runs], [data-more-steps] { margin-top: 12px; }
 .decision-fold { border-bottom: 1px solid var(--border); padding: 12px 0; scroll-margin-top: 72px; }
 .decision-fold summary { cursor: pointer; font-weight: 550; }
 .decision-fold summary:hover, [data-more-runs], [data-more-steps] { color: var(--pill-run-text); }
@@ -1524,39 +1532,42 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
   flex-wrap: wrap;
   font-size: 12px;
 }
-.board-nav { justify-content: space-between; margin-bottom: 18px; }
-.board-report .decision-lead { margin: 0 0 14px; }
-.board-auto .decision-picker { margin-bottom: 18px; }
-.board-auto .board-progress { color: var(--text-2); }
-.board-report .decision-lead h1 { margin-bottom: 4px; }
+.board-nav { margin-bottom: 20px; gap: 8px 20px; }
+.board-nav [data-show-tree] { margin-left: auto; }
+.decision-picker { margin-bottom: 16px; }
 .board-report .decision-caption { margin-top: 7px; }
-.board-thesis { margin-bottom: 12px; font-size: 14px; }
-.board-progress {
-  gap: 6px 10px;
-  padding: 10px 0;
-  margin-bottom: 18px;
+.board-thesis { margin-top: 5px; font-size: 14px; }
+.decision-status {
+  display: grid;
+  gap: 7px;
+  padding: 12px 0;
+  margin-bottom: 20px;
   border-block: 1px solid var(--border);
-  color: var(--text-3);
+  color: var(--text-2);
 }
-.board-progress button { color: var(--text-body); }
-.board-progress button:last-child { color: var(--pill-run-text); }
-.board-panels { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 16px; }
+.decision-issues summary { cursor: pointer; color: var(--pill-queue-text); width: fit-content; }
+.decision-issues > div { margin: 6px 0 0 16px; }
+.board-progress { gap: 5px 10px; font-size: 13px; }
+.board-progress button { color: var(--text-2); }
+.board-progress button:last-child { color: var(--text); font-weight: 550; }
+.board-panels { display: flex; flex-wrap: wrap; gap: 4px; }
 .board-panels button {
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 7px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
   color: var(--text-2);
   font-size: 13px;
-  padding: 6px 12px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-.board-panels button:hover { color: var(--text); }
+.board-panels button:hover { color: var(--text); background: var(--card-hover); }
 .board-panels button[aria-pressed="true"] {
   color: var(--pill-run-text);
   background: var(--sky-bg);
-  border-color: var(--sky-border);
+  font-weight: 600;
 }
-.board-takeaway { margin-top: 10px; line-height: 1.65; max-width: 90ch; }
+.board-takeaway { margin-top: 10px; font-size: 14px; line-height: 1.65; text-wrap: pretty; }
 .board-comparison th:first-child { max-width: 205px; }
 .board-comparison th .decision-link { color: var(--pill-run-text); }
 .board-index details { margin: 8px 0 0 12px; }
@@ -1607,12 +1618,25 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
 .live-table small { display: block; font-size: 11px; color: var(--text-2); margin-top: 3px; }
 .live-table .board-copy { max-width: 240px; }
 
+@media (max-width: 1100px) {
+  .board-panels { order: 1; flex-basis: 100%; }
+}
 @media (max-width: 760px) {
   .exec-strip, .decision-path { padding: 14px; }
+  .board-nav { gap: 8px; margin-bottom: 16px; }
+  .board-panels button { font-size: 12px; padding: 8px; }
   .decision-options button { font-size: 12px; padding: 5px 8px; }
   .decision-cohort { flex-wrap: nowrap; }
   .decision-cohort select { max-width: 61vw; }
-  .decision-summary { font-size: 14px; gap: 4px 14px; }
+  .decision-lead h1 { font-size: 1.25rem; }
+  .decision-summary { display: grid; gap: 6px; margin-top: 12px; }
+  .decision-stat { gap: 2px 8px; }
+  .decision-stat span { flex-basis: auto; margin-right: auto; }
+  .decision-stat strong { font-size: 1rem; }
+  .decision-scope, .decision-title span { font-size: 12px; }
+  .decision-lead { margin-bottom: 14px; }
+  .board-progress { font-size: 12px; gap: 5px 7px; }
+  .decision-scroll { scrollbar-color: var(--text-2) var(--bg-elev); }
   .decision-table td, .decision-table th { padding: 9px; }
   .decision-table th:first-child { min-width: 125px; max-width: 152px; }
   .board-sort { margin-left: 0; }
@@ -1622,11 +1646,16 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
     position: sticky;
     left: 0;
     background: var(--card);
-    box-shadow: 1px 0 var(--border);
+    border-right: 1px solid var(--border);
   }
+  .decision-table tr.is-focus th:first-child { background: var(--card-active); }
   .decision-path li { grid-template-columns: 1fr auto; gap: 4px 10px; }
   .decision-path li > div { grid-row: 2; grid-column: 1 / -1; }
   #tree-toolbar-row, .decision-fold { scroll-margin-top: 156px; }
+}
+@media (max-width: 360px) {
+  /* A pinned label would cover part of the adjacent method on small phones. */
+  .board-table th:first-child, .with-method th:first-child { position: static; }
 }
 
 .bc-top-actions {

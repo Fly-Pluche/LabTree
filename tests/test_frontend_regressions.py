@@ -431,6 +431,57 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
         for selector in ("#view-overview", "#view-compare", "#drawer"):
             self.assertNotRegex(page.locator(selector).text_content(), r"[\u3400-\u9fff]")
 
+    def test_decision_shows_results_before_progress_and_links_only_current_records(self):
+        payload = self._focus_payload()
+        for node, status in zip(payload["nodes"][3:5], ("failed", "blocked")):
+            node["status"] = status
+        payload["state"]["branches"][1]["status"] = "planned"
+        payload["diagnostics"] = {"handoff": {"next_actions": [
+            {"status": "completed", "title": "Finished work"},
+            {"status": "planned", "title": "Recheck <tests>", "branch_id": "trial"},
+        ]}}
+        payload["executive_summary"] = {"running": {"first_queue": {
+            "current_task": "Evaluation", "progress_done": 3, "progress_total": 7}}}
+        with sync_playwright() as pw:
+            browser = _launch_browser(pw)
+            errors = []
+            page = self._focus_page(browser, errors, "light", payload)
+            brief = page.locator("#exec-decision-strip")
+            status = brief.locator(".decision-status")
+            self.assertTrue(status.is_visible())
+            self.assertGreater(status.bounding_box()["y"], brief.locator(".decision-summary").bounding_box()["y"])
+            self.assertIn("Evaluation", status.inner_text())
+            self.assertIn("3/7", status.inner_text())
+            self.assertIn("Recheck <tests>", status.inner_text())
+            self.assertNotIn("Finished work", status.inner_text())
+            self.assertEqual(status.locator("tests").count(), 0)
+            status.locator("[data-inspect-branch=trial]").click()
+            page.wait_for_selector("#drawer.open")
+            page.click("#drawer-close")
+            status.locator("summary").click()
+            self.assertEqual(status.locator("details [data-open-node]").count(), 2)
+            status.locator("[data-open-node=A4]").click()
+            page.wait_for_selector("#drawer.open")
+            self.assertEqual(page.evaluate("LT.ui.selectedNodeId"), "A4")
+            page.click("#drawer-close")
+            page.evaluate("""() => {
+                LT.getNodeMap().get("A4").status = "completed";
+                LT.getNodeMap().get("A5").status = "withdrawn";
+                LT.getBranchMap().get("trial").status = "completed";
+                LT.renderTreeTab();
+            }""")
+            self.assertEqual(status.locator("details").count(), 0)
+            self.assertNotIn("Recheck", status.inner_text())
+            self.assertTrue(brief.locator(".decision-summary").evaluate("el => el.scrollWidth <= el.clientWidth"))
+            self.assertTrue(brief.locator(".decision-scroll").first.evaluate("""el => {
+                el.scrollLeft = el.scrollWidth;
+                const last = el.querySelector('thead th:last-child').getBoundingClientRect();
+                return el.scrollLeft > 0 && last.right <= el.getBoundingClientRect().right + 1
+                    && last.left >= el.querySelector('thead th').getBoundingClientRect().right;
+            }"""))
+            self.assertEqual(errors, [])
+            browser.close()
+
     def test_node_backed_summary_keeps_protocols_separate_and_updates_automatically(self):
         payload = self._focus_payload()
         payload["adapter_meta"]["secondary_metrics"] = [
@@ -460,6 +511,14 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
             self.assertIn("Calls", table.inner_text())
             self.assertNotIn("$", table.inner_text())
             self.assertIn("+20.0", table.inner_text())
+            self.assertIn("+20.0 pp", page.locator(".decision-summary").inner_text())
+            page.evaluate("""() => {
+                LT.getNodeMap().get("A2").budget = "GPU";
+                LT.getNodeMap().get("A1").budget = "CPU";
+                LT.renderTreeTab();
+            }""")
+            self.assertIn("Unverified", page.locator(".decision-summary").inner_text())
+            self.assertNotIn("+20.0 pp", page.locator(".decision-summary").inner_text())
             page.click('[data-board-panel="tests"]')
             self.assertIn("Run B1", table.inner_text())
             self.assertNotIn("Run A1", table.inner_text())
@@ -1829,7 +1888,9 @@ class TestFrontendBrowserRegressions(unittest.TestCase):
                         page.wait_for_selector('.branch-card.is-human[data-branch-id="br_merge"]')
                         exec_txt = page.locator("#exec-decision-strip").inner_text()
                         self.assertIn("Share of tasks passing hidden unit tests", exec_txt)
-                        self.assertIn("Cost $2.10", exec_txt)
+                        cost = page.locator("#exec-decision-strip .decision-stat").filter(has_text="Cost")
+                        self.assertEqual(cost.locator("span").inner_text(), "Cost")
+                        self.assertEqual(cost.locator("strong").inner_text(), "$2.10")
                         self.assertIn("+50.0 pp", exec_txt)
                         self.assertIn("Glossary (1)", exec_txt)
                         merge_card = page.locator('.branch-card.is-human[data-branch-id="br_merge"]')
