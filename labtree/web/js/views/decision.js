@@ -197,19 +197,25 @@
     const points = [...new Set([priced.includes(focus) ? focus : ref, ref, ...priced])];
     const title = L(`${metricLabel(quality)} 越上越高 · ${metricLabel(resource)} 越左越省`,
       `${metricLabel(quality)} ↑ higher · ${metricLabel(resource)} ← lower`);
+    const hasFocus = priced.includes(focus);
+    const minDist = p => priced.reduce((best, q) => q === p ? best : Math.min(best, Math.hypot(x(p) - x(q), y(p) - y(q))), Infinity);
+    const pickRing = hasFocus ? `<circle cx="${x(focus)}" cy="${y(focus)}" r="${Math.max(6.2, Math.min(8.2, minDist(focus) * 0.72)).toFixed(1)}" class="plot-pick-ring" aria-hidden="true"/>` : "";
     return `<figure class="decision-pareto">
       <figcaption>${esc(title)}<span>${L("虚线为基线", "Dashed lines mark baseline")}</span></figcaption>
       <svg viewBox="0 0 320 132" role="group" aria-label="${esc(title)}">
         <rect x="4" y="4" width="${bx-4}" height="${by-4}" fill="var(--emerald-bg)"/>
         <path d="M4 4V128H316" stroke="var(--border-strong)" fill="none"/>
         <path d="M4 ${by}H316M${bx} 4V128" stroke="var(--text-2)" stroke-dasharray="3 4"/>
+        ${pickRing}
         ${points.map(p => {
           const name = String(p.id);
           const short = name.length <= 8 ? name : `${name.slice(0,3)}…${name.slice(-3)}`;
           const tip = [name, p.label !== name && p.label, quality.display(p.item), resource.display(p.item)].filter(Boolean).join(" · ");
+          const dotR = p === focus ? 4.4 : p === ref ? 3.6 : 3.2;
+          const haloR = Math.max(dotR + 1.4, Math.min(8.2, minDist(p) * 0.48));
           return `<g transform="translate(${x(p)} ${y(p)})" data-plot-id="${esc(p.id)}" role="button" tabindex="0"
               class="${p === focus ? "is-pick" : p === ref ? "is-base" : ""}" aria-label="${esc(tip)}">
-            <title>${esc(tip)}</title><circle r="9" class="plot-halo"/><circle r="${p === focus ? 5 : 3.7}"/>
+            <title>${esc(tip)}</title><circle r="${haloR.toFixed(1)}" class="plot-halo"/><circle r="${dotR}" class="plot-dot"/>
           </g>${place(p,short + (p.missing ? "*" : ""))}`;
         }).reverse().join("")}
       </svg>
@@ -381,12 +387,12 @@
       const method = changeFacts(n, control, ctx.board).text;
       return `<tr class="${n === focus ? "is-focus" : ""}" data-compare-id="${esc(n.id)}">
         <th scope="row">${chart.badges(n, tag)}${nodeLink(n)}</th>
-        <td class="board-copy">${esc(method)}</td>
         ${columns.map(m => savingsMetric(m, ctx.board) && (!check?.comparable || reviewNote) ? `<td>${L("待核","Unverified")}</td>`
           : `<td>${esc(m.display(n))}${chart.bar(n,m)}</td>`).join("")}
         <td title="${esc(desc)}" class="${delta && !cautious ? tone(metric, val, ref) : ""}">${delta
           ? esc(formatDelta(metric, val, ref)) + (desc ? " *" : "")
           : blocked ? L("不可比", "Blocked") : "—"}</td>
+        <td class="board-copy">${esc(method)}</td>
       </tr>`;
     };
     return `<div class="decision-table-head">
@@ -396,9 +402,9 @@
       </div>
       <div class="decision-scroll"><table class="decision-table with-method${ctx.board.automatic && ui.decisionSummary ? " board-comparison" : ""}">
         <thead><tr><th scope="col">${L("方案", "Approach")}</th>
-          <th scope="col">${control ? L("相对基线改了什么", "Change from baseline") : L("具体做法", "Method")}</th>
           ${columns.map(m => `<th scope="col" title="${esc(m.description || m.label)}">${esc(metricLabel(m))} ${direction(m)}</th>`).join("")}
           <th scope="col">Δ ${esc(metricLabel(metric))}</th>
+          <th scope="col" class="board-copy-head">${control ? L("相对基线改了什么", "Change from baseline") : L("具体做法", "Method")}</th>
         </tr></thead>
         <tbody>${list.map(row).join("")}</tbody>
       </table></div>
@@ -837,11 +843,11 @@
       const cmp = pair(n);
       return `<tr class="${n === pick ? "is-focus" : ""}" data-panel-run="${esc(n.id)}" data-compare-id="${esc(n.id)}">
         <th scope="row">${chart.badges(n, n === pick ? L("推荐", "Pick") : "")}${nodeLink(n, label(n))}</th>
-        <td class="board-copy">${esc(method(n))}</td>
         <td>${valid(n) ? `${esc(tally(n))}/${esc(count(n))} · ${pct(n)}` : "—"}${chart.bar(n, quality)}</td>
         <td class="${cmp && !cmp.caution ? tone({higher_is_better:true},rate(n),rate(ref)) : ""}"
           title="${esc(cmp?.caution || "")}">${cmp ? esc(cmp.change) + (cmp.caution ? " *" : "") : n === ref ? "—" : L("待核", "Verify")}</td>
         ${showResource ? `<td>${esc(value(n))}${chart.bar(n, cost)}</td><td class="${cmp && isNum(amount(n)) && isNum(amount(ref)) ? tone(resource, amount(n), amount(ref)) : ""}">${esc(resourceDelta(n, cmp))}</td>` : ""}
+        <td class="board-copy">${esc(method(n))}</td>
       </tr>`;
     };
     const sources = panel.report ? boardSource(panel.report, L("查看原报告", "Source report")) : "";
@@ -877,9 +883,10 @@
       <div class="board-sort">${keys.map(([key,title]) => `<button type="button" data-board-sort="${key}" aria-pressed="${order===key}">${esc(title)}</button>`).join("")}</div>
     </div>
     <div class="decision-scroll"><table class="decision-table board-table board-comparison">
-      <thead><tr><th>${L("方案", "Approach")}</th><th>${L("相对基线改了什么", "Change from baseline")}</th>
+      <thead><tr><th>${L("方案", "Approach")}</th>
       <th>${L("通过次数与通过率", "Passes and rate")}</th><th>${L("变化（百分点）", "Change (pp)")}</th>
-      ${showResource ? `<th>${esc(name)}</th><th>${reported ? L("云费变化", "Cost change") : L("相对变化", "Relative change")}</th>` : ""}</tr></thead>
+      ${showResource ? `<th>${esc(name)}</th><th>${reported ? L("云费变化", "Cost change") : L("相对变化", "Relative change")}</th>` : ""}
+      <th class="board-copy-head">${L("相对基线改了什么", "Change from baseline")}</th></tr></thead>
       <tbody>${items.map(row).join("")}</tbody>
     </table></div>
     ${panel.note ? `<p class="decision-caption">${esc(panel.note)}</p>` : ""}`;
@@ -1003,15 +1010,17 @@
         <div class="board-sort">${ordering.map(([id, name]) => `<button type="button" data-board-sort="${id}" aria-pressed="${id===sort}">${name}</button>`).join("")}</div>
       </div>
       <div class="decision-scroll"><table class="decision-table board-table">
-        <thead><tr><th>${L("方案", "Approach")}</th><th>${L("相对基线改了什么", "Change from baseline")}</th>
+        <thead><tr><th>${L("方案", "Approach")}</th>
           <th>${score === "clean" ? L("按时通过率", "On-time rate") : L("综合通过率", "Pass rate")}</th>
           <th>${L("变化（百分点）", "Change (pp)")}</th>
-          <th>${L("每轮谷时云费", "Off-peak / round")}</th><th>${L("费用变化", "Cost change")}</th></tr></thead>
+          <th>${L("每轮谷时云费", "Off-peak / round")}</th><th>${L("费用变化", "Cost change")}</th>
+          <th class="board-copy-head">${L("相对基线改了什么", "Change from baseline")}</th></tr></thead>
         <tbody>${sorted.map(r => `<tr class="${r===pick ? "is-focus" : ""}" data-compare-id="${esc(r.id)}">
-          <th scope="row">${chart.badges(r,r===pick ? L("推荐","Pick") : "")}${label(r)}</th><td class="board-copy">${esc(r.method || methods?.[r.id] || L("改动未记录", "Not recorded"))}</td>
+          <th scope="row">${chart.badges(r,r===pick ? L("推荐","Pick") : "")}${label(r)}</th>
           <td class="${top && eligible(r) && r[score] === top[score] ? "board-top" : ""}" title="${r[score]}/${trials}${isNum(r[score === "clean" ? "clean_sd" : "sd"]) ? " · SD " + r[score === "clean" ? "clean_sd" : "sd"] + "%" : ""}">${rate(r)}${chart.bar(r,quality)}</td>
           <td class="${eligible(r) ? tone(quality,r[score],base[score]) : ""}">${r===base ? "—" : eligible(r) ? pointChange(r[score],base[score],trials) : L("待核","Unverified")}</td>
           <td>${price(r)}${chart.bar(r,cost)}</td><td class="${eligible(r) ? tone(cost,r.cost,base.cost) : ""}">${r===base ? "—" : eligible(r) ? costDelta(r) : L("待核","Unverified")}</td>
+          <td class="board-copy">${esc(r.method || methods?.[r.id] || L("改动未记录", "Not recorded"))}</td>
         </tr>`).join("")}</tbody>
       </table></div>
       <p class="decision-caption">${rows.some(r => r.missing) ? L("* 有缺账，费用为下界。", "* Incomplete bill, cost is a lower bound. ") : ""}${L("分差按未取整的通过次数计算。","Changes use unrounded counts.")}</p>

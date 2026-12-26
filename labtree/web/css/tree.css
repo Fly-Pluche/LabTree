@@ -1493,12 +1493,13 @@ a.report-chip:hover { border-color: var(--sky); }
 }
 .decision-pareto .is-base { fill: var(--pill-queue-text); }
 .decision-pareto .is-pick, .decision-pareto .is-pick + text { fill: var(--pill-run-text); }
-.decision-pareto .plot-halo { fill: transparent; pointer-events: none; }
-.decision-pareto .is-pick .plot-halo { fill: var(--sky-bg); stroke: var(--sky); }
-.decision-pareto g:is(:hover,:focus-visible) .plot-halo { stroke: var(--text-strong); stroke-width: 2; }
+.decision-pareto .plot-dot { stroke: var(--bg-elev); stroke-width: 1.4px; }
+.decision-pareto .plot-halo { fill: transparent; stroke: transparent; pointer-events: all; }
+.decision-pareto .plot-pick-ring { fill: var(--sky-bg); stroke: var(--sky); stroke-width: 1.25px; pointer-events: none; }
+.decision-pareto g:is(:hover,:focus-visible) .plot-halo { stroke: var(--text-strong); stroke-width: 1.75px; }
 @media (prefers-reduced-motion: no-preference) {
-  .decision-pareto .is-pick .plot-halo { animation: decision-pulse 2s ease-out 2; }
-  @keyframes decision-pulse { 50% { stroke-opacity: .3; r: 11px; } }
+  .decision-pareto .plot-pick-ring { animation: decision-pulse 2s ease-out 2; }
+  @keyframes decision-pulse { 50% { stroke-opacity: .35; } }
 }
 .exec-strip .is-gain { color: var(--pill-done-text); }
 .exec-strip .is-cost { color: var(--pill-fail-text); }
@@ -1671,7 +1672,8 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
 .board-sort button[aria-pressed="true"] { background: var(--sky-bg); color: var(--pill-run-text); }
 .board-table td, .board-table th { padding: 9px 12px; }
 .board-table th:first-child { min-width: 145px; }
-.board-table th:nth-child(2), .with-method th:nth-child(2), .decision-table .board-copy { text-align: left; }
+.board-table th.board-copy-head, .with-method th.board-copy-head, .decision-table .board-copy { text-align: left; }
+.board-effects .board-table th:nth-child(2) { text-align: left; }
 .decision-table .board-copy { white-space: normal; min-width: 240px; max-width: 380px; color: var(--text-body); }
 .with-method th:first-child { min-width: 155px; max-width: 220px; }
 .board-table .board-top { font-weight: 700; color: var(--pill-done-text); }
@@ -1726,9 +1728,15 @@ h1 .decision-link, .decision-table .decision-link, .decision-path li .decision-l
   .decision-scope, .decision-title > span { font-size: 12px; }
   .decision-lead { margin-bottom: 14px; }
   .board-progress { gap: 4px 0; }
-  .decision-scroll { scrollbar-color: var(--text-2) var(--bg-elev); }
+  .decision-scroll {
+    scrollbar-color: var(--text-2) var(--bg-elev);
+    background:
+      linear-gradient(90deg, var(--card) 30%, transparent) left center / 24px 100% no-repeat local,
+      linear-gradient(270deg, var(--card) 30%, transparent) right center / 24px 100% no-repeat local,
+      radial-gradient(farthest-side at 100% 50%, rgba(15, 23, 42, 0.22), transparent) right center / 12px 100% no-repeat scroll;
+  }
   .decision-table td, .decision-table th { padding: 9px; }
-  .decision-table th:first-child { min-width: 125px; max-width: 152px; }
+  .decision-table th:first-child { min-width: 118px; max-width: 146px; word-break: keep-all; }
   .board-sort { margin-left: 0; }
   .board-sort button { padding-inline: 5px; }
   .decision-table .board-copy { min-width: 170px; }

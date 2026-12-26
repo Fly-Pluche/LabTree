@@ -103,6 +103,20 @@
       try { localStorage.setItem("labtree_lang", ui.lang); } catch {}
     }
     document.documentElement.lang = ui.lang === "en" ? "en" : "zh-CN";
+    if (!ui.payload) {
+      setLabel("tab-btn-overview", L("接手必读", "Overview"));
+      setLabel("tab-btn-tree", L("实验分支树", "Branch Tree"));
+      setLabel("tab-btn-compare", L("实验工作台", "Experiments"));
+      setLabel("tab-btn-ops", L("远端队列 & 墓地", "Queues & Graveyard"));
+      setLabel("btn-mode-human", L("决策", "Human"));
+      setLabel("btn-mode-harness", "Harness");
+      const freshEl = $("freshness-chip");
+      if (freshEl && freshEl.textContent === "Not synced") freshEl.textContent = L("未同步", "Not synced");
+      const refLbl = $("refresh-label");
+      if (refLbl && refLbl.textContent === "Sync") refLbl.textContent = L("同步", "Sync");
+      const titleEl = $("app-title");
+      if (titleEl && titleEl.textContent === "Experiment Cockpit") titleEl.textContent = L("实验分支作战台", "Experiment Cockpit");
+    }
     setLabel("btn-lang-label", L("Switch to English", "Switch to Chinese"));
     updateThemeLabel();
     setLabel("btn-top-new-branch", L("新建", "New"));

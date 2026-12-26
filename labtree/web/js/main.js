@@ -482,21 +482,39 @@
     const shortName = p => headerLabel(p.project, headerLabel(p.slug, "LabTree"));
     const name = p => esc(headerLabel(p.title, shortName(p)));
     const dot = '<span class="hub-live-dot" aria-hidden="true"></span>';
+    const isExampleProject = (p) => {
+      const slug = String(p?.slug || "").toLowerCase();
+      const title = String(p?.title || "").toLowerCase();
+      const dir = String(p?.data_dir || "").replace(/\\/g, "/").toLowerCase();
+      return /(?:^|[-_])(example|template|demo)(?:$|[-_])/.test(slug)
+        || dir.includes("/examples/")
+        || /\b(example|template)\b/.test(title);
+    };
+    const renderItem = (p) => {
+      const selected = p.slug === ui.activeProjectSlug;
+      const live = p.running_queues > 0;
+      return `<button type="button" class="hub-project-item" role="option" aria-selected="${selected}" data-switch-project="${esc(p.slug)}">
+        ${live ? dot : '<span class="hub-idle-dot"></span>'}
+        <span>${name(p)}<small class="mono">${esc(p.slug)} · rev ${esc(p.rev ?? "—")}${live ? ` · ${esc(p.running_queues)} ${L("运行中", "live")}` : ""}</small></span>
+        ${selected ? LT.ico("check") : ""}
+      </button>`;
+    };
+    const realProjects = ui.projects.filter(p => !isExampleProject(p));
+    const exampleProjects = ui.projects.filter(isExampleProject);
+    const menuItemsHtml = (realProjects.length && exampleProjects.length)
+      ? `<div class="hub-group-label" role="presentation">${L("研究项目", "Projects")}</div>
+         ${realProjects.map(renderItem).join("")}
+         <div class="hub-group-sep" role="separator"></div>
+         <div class="hub-group-label" role="presentation">${L("示例与模板", "Examples & Templates")}</div>
+         ${exampleProjects.map(renderItem).join("")}`
+      : ui.projects.map(renderItem).join("");
     hub.innerHTML = `
       <button id="btn-hub-switcher" type="button" aria-haspopup="listbox" aria-controls="hub-switcher-menu" aria-expanded="${ui.hubMenuOpen}" title="${name(active)}">
         ${active.running_queues > 0 ? dot : ""}<span class="hub-name lt-lbl">${name(active)}</span><span class="hub-name lt-short">${esc(shortName(active))}</span>
         ${ui.projects.length > 1 ? `<span class="tab-count mono">${ui.projects.length}</span>` : ""}${LT.ico("chevron-right", "hub-chevron")}
       </button>
       <div id="hub-switcher-menu" role="listbox" aria-label="${L("切换项目", "Switch project")}" ${ui.hubMenuOpen ? "" : "hidden"}>
-        ${ui.projects.map(p => {
-          const selected = p.slug === ui.activeProjectSlug;
-          const live = p.running_queues > 0;
-          return `<button type="button" class="hub-project-item" role="option" aria-selected="${selected}" data-switch-project="${esc(p.slug)}">
-            ${live ? dot : '<span class="hub-idle-dot"></span>'}
-            <span>${name(p)}<small class="mono">${esc(p.slug)} · rev ${esc(p.rev ?? "—")}${live ? ` · ${esc(p.running_queues)} ${L("运行中", "live")}` : ""}</small></span>
-            ${selected ? LT.ico("check") : ""}
-          </button>`;
-        }).join("")}
+        ${menuItemsHtml}
       </div>`;
     if (focused) {
       const item = [...hub.querySelectorAll("[role=option]")].find(el => el.dataset.switchProject === focused.dataset.switchProject);
@@ -1239,5 +1257,12 @@
   }).observe(topbar);
   initTheme();
   initAutoSync();
+  try {
+    const savedLang = localStorage.getItem("labtree_lang");
+    const preLang = (savedLang === "en" || savedLang === "zh")
+      ? savedLang
+      : ((navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en");
+    if (preLang === "zh") applyLang("zh", false);
+  } catch {}
   loadState();
 })(window.LT);
