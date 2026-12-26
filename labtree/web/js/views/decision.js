@@ -853,7 +853,8 @@
     const reason = !pick || !ref ? L("原方案或基线缺少有效结果", "Pick or baseline unavailable")
       : reviewReason(pick) || reviewReason(ref) || (vs && !diff &&
         (checkControl(pick, ref).blockers[0]?.split(/[（(]/)[0] || L("评测条件不同", "Different protocols")));
-    const note = reason ? `<p class="decision-warning">${esc(reason)} · ${L("仅列记录值，暂不比较", "Recorded values only")}</p>`
+    const hasRecordedHint = /记录值|recorded values/i.test(String(reason || ""));
+    const note = reason ? `<p class="decision-warning">${esc(reason)}${hasRecordedHint ? "" : ` · ${L("仅列记录值，暂不比较", "Recorded values only")}`}</p>`
       : `<p class="board-takeaway">${esc(panel.takeaway)}</p>`;
     return `${boardNav(panels)}
     <div class="decision-lead" aria-live="polite">

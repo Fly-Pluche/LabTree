@@ -163,9 +163,9 @@ window.LT = window.LT || {};
     if (rawDiffSec < -45) return "";
     const diffSec = Math.max(0, rawDiffSec);
     if (diffSec < 45) return LT.L("刚刚", "Just now");
-    if (diffSec < 3600) return LT.L(`${Math.floor(diffSec / 60)}m 前`, `${Math.floor(diffSec / 60)}m ago`);
-    if (diffSec < 86400) return LT.L(`${Math.floor(diffSec / 3600)}h 前`, `${Math.floor(diffSec / 3600)}h ago`);
-    return LT.L(`${Math.floor(diffSec / 86400)}d 前`, `${Math.floor(diffSec / 86400)}d ago`);
+    if (diffSec < 3600) return LT.L(`${Math.floor(diffSec / 60)} 分钟前`, `${Math.floor(diffSec / 60)}m ago`);
+    if (diffSec < 86400) return LT.L(`${Math.floor(diffSec / 3600)} 小时前`, `${Math.floor(diffSec / 3600)}h ago`);
+    return LT.L(`${Math.floor(diffSec / 86400)} 天前`, `${Math.floor(diffSec / 86400)}d ago`);
   }
 
   function fmtVerifiedTime(isoStr) {

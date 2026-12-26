@@ -266,10 +266,23 @@
       "已撤回": "Withdrawn",
       "已作废": "Invalidated",
     };
+    const enToZh = {
+      Running: "运行中",
+      Completed: "已完成",
+      Done: "已完成",
+      Blocked: "已阻断",
+      Failed: "失败",
+      Paused: "已暂停",
+      Queued: "排队中",
+      Planned: "计划中",
+      Stopped: "已停止",
+      Withdrawn: "已撤回",
+      Invalidated: "已作废",
+    };
     if (node && node.outcome_badge && node.outcome_badge.text) {
       const tone = node.outcome_badge.tone || "muted";
       const rawTxt = node.outcome_badge.text;
-      const text = isEn() ? (zhToEn[rawTxt] || rawTxt) : rawTxt;
+      const text = isEn() ? (zhToEn[rawTxt] || rawTxt) : (enToZh[rawTxt] || rawTxt);
       return { text, cls: `pill-${tone}` };
     }
     const st = node && node.status;
@@ -282,7 +295,15 @@
   }
 
   function formatBranchChanges(b) {
-    return (b && (b.changes || b.key_change)) || "";
+    const raw = b && (b.changes || b.key_change);
+    if (!raw) return "";
+    if (Array.isArray(raw)) return raw.map((x) => String(x || "").trim()).filter(Boolean).join(" · ");
+    const s = String(raw).trim();
+    if (s.startsWith("['") && s.endsWith("']")) {
+      const parts = s.slice(2, -2).split(/',\s*'/).map((x) => x.replace(/\\'/g, "'").trim()).filter(Boolean);
+      if (parts.length) return parts.join(" · ");
+    }
+    return s;
   }
 
   const FINDING_TAG_RE = /^(?:【([^】]{1,16})】|\[([^\]:]{1,16})\])\s*(.+)$/;
