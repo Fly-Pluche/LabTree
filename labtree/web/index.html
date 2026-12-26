@@ -31,16 +31,16 @@
 
   <nav class="nav-tabs" role="tablist" aria-label="Primary Views">
     <button type="button" class="nav-tab" data-tab="overview" role="tab" aria-selected="false" id="tab-btn-overview" style="display:none;">
-      🧭 Overview
+      <span data-ico="compass"></span><span class="lt-lbl">Overview</span>
     </button>
     <button type="button" class="nav-tab active" data-tab="tree" role="tab" aria-selected="true" id="tab-btn-tree">
-      🌳 Branch Tree
+      <span data-ico="git-branch"></span><span class="lt-lbl">Branch Tree</span>
     </button>
     <button type="button" class="nav-tab" data-tab="compare" role="tab" aria-selected="false" id="tab-btn-compare">
-      🧪 Experiments
+      <span data-ico="flask"></span><span class="lt-lbl">Experiments</span>
     </button>
     <button type="button" class="nav-tab" data-tab="ops" role="tab" aria-selected="false" id="tab-btn-ops">
-      <span id="tab-label-ops">🖥️ Queues &amp; Graveyard</span>
+      <span data-ico="server"></span><span class="lt-lbl" id="tab-label-ops">Queues &amp; Graveyard</span>
       <span class="tab-ghost-dot" id="ops-ghost-dot" style="display:none;" title="Unadopted runs or queues detected"></span>
       <span class="tab-count mono" id="ops-count-badge">0</span>
     </button>
@@ -48,61 +48,61 @@
 
   <div class="toolbar">
     <div class="view-mode-seg" id="view-mode-seg" role="group" aria-label="View Mode">
-      <button type="button" class="vm-btn active" id="btn-mode-human" data-view-mode="human" aria-pressed="true" title="Human Decision View (v)">👤 Human</button>
-      <button type="button" class="vm-btn" id="btn-mode-harness" data-view-mode="harness" aria-pressed="false" title="Harness Inspector View (v)">🤖 Harness</button>
+      <button type="button" class="vm-btn active" id="btn-mode-human" data-view-mode="human" aria-pressed="true" title="Human Decision View (v)"><span data-ico="user"></span><span class="lt-lbl">Human</span></button>
+      <button type="button" class="vm-btn" id="btn-mode-harness" data-view-mode="harness" aria-pressed="false" title="Harness Inspector View (v)"><span data-ico="cpu"></span><span class="lt-lbl">Harness</span></button>
     </div>
     <button type="button" class="btn btn-ghost sessions-pill" id="btn-sessions" title="Active sessions & handoffs" style="display:none;">
-      <span>👥</span>
+      <span data-ico="users"></span>
       <span id="sessions-pill-text">0 Active</span>
       <span class="stale-dot" id="sessions-stale-dot" style="display:none;" title="Stale session heartbeat"></span>
     </button>
     <span class="freshness mono" id="freshness-chip">Not synced</span>
     <button class="btn btn-ghost" id="btn-refresh" type="button">
-      <span id="refresh-icon">🔄</span>
+      <span id="refresh-icon" data-ico="refresh"></span>
       <span id="refresh-label">Sync</span>
     </button>
     <button class="btn btn-ghost btn-ro-toggle" id="btn-toggle-edit-mode" data-toggle-edit-mode="1" type="button" aria-pressed="false" title="Unlock edit controls">🔒 Read-Only</button>
-    <button class="btn btn-primary" id="btn-top-new-branch" type="button" title="New experiment branch (n)">+ New</button>
+    <button class="btn btn-primary" id="btn-top-new-branch" type="button" title="New experiment branch (n)"><span data-ico="plus"></span><span class="lt-lbl">New</span></button>
 
     <div class="tools-menu-wrap" id="tools-menu-wrap">
-      <button class="btn btn-ghost btn-icon" id="btn-tools-menu" type="button" aria-haspopup="menu" aria-expanded="false" title="Tools & Settings">⋯</button>
+      <button class="btn btn-ghost btn-icon" id="btn-tools-menu" type="button" aria-haspopup="menu" aria-expanded="false" title="Tools & Settings"><span data-ico="more"></span></button>
       <div class="tools-dropdown" id="tools-dropdown-menu" role="menu" aria-hidden="true">
         <button type="button" class="tools-item" id="btn-memory" role="menuitem">
-          <span class="tools-item-label">🧠 Memory &amp; Reflect</span>
+          <span class="tools-item-label"><span data-ico="brain"></span><span class="lt-lbl">Memory &amp; Reflect</span></span>
           <kbd class="kbd-key">m</kbd>
         </button>
         <button type="button" class="tools-item" id="btn-copy-brief" role="menuitem">
-          <span class="tools-item-label">📋 Research Brief</span>
+          <span class="tools-item-label"><span data-ico="file-text"></span><span class="lt-lbl">Research Brief</span></span>
           <kbd class="kbd-key">c</kbd>
         </button>
         <button type="button" class="tools-item" id="btn-glossary" role="menuitem" style="display:none;">
-          <span class="tools-item-label">📖 Glossary</span>
+          <span class="tools-item-label"><span data-ico="book"></span><span class="lt-lbl">Glossary</span></span>
           <kbd class="kbd-key">g</kbd>
         </button>
         <button type="button" class="tools-item" id="btn-highlights" role="menuitem">
-          <span class="tools-item-label"><span class="hl-btn-label">★ Starred Focus</span> <span class="hl-count-badge mono" id="hl-count-badge" style="display:none;">0</span></span>
+          <span class="tools-item-label"><span data-ico="star"></span><span class="hl-btn-label">Starred Focus</span> <span class="hl-count-badge mono" id="hl-count-badge" style="display:none;">0</span></span>
           <kbd class="kbd-key">h</kbd>
         </button>
         <button type="button" class="tools-item" id="btn-sessions-menu" role="menuitem">
-          <span class="tools-item-label">👥 Sessions &amp; Handoffs</span>
+          <span class="tools-item-label"><span data-ico="users"></span><span class="lt-lbl">Sessions &amp; Handoffs</span></span>
         </button>
         <button type="button" class="tools-item" id="btn-export" role="menuitem">
-          <span class="tools-item-label">⬇️ Export Offline HTML</span>
+          <span class="tools-item-label"><span data-ico="download"></span><span class="lt-lbl">Export Offline HTML</span></span>
         </button>
         <div class="tools-sep"></div>
         <button type="button" class="tools-item" id="btn-auto-sync" role="menuitem">
-          <span class="tools-item-label" id="btn-auto-sync-label">⚡ Auto-Sync: ON</span>
+          <span class="tools-item-label" id="btn-auto-sync-label"><span data-ico="zap"></span><span class="lt-lbl">Auto-Sync: ON</span></span>
         </button>
         <button type="button" class="tools-item" id="btn-theme" role="menuitem">
-          <span class="tools-item-label" id="btn-theme-label">☀️ Light Theme</span>
+          <span class="tools-item-label" id="btn-theme-label">Light Theme</span>
           <kbd class="kbd-key">t</kbd>
         </button>
         <button type="button" class="tools-item" id="btn-lang" role="menuitem">
-          <span class="tools-item-label" id="btn-lang-label">🌐 切换中文</span>
+          <span class="tools-item-label" id="btn-lang-label"><span data-ico="globe"></span><span class="lt-lbl">Switch to Chinese</span></span>
           <kbd class="kbd-key">l</kbd>
         </button>
         <button type="button" class="tools-item" id="btn-shortcuts" role="menuitem">
-          <span class="tools-item-label">⌨️ Keyboard Shortcuts</span>
+          <span class="tools-item-label"><span data-ico="keyboard"></span><span class="lt-lbl">Keyboard Shortcuts</span></span>
           <kbd class="kbd-key">?</kbd>
         </button>
       </div>
@@ -251,7 +251,7 @@
 <div class="kbd-modal-backdrop" id="kbd-modal-backdrop" aria-hidden="true">
   <div class="kbd-modal" role="dialog" aria-modal="true" aria-label="Keyboard Shortcuts">
     <div class="kbd-modal-head">
-      <span id="kbd-modal-title">⌨️ Keyboard Shortcuts</span>
+      <span id="kbd-modal-title"><span data-ico="keyboard"></span><span class="lt-lbl">Keyboard Shortcuts</span></span>
       <button type="button" class="drawer-close" id="kbd-modal-close" title="Close (Esc)">×</button>
     </div>
     <div class="kbd-grid" id="kbd-modal-grid"></div>
@@ -263,7 +263,7 @@
   <div class="rich-modal brief-modal" role="dialog" aria-modal="true" aria-label="Research Brief Preview">
     <div class="kbd-modal-head">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span id="brief-modal-title">📋 One-Page Research Brief</span>
+        <span id="brief-modal-title"><span data-ico="file-text"></span><span class="lt-lbl">One-Page Research Brief</span></span>
         <span class="pill pill-muted mono" id="brief-meta-badge">≤500 tokens</span>
       </div>
       <button type="button" class="drawer-close" id="brief-modal-close" title="Close (Esc)">×</button>
@@ -273,7 +273,7 @@
       <pre class="brief-pre mono" id="brief-preview-text"></pre>
     </div>
     <div class="rich-modal-foot">
-      <button type="button" class="btn btn-primary" id="btn-brief-modal-copy">📋 Copy to Clipboard</button>
+      <button type="button" class="btn btn-primary" id="btn-brief-modal-copy"><span data-ico="file-text"></span><span class="lt-lbl">Copy to Clipboard</span></button>
       <button type="button" class="btn btn-ghost" id="btn-brief-modal-done">Close</button>
     </div>
   </div>
@@ -284,7 +284,7 @@
   <div class="rich-modal glossary-modal" role="dialog" aria-modal="true" aria-label="Project Glossary">
     <div class="kbd-modal-head">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span id="glossary-modal-title">📖 Project Glossary &amp; Terms</span>
+        <span id="glossary-modal-title"><span data-ico="book"></span><span class="lt-lbl">Project Glossary &amp; Terms</span></span>
         <span class="pill pill-muted mono" id="glossary-count-badge">0</span>
       </div>
       <button type="button" class="drawer-close" id="glossary-modal-close" title="Close (Esc)">×</button>
@@ -305,7 +305,7 @@
   <div class="rich-modal directive-modal" role="dialog" aria-modal="true" aria-label="Leave Human Directive">
     <div class="kbd-modal-head">
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-        <span id="directive-modal-title">💬 Leave Human Directive</span>
+        <span id="directive-modal-title"><span data-ico="message"></span><span class="lt-lbl">Leave Human Directive</span></span>
         <span class="pill pill-muted mono" id="directive-target-badge">project</span>
       </div>
       <button type="button" class="drawer-close" id="directive-modal-close" title="Close (Esc)">×</button>

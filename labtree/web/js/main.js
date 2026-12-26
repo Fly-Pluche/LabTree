@@ -36,6 +36,37 @@
   }
 
   /* ---------- Header & Global Error ---------- */
+  // Older adapters can decorate their own labels or only supply Chinese text.
+  function headerLabel(value, fallback) {
+    const text = String(value || "").replace(/[\p{Extended_Pictographic}\uFE0F\u200D]/gu, "").trim();
+    return !text || (LT.isEn() && /\p{Script=Han}/u.test(text)) ? fallback : text;
+  }
+
+  function labelTab(tab, label, compact) {
+    const button = $("tab-btn-" + tab);
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    LT.setLabel(button.id, label);
+    let short = button.querySelector(".lt-short");
+    if (!short) {
+      short = document.createElement("span");
+      short.className = "lt-short";
+      button.querySelector(".lt-lbl").after(short);
+    }
+    short.textContent = compact;
+  }
+
+  function syncRefreshLabel() {
+    const configured = getMeta().refresh_button_label;
+    const normal = configured === DEFAULT_META.refresh_button_label ? L("同步", configured)
+      : headerLabel(configured, L("同步", "Sync"));
+    const label = ui.refreshing ? L("拉取中…", "Refreshing…") : normal;
+    $("refresh-icon").classList.toggle("spin", ui.refreshing);
+    $("refresh-label").textContent = label;
+    $("btn-refresh").title = label;
+    $("btn-refresh").setAttribute("aria-label", label);
+  }
+
   function renderHeader() {
     const meta = getMeta();
     const st = (ui.payload && ui.payload.state) || {};
@@ -49,23 +80,21 @@
     const hasStaleSession = activeSessions.some((s) => s.is_stale);
 
     const displayTitle = meta.title || st.title || meta.project || st.project || "Experiment Cockpit";
-    $("app-title").textContent = displayTitle;
+    $("app-title").textContent = headerLabel(displayTitle, headerLabel(meta.project, "LabTree"));
+    $("app-title").title = displayTitle;
     document.title = displayTitle;
     syncViewModeUi();
     syncReadOnlyBodyClass();
     renderHub();
 
-    const ovBtn = $("tab-btn-overview");
     const human = LT.isHumanMode();
-    if (ovBtn) {
-      ovBtn.style.display = hasOverview() ? "inline-flex" : "none";
-      ovBtn.textContent = human && meta.tab_labels.overview === DEFAULT_META.tab_labels.overview
-        ? L("🧭 项目背景", DEFAULT_META.tab_labels.overview) : meta.tab_labels.overview || DEFAULT_META.tab_labels.overview;
-    }
-    $("tab-btn-tree").textContent = human && meta.tab_labels.tree === DEFAULT_META.tab_labels.tree
-      ? L("🌳 方案与分支", "🌳 Results & Tree") : meta.tab_labels.tree || DEFAULT_META.tab_labels.tree;
-    $("tab-btn-compare").textContent = meta.tab_labels.compare || DEFAULT_META.tab_labels.compare;
-    $("tab-label-ops").textContent = meta.tab_labels.ops || DEFAULT_META.tab_labels.ops;
+    $("tab-btn-overview").style.display = hasOverview() ? "inline-flex" : "none";
+    const tabs = meta.tab_labels;
+    const title = (key, fallback) => tabs[key] === DEFAULT_META.tab_labels[key] ? fallback : headerLabel(tabs[key], fallback);
+    labelTab("overview", title("overview", human ? L("项目背景", "Onboarding") : L("接手必读", "Onboarding")), L("背景", "Intro"));
+    labelTab("tree", title("tree", human ? L("方案与分支", "Results & Tree") : L("实验分支树", "Branch Tree")), L("分支", "Tree"));
+    labelTab("compare", L("实验工作台", "Experiments"), L("工作台", "Runs"));
+    labelTab("ops", title("ops", L("队列与归档", "Ops & Graveyard")), L("队列", "Ops"));
 
     const glossBtn = $("btn-glossary");
     if (glossBtn) glossBtn.style.display = getGlossary().length > 0 ? "flex" : "none";
@@ -75,7 +104,7 @@
       const hlTotal = getHighlightedBranches().length + getHighlightedNodes().length + getTextHighlights().length;
       hlBtn.classList.toggle("has-hl", hlTotal > 0);
       const lblEl = hlBtn.querySelector(".hl-btn-label");
-      if (lblEl) lblEl.textContent = L("★ 重点收藏", "★ Starred Focus");
+      if (lblEl) lblEl.textContent = L("重点收藏", "Starred Focus");
       if (hlBadge) {
         hlBadge.style.display = hlTotal > 0 ? "inline-flex" : "none";
         hlBadge.textContent = String(hlTotal);
@@ -84,15 +113,14 @@
     const langBtn = $("btn-lang");
     if (langBtn) langBtn.style.display = meta.hide_lang_toggle ? "none" : "flex";
 
-    if (!ui.refreshing) {
-      $("refresh-label").textContent = meta.refresh_button_label || L("同步", "Sync");
-    }
+    syncRefreshLabel();
 
     const sessPill = $("btn-sessions");
     if (sessPill) {
       sessPill.style.display = activeSessions.length > 0 ? "inline-flex" : "none";
     }
     $("sessions-pill-text").textContent = L(`${activeSessions.length} 活跃会话`, `${activeSessions.length} Active`);
+    sessPill?.setAttribute("aria-label", $("sessions-pill-text").textContent);
     $("sessions-stale-dot").style.display = hasStaleSession ? "inline-block" : "none";
 
     const topNewBtn = $("btn-top-new-branch");
@@ -102,7 +130,8 @@
     if (ui.staticMode) {
       staticPill.style.display = "inline-flex";
       const expAt = ui.payload && ui.payload.exported_at ? fmtClock(ui.payload.exported_at) : "";
-      staticPill.textContent = expAt ? L(`静态快照 · ${expAt}`, `Snapshot · ${expAt}`) : L("静态快照", "Snapshot");
+      staticPill.title = expAt ? L(`静态快照 · ${expAt}`, `Snapshot · ${expAt}`) : L("静态快照", "Snapshot");
+      staticPill.innerHTML = `<span class="lt-lbl">${esc(staticPill.title)}</span><span class="lt-short">${L("快照", "Snapshot")}</span>`;
       $("btn-refresh").disabled = true;
       $("btn-export").style.display = "none";
     } else {
@@ -123,7 +152,8 @@
     }
 
     const fresh = $("freshness-chip");
-    fresh.className = "freshness mono";
+    fresh.className = "freshness";
+    fresh.title = "";
     if (live && live.fetched_at) {
       const ageMin = (Date.now() - Date.parse(live.fetched_at)) / 60000;
       fresh.textContent = fmtRelative(live.fetched_at);
@@ -313,13 +343,15 @@
     if (btnH) {
       btnH.classList.toggle("active", human);
       btnH.setAttribute("aria-pressed", String(human));
-      btnH.textContent = L("👤 决策", "👤 Human");
+      LT.setLabel(btnH.id, L("决策", "Human"));
+      btnH.setAttribute("aria-label", L("决策", "Human"));
       btnH.title = L("人类极简决策视图（快捷键 v）", "Human Decision View (v)");
     }
     if (btnA) {
       btnA.classList.toggle("active", !human);
       btnA.setAttribute("aria-pressed", String(!human));
-      btnA.textContent = L("🤖 Harness", "🤖 Harness");
+      LT.setLabel(btnA.id, "Harness");
+      btnA.setAttribute("aria-label", "Harness");
       btnA.title = L("Harness 完整调试与记忆视图（快捷键 v）", "Harness Inspector View (v)");
     }
     if ($("kbd-modal-backdrop") && $("kbd-modal-backdrop").classList.contains("open") && LT.renderShortcutsGrid) {
@@ -391,7 +423,9 @@
     document.body.classList.toggle("is-readonly-ui", locked);
     const btn = $("btn-toggle-edit-mode");
     btn.style.display = ui.staticMode ? "none" : "inline-flex";
-    btn.textContent = locked ? L("🔒 只读", "🔒 Read-Only") : L("✏️ 编辑", "✏️ Edit");
+    const label = locked ? L("🔒 只读", "🔒 Read-Only") : L("编辑", "Edit");
+    btn.innerHTML = LT.ico(locked ? "lock" : "edit") + `<span class="lt-lbl">${esc(label)}</span>`;
+    btn.setAttribute("aria-label", label);
     btn.setAttribute("aria-pressed", String(!locked));
     btn.classList.toggle("is-edit-unlocked", !locked);
     btn.title = locked ? L("点击解锁手动编辑控件", "Click to unlock manual edit controls")
@@ -441,12 +475,13 @@
     hubSignature = signature;
     const focused = hub.contains(document.activeElement) ? document.activeElement : null;
     const active = ui.projects.find(p => p.slug === ui.activeProjectSlug) || { slug: ui.activeProjectSlug };
-    const name = p => esc(p.title || p.project || p.slug || document.title);
+    const shortName = p => headerLabel(p.project, headerLabel(p.slug, "LabTree"));
+    const name = p => esc(headerLabel(p.title, shortName(p)));
     const dot = '<span class="hub-live-dot" aria-hidden="true"></span>';
     hub.innerHTML = `
       <button id="btn-hub-switcher" type="button" aria-haspopup="listbox" aria-controls="hub-switcher-menu" aria-expanded="${ui.hubMenuOpen}" title="${name(active)}">
-        ${active.running_queues > 0 ? dot : ""}<span class="hub-name">${name(active)}</span>
-        ${ui.projects.length > 1 ? `<span class="tab-count mono">${ui.projects.length}</span>` : ""} ▾
+        ${active.running_queues > 0 ? dot : ""}<span class="hub-name lt-lbl">${name(active)}</span><span class="hub-name lt-short">${esc(shortName(active))}</span>
+        ${ui.projects.length > 1 ? `<span class="tab-count mono">${ui.projects.length}</span>` : ""}${LT.ico("chevron-right", "hub-chevron")}
       </button>
       <div id="hub-switcher-menu" role="listbox" aria-label="${L("切换项目", "Switch project")}" ${ui.hubMenuOpen ? "" : "hidden"}>
         ${ui.projects.map(p => {
@@ -455,7 +490,7 @@
           return `<button type="button" class="hub-project-item" role="option" aria-selected="${selected}" data-switch-project="${esc(p.slug)}">
             ${live ? dot : '<span class="hub-idle-dot"></span>'}
             <span>${name(p)}<small class="mono">${esc(p.slug)} · rev ${esc(p.rev ?? "—")}${live ? ` · ${esc(p.running_queues)} ${L("运行中", "live")}` : ""}</small></span>
-            ${selected ? "✓" : ""}
+            ${selected ? LT.ico("check") : ""}
           </button>`;
         }).join("")}
       </div>`;
@@ -509,13 +544,7 @@
   function resetRefreshButton() {
     ui.refreshing = false;
     if ($("btn-refresh")) $("btn-refresh").disabled = ui.staticMode;
-    if ($("refresh-icon")) {
-      $("refresh-icon").className = "";
-      $("refresh-icon").textContent = "🔄";
-    }
-    if ($("refresh-label")) {
-      $("refresh-label").textContent = getMeta().refresh_button_label || DEFAULT_META.refresh_button_label;
-    }
+    syncRefreshLabel();
   }
 
   async function switchProject(slug) {
@@ -643,9 +672,7 @@
     ui.refreshing = true;
     ui.dismissedError = null;
     $("btn-refresh").disabled = true;
-    $("refresh-icon").className = "spin";
-    $("refresh-icon").textContent = "⟳";
-    $("refresh-label").textContent = L("拉取中...", "Refreshing...");
+    syncRefreshLabel();
 
     try {
       const headers = { "X-LabTree-Request": "1" };
@@ -789,7 +816,7 @@
   function syncDirectiveModalLabels() {
     const bd = $("directive-modal-backdrop");
     if (!bd) return;
-    $("directive-modal-title").textContent = L("💬 下达人类批示（直达下一轮 Harness）", "💬 Leave Human Directive");
+    LT.setLabel("directive-modal-title", L("下达人类批示（直达下一轮 Harness）", "Leave Human Directive"));
     const labels = {
       approve: L("👍 批准推进", "👍 Approve"),
       park: L("⏸ 暂缓搁置", "⏸ Park"),
@@ -878,6 +905,7 @@
   if ($("btn-tools-menu")) {
     $("btn-tools-menu").addEventListener("click", (e) => {
       e.stopPropagation();
+      closeHub();
       const dd = $("tools-dropdown-menu");
       const open = dd && !dd.classList.contains("open");
       if (dd) { dd.classList.toggle("open", open); dd.setAttribute("aria-hidden", open ? "false" : "true"); }
@@ -1184,6 +1212,19 @@
     closeToolsMenu,
   });
 
+  document.querySelectorAll("[data-ico]").forEach(slot => {
+    slot.innerHTML = LT.ico(slot.dataset.ico);
+  });
+  // Tool drawers replace their heading when an asynchronous request completes.
+  // Watch only the heading's direct children, never the drawer or run content.
+  const toolIcons = { sessions: "users", memory: "brain", highlights: "star" };
+  const heading = $("drawer-title-row");
+  new MutationObserver(() => {
+    const icon = toolIcons[ui.drawerMode];
+    const title = heading.firstElementChild;
+    if (!icon || !title || title.querySelector("svg")) return;
+    title.innerHTML = LT.ico(icon) + " " + esc(headerLabel(title.textContent, ""));
+  }).observe(heading, { childList: true });
   LT.initViewModeFromUrlAndStorage();
   syncViewModeUi();
   LT.initEditModeFromUrlAndStorage();

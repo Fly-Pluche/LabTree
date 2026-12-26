@@ -4,6 +4,50 @@
 
   const { L, NODE_STATUS_META, activeCaveats, esc, getBeliefs, getBranchMap, getBranches, getMeta, getNodeMap, getNodes, getNorthStar, isEn, isNum, nodeStatusLabel, ui } = LT;
 
+  // Fixed stroke paths keep icons available in the single-file offline export.
+  const iconPaths = {
+    compass: "M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM11 5 9 9l-4 2 2-4Z",
+    "git-branch": "M3 2v8m2 2a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm10-8a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm-2 2c0 5-8 1-8 6",
+    flask: "M5.5 1.5h5M6 2v4l-4 6.5Q1 14.5 3.5 14.5h9Q15 14.5 14 12.5L10 6V2M4.5 9h7",
+    server: "M2 2h12v4.5H2zM2 9.5h12V14H2zM4.5 4.3h.2m-.2 7.4h.2",
+    user: "M11 4.5a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM2.5 14c0-6 11-6 11 0",
+    cpu: "M3 3h10v10H3zM6 6h4v4H6zM6 1v2m4-2v2M6 13v2m4-2v2M1 6h2m-2 4h2m10-4h2m-2 4h2",
+    refresh: "M14.5 2v4h-4M14 6a6.3 6.3 0 0 0-11-2m-1.5 10v-4h4M2 10a6.3 6.3 0 0 0 11 2",
+    users: "M8 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0ZM1 14c0-6 9-6 9 0m.5-11.5c3.5 0 3.5 5 0 5m1.5 2.7q3 .5 3 3.8",
+    brain: "M8 4c0-4-5-3-5 .5Q0 6 2 9q-1 3 2 3.5C4 16 8 15 8 12V4c0-4 5-3 5 .5Q16 6 14 9q1 3-2 3.5C12 16 8 15 8 12M3 4.5l1.5 1M13 4.5l-1.5 1M5 10q3 0 3-3 0 3 3 3",
+    "file-text": "M3 1.5h6L13 5.5v9H3zM9 2v4h4M6 8.5h4M6 11.5h3",
+    book: "M8 4Q5 2 1 3v10q4-1 7 1 3-2 7-1V3Q11 2 8 4v10",
+    star: "M8 1l2.2 4.5 4.8.7-3.5 3.4.8 4.9L8 12.2l-4.3 2.3.8-4.9L1 6.2l4.8-.7Z",
+    download: "M8 1v9m-4-4 4 4 4-4M2 11v3h12v-3",
+    zap: "M9 1 2 9h5l-1 6 8-9H9Z",
+    sun: "M11 8a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM8 1v1m0 12v1M1 8h1m12 0h1M3 3l1 1m8 8 1 1M3 13l1-1m8-8 1-1",
+    moon: "M14.5 9A6.5 6.5 0 0 1 7 1.5 6.6 6.6 0 1 0 14.5 9Z",
+    globe: "M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM1 8h14M8 1q-6 7 0 14 6-7 0-14Z",
+    keyboard: "M1 3h14v10H1zM4 6h.1M8 6h.1M12 6h.1M4 8.5h.1M8 8.5h.1M12 8.5h.1M6 11h4",
+    check: "M2.5 8 6 11.5 13.5 4",
+    alert: "M8 1.5 15 14H1ZM8 6v3m0 2.5v.1",
+    pause: "M5 3v10m6-10v10",
+    ban: "M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM3 3l10 10",
+    target: "M15 8a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-3.5 0a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0ZM8 8h.1",
+    search: "M12 6.8a5.3 5.3 0 1 1-10.6 0 5.3 5.3 0 1 1 10.6 0ZM11 11l3.5 3.5",
+    wrench: "M14 3 11 6 9.5 4.5l3-3A4 4 0 0 0 7 6.7L2 12a1.5 1.5 0 0 0 2 2l5.3-5A4 4 0 0 0 14 3Z",
+    spark: "M6 2q0 6 5 6-5 0-5 6 0-6-5-6 5 0 5-6ZM13 1v4m-2-2h4",
+    external: "M9 2h5v5m0-5L7 9M6 3H2v11h11v-4",
+    "chevron-right": "M6 3l5 5-5 5",
+    sliders: "M2 5h3m3 0h6M2 11h6m3 0h3M8 5a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0Zm3 6a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0Z",
+    message: "M2 2h12v9H7l-5 3ZM5 5.5h6M5 8h4",
+    more: "M3 8h.2M8 8h.2M13 8h.2",
+    lock: "M3 7h10v7H3ZM5 7V4a3 3 0 0 1 6 0v3M8 10v1",
+    edit: "M2 11 11.5 1.5l3 3L5 14H2ZM10 3l3 3",
+    plus: "M8 2v12M2 8h12",
+  };
+
+  function ico(name, extraClass = "") {
+    if (!Object.hasOwn(iconPaths, name)) return "";
+    return `<svg class="lt-ico${extraClass ? " " + esc(extraClass) : ""}" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${iconPaths[name]}"/></svg>`;
+  }
+  LT.ico = ico;
+
   function plainName(n) {
     if (!n) return "";
     return n.plain_name || n.short_label || n.title || n.id;

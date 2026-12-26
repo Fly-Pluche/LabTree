@@ -1,29 +1,29 @@
 :root {
-  --bg: #0b0f17;
-  --bg-elev: #111827;
-  --card: #151e2f;
-  --card-hover: #1a253b;
-  --card-active: #1d2b45;
-  --surface-3: #1e293b;
-  --border: rgba(148, 163, 184, 0.14);
-  --border-strong: rgba(148, 163, 184, 0.28);
-  --text: #f1f5f9;
-  --text-2: #94a3b8;
-  --text-3: #64748b;
+  --bg: #0a0c10;
+  --bg-elev: #11141b;
+  --card: #151922;
+  --card-hover: #1c222e;
+  --card-active: #212938;
+  --surface-3: #232b3a;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --text: #eef1f6;
+  --text-2: #9ca7ba;
+  --text-3: #8e99ac;
 
-  --sky: #38bdf8;
-  --sky-bg: rgba(56, 189, 248, 0.11);
-  --sky-border: rgba(56, 189, 248, 0.38);
+  --sky: #73c5eb;
+  --sky-bg: rgba(90, 181, 226, 0.11);
+  --sky-border: rgba(90, 181, 226, 0.36);
 
-  --amber: #f59e0b;
+  --amber: #f3bb67;
   --amber-bg: rgba(245, 158, 11, 0.11);
   --amber-border: rgba(245, 158, 11, 0.36);
 
-  --emerald: #34d399;
+  --emerald: #5bd4ac;
   --emerald-bg: rgba(52, 211, 153, 0.10);
   --emerald-border: rgba(52, 211, 153, 0.30);
 
-  --indigo: #818cf8;
+  --indigo: #a7aff2;
   --indigo-bg: rgba(129, 140, 248, 0.11);
   --indigo-border: rgba(129, 140, 248, 0.36);
 
@@ -31,7 +31,7 @@
   --slate-bg: rgba(148, 163, 184, 0.10);
   --slate-border: rgba(148, 163, 184, 0.28);
 
-  --rose: #fb7185;
+  --rose: #ff8d94;
   --rose-bg: rgba(251, 113, 133, 0.10);
   --rose-border: rgba(251, 113, 133, 0.34);
 
@@ -39,77 +39,77 @@
   --tree-line-p0: rgba(245, 158, 11, 0.78);
   --tree-line-run: rgba(56, 189, 248, 0.76);
 
-  --topbar-bg: rgba(11, 15, 23, 0.90);
-  --nav-bg: #0f1624;
-  --nav-active: #1d2a40;
+  --topbar-bg: #101319;
+  --nav-bg: #191e27;
+  --nav-active: #2a3342;
   --nav-active-text: #f8fafc;
   --text-strong: #f8fafc;
-  --text-body: #cbd5e1;
-  --surface-sub: rgba(11, 15, 23, 0.48);
-  --surface-sub-strong: rgba(11, 15, 23, 0.68);
-  --drawer-bg: #0f1624;
-  --drawer-head-bg: rgba(17, 24, 39, 0.94);
-  --input-bg: #0b101b;
-  --log-bg: #090d14;
-  --tooltip-bg: rgba(15, 23, 42, 0.96);
-  --toast-bg: #1e293b;
-  --hero-bg: linear-gradient(135deg, rgba(21, 30, 47, 0.92), rgba(15, 23, 38, 0.96));
-  --card-run-bg: linear-gradient(180deg, rgba(22, 33, 52, 0.98), rgba(17, 24, 39, 0.98));
-  --card-soft-bg: rgba(17, 24, 39, 0.72);
+  --text-body: #c6cedb;
+  --surface-sub: rgba(10, 12, 16, 0.48);
+  --surface-sub-strong: rgba(10, 12, 16, 0.68);
+  --drawer-bg: #11141b;
+  --drawer-head-bg: #151922;
+  --input-bg: #0e1117;
+  --log-bg: #0a0c10;
+  --tooltip-bg: #1c222e;
+  --toast-bg: #212938;
+  --hero-bg: var(--card);
+  --card-run-bg: var(--card);
+  --card-soft-bg: var(--bg-elev);
   --scatter-grid: rgba(148, 163, 184, 0.10);
   --scatter-grid-x: rgba(148, 163, 184, 0.08);
   --scatter-label: #e2e8f0;
-  --scatter-stroke: #0b0f17;
-  --pill-run-text: #7dd3fc;
-  --pill-queue-text: #fcd34d;
-  --pill-done-text: #6ee7b7;
-  --pill-plan-text: #c7d2fe;
-  --pill-pause-text: #cbd5e1;
-  --pill-fail-text: #fda4af;
-  --pill-p0-text: #fde68a;
+  --scatter-stroke: var(--bg);
+  --pill-run-text: #8bd3f4;
+  --pill-queue-text: #f7ca82;
+  --pill-done-text: #78dfbe;
+  --pill-plan-text: #bfc6ff;
+  --pill-pause-text: #c6cedb;
+  --pill-fail-text: #ffa5aa;
+  --pill-p0-text: #fbd391;
 
   --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --radius: 12px;
-  --radius-sm: 7px;
-  --shadow-card: 0 4px 18px rgba(0, 0, 0, 0.24);
-  --shadow-drawer: -14px 0 40px rgba(0, 0, 0, 0.58);
+  --radius: 10px;
+  --radius-sm: 6px;
+  --shadow-card: 0 2px 6px rgba(0, 0, 0, 0.14);
+  --shadow-drawer: -10px 0 32px rgba(0, 0, 0, 0.36);
 }
 
 :root[data-theme="light"] {
-  --bg: #f4f6fa;
+  --bg: #f5f6f8;
   --bg-elev: #ffffff;
-  --card: #f8fafc;
-  --card-hover: #f1f5f9;
-  --card-active: #e2e8f0;
-  --surface-3: #e2e8f0;
-  --border: rgba(15, 23, 42, 0.10);
-  --border-strong: rgba(15, 23, 42, 0.20);
-  --text: #0f172a;
-  --text-2: #475569;
-  --text-3: #64748b;
+  --card: #ffffff;
+  --card-hover: #f3f5f8;
+  --card-active: #e8eff8;
+  --surface-3: #edf0f4;
+  --border: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --text: #171d28;
+  --text-2: #414e61;
+  --text-3: #505d70;
 
-  --sky: #0284c7;
+  --sky: #005d89;
   --sky-bg: rgba(2, 132, 199, 0.10);
   --sky-border: rgba(2, 132, 199, 0.34);
 
-  --amber: #d97706;
+  --amber: #874203;
   --amber-bg: rgba(217, 119, 6, 0.10);
   --amber-border: rgba(217, 119, 6, 0.32);
 
-  --emerald: #059669;
+  --emerald: #00634b;
   --emerald-bg: rgba(5, 150, 105, 0.10);
   --emerald-border: rgba(5, 150, 105, 0.30);
 
-  --indigo: #4f46e5;
+  --indigo: #4944a5;
   --indigo-bg: rgba(79, 70, 229, 0.09);
   --indigo-border: rgba(79, 70, 229, 0.30);
 
-  --slate: #475569;
+  --slate: #414e61;
   --slate-bg: rgba(71, 85, 105, 0.09);
   --slate-border: rgba(71, 85, 105, 0.24);
 
-  --rose: #e11d48;
+  --rose: #ab2144;
   --rose-bg: rgba(225, 29, 72, 0.08);
   --rose-border: rgba(225, 29, 72, 0.28);
 
@@ -117,12 +117,12 @@
   --tree-line-p0: rgba(217, 119, 6, 0.78);
   --tree-line-run: rgba(2, 132, 199, 0.76);
 
-  --topbar-bg: rgba(255, 255, 255, 0.90);
-  --nav-bg: #eef2f7;
+  --topbar-bg: #ffffff;
+  --nav-bg: #eef1f5;
   --nav-active: #ffffff;
   --nav-active-text: #0f172a;
   --text-strong: #0f172a;
-  --text-body: #334155;
+  --text-body: #2d3748;
   --surface-sub: rgba(241, 245, 249, 0.85);
   --surface-sub-strong: #f8fafc;
   --drawer-bg: #ffffff;
@@ -138,15 +138,15 @@
   --scatter-grid-x: rgba(15, 23, 42, 0.06);
   --scatter-label: #0f172a;
   --scatter-stroke: #ffffff;
-  --pill-run-text: #0369a1;
-  --pill-queue-text: #b45309;
-  --pill-done-text: #047857;
-  --pill-plan-text: #4338ca;
+  --pill-run-text: #005782;
+  --pill-queue-text: #803e07;
+  --pill-done-text: #005e44;
+  --pill-plan-text: #393790;
   --pill-pause-text: #334155;
-  --pill-fail-text: #be123c;
-  --pill-p0-text: #b45309;
+  --pill-fail-text: #a51339;
+  --pill-p0-text: #7b3900;
 
-  --shadow-card: 0 2px 10px rgba(15, 23, 42, 0.06);
-  --shadow-drawer: -12px 0 36px rgba(15, 23, 42, 0.14);
+  --shadow-card: 0 2px 6px rgba(15, 23, 42, 0.045);
+  --shadow-drawer: -10px 0 30px rgba(15, 23, 42, 0.12);
 }
 

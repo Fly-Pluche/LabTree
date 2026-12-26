@@ -84,6 +84,17 @@
     grid.innerHTML = rows.map(([lbl, keys]) => `<div class="kbd-row"><span>${esc(lbl)}</span><span>${keys}</span></div>`).join("");
   }
 
+  function setLabel(id, text) {
+    const label = $(id)?.querySelector(".lt-lbl");
+    if (label) label.textContent = text;
+  }
+
+  function updateThemeLabel() {
+    const light = ui.theme === "light";
+    const text = light ? L("深色研究主题", "Dark Research Theme") : L("浅色论文主题", "Light Paper Theme");
+    $("btn-theme-label").innerHTML = LT.ico(light ? "moon" : "sun") + esc(text);
+  }
+
   function applyLang(lang, persist = true) {
     ui.lang = lang === "en" ? "en" : "zh";
     LT.syncReadOnlyBodyClass();
@@ -92,60 +103,32 @@
       try { localStorage.setItem("labtree_lang", ui.lang); } catch {}
     }
     document.documentElement.lang = ui.lang === "en" ? "en" : "zh-CN";
-    const langLbl = $("btn-lang-label");
-    if (langLbl) langLbl.textContent = ui.lang === "en" ? "🌐 Switch to Chinese" : "🌐 Switch to English";
-    const themeLbl = $("btn-theme-label");
-    if (themeLbl) {
-      themeLbl.textContent = ui.theme === "light"
-        ? L("🌙 深色研究主题", "🌙 Dark Research Theme")
-        : L("☀️ 浅色论文主题", "☀️ Light Paper Theme");
-    }
-    const topNew = $("btn-top-new-branch");
-    if (topNew) topNew.textContent = L("+ 新建", "+ New");
-    const memBtn = $("btn-memory");
-    if (memBtn) {
-      const sp = memBtn.querySelector(".tools-item-label");
-      if (sp) sp.textContent = L("🧠 记忆与体检", "🧠 Memory & Reflect");
-    }
-    const copyBtn = $("btn-copy-brief");
-    if (copyBtn) {
-      const sp = copyBtn.querySelector(".tools-item-label");
-      if (sp) sp.textContent = L("📋 研究交接简报", "📋 Research Brief");
-    }
-    const glossBtn = $("btn-glossary");
-    if (glossBtn) {
-      const sp = glossBtn.querySelector(".tools-item-label");
-      if (sp) sp.textContent = L("📖 术语词典", "📖 Glossary");
-    }
-    const sessMenuBtn = $("btn-sessions-menu");
-    if (sessMenuBtn) {
-      const sp = sessMenuBtn.querySelector(".tools-item-label");
-      if (sp) sp.textContent = L("👥 会话认领与交接", "👥 Sessions & Handoffs");
-    }
-    const expBtn = $("btn-export");
-    if (expBtn) {
-      const sp = expBtn.querySelector(".tools-item-label");
-      if (sp) sp.textContent = L("⬇️ 导出离线 HTML", "⬇️ Export Offline HTML");
-    }
+    setLabel("btn-lang-label", L("Switch to English", "Switch to Chinese"));
+    updateThemeLabel();
+    setLabel("btn-top-new-branch", L("新建", "New"));
+    $("btn-top-new-branch").title = L("新建实验分支 (n)", "New experiment branch (n)");
+    $("btn-sessions").title = L("活跃会话与交接", "Active sessions & handoffs");
+    $("btn-tools-menu").title = L("工具与设置", "Tools & Settings");
+    $("btn-tools-menu").setAttribute("aria-label", $("btn-tools-menu").title);
+    $("view-mode-seg").setAttribute("aria-label", L("视图模式", "View Mode"));
+    document.querySelector(".nav-tabs").setAttribute("aria-label", L("主要视图", "Primary Views"));
+    setLabel("btn-memory", L("记忆与体检", "Memory & Reflect"));
+    setLabel("btn-copy-brief", L("研究交接简报", "Research Brief"));
+    setLabel("btn-glossary", L("术语词典", "Glossary"));
+    setLabel("btn-sessions-menu", L("会话认领与交接", "Sessions & Handoffs"));
+    setLabel("btn-export", L("导出离线 HTML", "Export Offline HTML"));
     updateAutoSyncLabel();
-    const kbdBtn = $("btn-shortcuts");
-    if (kbdBtn) {
-      const sp = kbdBtn.querySelector(".tools-item-label");
-      if (sp) sp.textContent = L("⌨️ 键盘快捷键", "⌨️ Keyboard Shortcuts");
-    }
-    const kbdTitle = $("kbd-modal-title");
-    if (kbdTitle) kbdTitle.textContent = L("⌨️ 键盘快捷键", "⌨️ Keyboard Shortcuts");
+    const shortcuts = L("键盘快捷键", "Keyboard Shortcuts");
+    setLabel("btn-shortcuts", shortcuts);
+    setLabel("kbd-modal-title", shortcuts);
     renderShortcutsGrid();
-    const bTitle = $("brief-modal-title");
-    if (bTitle) bTitle.textContent = L("📋 一页研究交接简报", "📋 One-Page Research Brief");
+    setLabel("brief-modal-title", L("一页研究交接简报", "One-Page Research Brief"));
     const bHint = $("brief-modal-hint");
     if (bHint) bHint.textContent = L("可直接粘贴给新接手研究者、评审同事或下一轮 Agent 会话，同步主问题、基线、分支、关键信念与墓地红线。", "Paste directly into a coding agent session, review thread, or collaborator handoff to sync P0 goals, branches, beliefs, and Graveyard warnings.");
-    const bCopy = $("btn-brief-modal-copy");
-    if (bCopy) bCopy.textContent = L("📋 一键复制到剪贴板", "📋 Copy to Clipboard");
+    setLabel("btn-brief-modal-copy", L("一键复制到剪贴板", "Copy to Clipboard"));
     const bDone = $("btn-brief-modal-done");
     if (bDone) bDone.textContent = L("关闭", "Close");
-    const gTitle = $("glossary-modal-title");
-    if (gTitle) gTitle.textContent = L("📖 项目术语与代号词典", "📖 Project Glossary & Terms");
+    setLabel("glossary-modal-title", L("项目术语与代号词典", "Project Glossary & Terms"));
     const gSearch = $("glossary-search-input");
     if (gSearch) gSearch.placeholder = L("搜索术语、代号或缩写...", "Search terms, aliases, or definitions...");
     const bSearch = $("branch-search-input");
@@ -175,12 +158,9 @@
   function updateAutoSyncLabel() {
     const btn = $("btn-auto-sync");
     if (btn) btn.style.display = ui.staticMode ? "none" : "flex";
-    const lbl = $("btn-auto-sync-label");
-    if (lbl) {
-      lbl.textContent = ui.autoSync
-        ? L("⚡ 自动同步：开（5s / 切回前台）", "⚡ Auto-Sync: ON (5s / Focus)")
-        : L("⚡ 自动同步：关", "⚡ Auto-Sync: OFF");
-    }
+    setLabel("btn-auto-sync-label", ui.autoSync
+      ? L("自动同步：开（5s / 切回前台）", "Auto-Sync: ON (5s / Focus)")
+      : L("自动同步：关", "Auto-Sync: OFF"));
   }
 
   function initAutoSync() {
@@ -198,13 +178,14 @@
 
   function applyTheme(theme, persist = true) {
     ui.theme = theme === "light" ? "light" : "dark";
-    document.documentElement.setAttribute("data-theme", ui.theme);
-    const lbl = $("btn-theme-label");
-    if (lbl) {
-      lbl.textContent = ui.theme === "light"
-        ? L("🌙 深色研究主题", "🌙 Dark Research Theme")
-        : L("☀️ 浅色论文主题", "☀️ Light Paper Theme");
-    }
+    const root = document.documentElement;
+    // Resolve the palette in one frame. Inherited text transitions otherwise
+    // leave light text on the new white background (and vice versa).
+    root.classList.add("changing-theme");
+    root.setAttribute("data-theme", ui.theme);
+    void getComputedStyle(document.body).color;
+    root.classList.remove("changing-theme");
+    updateThemeLabel();
     if (persist) {
       try { localStorage.setItem("labtree_theme", ui.theme); } catch {}
     }
@@ -294,7 +275,7 @@
     branchStatusLabel,
     initLangFromPayload,
     renderShortcutsGrid,
-    applyLang,
+    setLabel, applyLang,
     updateAutoSyncLabel,
     initAutoSync,
     initTheme,
