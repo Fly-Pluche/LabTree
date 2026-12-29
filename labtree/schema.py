@@ -832,8 +832,11 @@ def normalize_belief_record(belief: dict[str, Any], default_stamp: str) -> dict[
 
 
 def branch_parents(branch: dict[str, Any]) -> list[str]:
+    if not isinstance(branch, dict):
+        return []
     primary = branch.get("parent_id")
-    parents = branch.get("parent_ids") or []
+    raw_parents = branch.get("parent_ids")
+    parents = raw_parents if isinstance(raw_parents, list) else []
     return list(dict.fromkeys(p.strip() for p in [primary, *parents] if isinstance(p, str) and p.strip()))
 
 

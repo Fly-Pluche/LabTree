@@ -14,8 +14,18 @@ import unittest
 from pathlib import Path
 
 from labtree.doctor import diagnose
+from labtree.handoff_audit import compute_handoff_audit
 from labtree.mcp_server import LabTreeMCPServer, run_mcp_stdio
-from labtree.schema import normalize_state, would_create_cycle
+from labtree.memory_diagnostics import (
+    compute_branch_completeness,
+    compute_diagnostics,
+    compute_north_star_drift,
+    compute_orthogonal_coverage,
+    compute_preflight_warnings,
+    compute_weight_decay_items,
+    resolve_exploration_axes,
+)
+from labtree.schema import branch_parents, normalize_state, would_create_cycle
 from labtree.store import (
     CockpitStore,
     ConflictError,
@@ -410,6 +420,73 @@ class TestFuzzAndConcurrency(unittest.TestCase):
         rc_dup = run_mcp_stdio(self.tmp, in_stream=io.BytesIO(dup_lsp), out_stream=out_dup)
         self.assertEqual(rc_dup, 0)
         self.assertIn("-32700", out_dup.getvalue().decode("utf-8"))
+
+    # ── 5. Malformed direct-SDK diagnostics & handoff inputs ───────────────────
+
+    def test_malformed_direct_diagnostics_degrade_safely(self) -> None:
+        cases = [
+            ({"branches": [{"id": "b1"}], "beliefs": [{"status": "refuted", "branch_ids": 123}]}, [], [], None),
+            ("bad", ["bad"], ["bad"], "bad"),
+            (None, None, None, None),
+            (
+                {
+                    "branches": 123,
+                    "beliefs": "bad",
+                    "north_star": "bad",
+                    "overview": "bad",
+                    "exploration_axes": 999,
+                },
+                123,
+                "bad",
+                456,
+            ),
+            (
+                {
+                    "branches": [
+                        {
+                            "id": "b1",
+                            "status": "completed",
+                            "priority": "P0",
+                            "parent_ids": 123,
+                            "node_ids": 456,
+                            "axes": 789,
+                            "findings": 123,
+                            "required_materials": 123,
+                            "preflight": {"checked_traps": 123, "warnings": 456},
+                        }
+                    ],
+                    "beliefs": [
+                        {
+                            "id": "bel1",
+                            "status": "refuted",
+                            "branch_ids": 123,
+                            "supporting_nodes": 456,
+                            "contradicting_nodes": "bad",
+                            "tags": 789,
+                        }
+                    ],
+                    "overview": {"sections": "bad", "decision_matrix": {"rows": 123}},
+                },
+                [{"id": "n1", "status": "completed", "metrics": "bad"}],
+                [{"session_id": "s1", "status": "active", "ttl_sec": "bad"}],
+                {"primary_metric": "bad", "small_sample_threshold": "bad"},
+            ),
+        ]
+        for idx, (st, nd, ss, mt) in enumerate(cases):
+            with self.subTest(case=idx):
+                diag = compute_diagnostics(st, nd, ss, mt)  # type: ignore[arg-type]
+                self.assertIn("coverage", diag)
+                self.assertIn("momentum", diag)
+                self.assertIn("handoff", diag)
+                self.assertIsInstance(resolve_exploration_axes(st), list)  # type: ignore[arg-type]
+                self.assertIsInstance(compute_orthogonal_coverage(st), dict)  # type: ignore[arg-type]
+                self.assertIsInstance(compute_preflight_warnings(st, nd), list)  # type: ignore[arg-type]
+                self.assertIsInstance(compute_weight_decay_items(st, nd, ss), list)  # type: ignore[arg-type]
+                self.assertIsInstance(compute_branch_completeness(st, nd), list)  # type: ignore[arg-type]
+                self.assertIsInstance(compute_north_star_drift(st, nd), list)  # type: ignore[arg-type]
+                self.assertIsInstance(compute_handoff_audit(st, nd, mt), dict)  # type: ignore[arg-type]
+        self.assertEqual(branch_parents("bad"), [])  # type: ignore[arg-type]
+        self.assertEqual(branch_parents({"parent_ids": 123}), [])
 
 
 if __name__ == "__main__":

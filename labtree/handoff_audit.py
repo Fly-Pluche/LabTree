@@ -150,9 +150,41 @@ def _branch_timestamp(branch: dict[str, Any]) -> tuple[float | None, str | None]
     return None, None
 
 
+def _safe_int(val: Any, default: int = 0) -> int:
+    if isinstance(val, bool):
+        return default
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        try:
+            return int(val)
+        except ValueError:
+            return default
+    return default
+
+
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _dict_list(val: Any) -> list[dict[str, Any]]:
+    return [x for x in val if isinstance(x, dict)] if isinstance(val, list) else []
+
+
+def _raw_list(val: Any) -> list[Any]:
+    return val if isinstance(val, list) else []
+
+
+def _str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x) for x in val if x is not None and not isinstance(x, (dict, list))]
+
+
 def compute_metric_spec(meta: dict[str, Any] | None, state: dict[str, Any]) -> dict[str, Any]:
     """Build explicit metric specification & identify missing metric definitions."""
-    m = meta if isinstance(meta, dict) else {}
+    state = _as_dict(state)
+    m = _as_dict(meta)
     pm = m.get("primary_metric") if isinstance(m.get("primary_metric"), dict) else {}
     secs = m.get("secondary_metrics") if isinstance(m.get("secondary_metrics"), list) else []
 
@@ -204,7 +236,7 @@ def compute_metric_spec(meta: dict[str, Any] | None, state: dict[str, Any]) -> d
             "denominator_label": denom_label,
             "eval_method": eval_method,
             "budget_note": budget_note,
-            "small_sample_threshold": int(m.get("small_sample_threshold") or 0),
+            "small_sample_threshold": _safe_int(m.get("small_sample_threshold"), 0),
         },
         "secondary": sec_specs,
         "baseline_id": str(ns.get("baseline_id") or "").strip(),
@@ -219,17 +251,20 @@ def compute_node_comparability_map(
     meta: dict[str, Any] | None,
 ) -> dict[str, dict[str, Any]]:
     """Compute canonical comparability envelope for every node (zero fabrication)."""
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    m = _as_dict(meta)
+    branches = _dict_list(state.get("branches"))
     branch_by_node: dict[str, dict[str, Any]] = {}
     for br in branches:
-        for nid in br.get("node_ids") or []:
-            branch_by_node.setdefault(str(nid), br)
+        for nid in _str_list(br.get("node_ids")):
+            branch_by_node.setdefault(nid, br)
 
-    pm = (meta or {}).get("primary_metric") if isinstance((meta or {}).get("primary_metric"), dict) else {}
+    pm = m.get("primary_metric") if isinstance(m.get("primary_metric"), dict) else {}
     kind = str(pm.get("kind") or ("scalar" if pm.get("key") and not pm.get("denominator_key") else "ratio")).strip().lower()
     den_k = str(pm.get("denominator_key") or "total")
     comp_k = str(pm.get("completed_key") or "completed")
-    small_thresh = int((meta or {}).get("small_sample_threshold") or 0)
+    small_thresh = _safe_int(m.get("small_sample_threshold"), 0)
 
     cohorts_in_project = {
         str(n.get("cohort")).strip()
@@ -655,11 +690,15 @@ def compute_freshness_and_conflicts(
     comp_map: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Detect stale summaries, subsequent new evidence, and overview/branch/node conflicts."""
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    meta = _as_dict(meta)
+    comp_map = _as_dict(comp_map)
     ov = state.get("overview") if isinstance(state.get("overview"), dict) else {}
     charter = ov.get("charter") if isinstance(ov.get("charter"), dict) else {}
     ns = state.get("north_star") if isinstance(state.get("north_star"), dict) else {}
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    branches = _dict_list(state.get("branches"))
+    beliefs = _dict_list(state.get("beliefs"))
     branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
     node_by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id")}
 
@@ -760,7 +799,7 @@ def compute_freshness_and_conflicts(
     for br in branches:
         bid = str(br.get("id") or "")
         bst = str(br.get("status") or "planned").strip().lower()
-        linked = [node_by_id[str(nid)] for nid in (br.get("node_ids") or []) if str(nid) in node_by_id]
+        linked = [node_by_id[nid] for nid in _str_list(br.get("node_ids")) if nid in node_by_id]
         if bst == "planned":
             active_results = [
                 nd for nd in linked
@@ -825,9 +864,9 @@ def compute_freshness_and_conflicts(
             bst = str(br.get("status") or "planned").strip().lower()
             bid = str(br.get("id") or "")
             linked_has_res = any(
-                str((node_by_id.get(str(nid)) or {}).get("status") or "").lower() in ACTIVE_RUN_RESULT_STATUSES
-                for nid in (br.get("node_ids") or [])
-                if str(nid) in node_by_id and not (node_by_id[str(nid)].get("is_baseline"))
+                str((node_by_id.get(nid) or {}).get("status") or "").lower() in ACTIVE_RUN_RESULT_STATUSES
+                for nid in _str_list(br.get("node_ids"))
+                if nid in node_by_id and not (node_by_id[nid].get("is_baseline"))
             )
             br_has_results = bst in ("completed", "running", "failed", "stopped", "withdrawn", "abandoned", "invalidated") or linked_has_res
             if mst == "planned" and br_has_results:
@@ -865,20 +904,18 @@ def compute_freshness_and_conflicts(
     for k in ("headline", "summary", "recommended_sequence"):
         if isinstance(ov.get(k), str) and ov[k].strip():
             prose_blocks.append((f"overview.{k}", ov[k]))
-    for s_idx, sec in enumerate(ov.get("sections") or []):
-        if not isinstance(sec, dict):
-            continue
+    for s_idx, sec in enumerate(_dict_list(ov.get("sections"))):
         for k in ("summary", "callout"):
             if isinstance(sec.get(k), str) and sec[k].strip():
                 prose_blocks.append((f"overview.section[{s_idx}]", sec[k]))
-        for b_item in sec.get("bullets") or []:
+        for b_item in _raw_list(sec.get("bullets")):
             if isinstance(b_item, str) and b_item.strip():
                 prose_blocks.append((f"overview.section[{s_idx}]", b_item))
     dm = ov.get("decision_matrix") if isinstance(ov.get("decision_matrix"), dict) else None
     if dm:
-        for r_idx, row in enumerate(dm.get("rows") or []):
+        for r_idx, row in enumerate(_raw_list(dm.get("rows"))):
             cells = row.get("cells") if isinstance(row, dict) else (row if isinstance(row, list) else [])
-            row_txt = " ".join(str(c) for c in (cells or []) if c is not None)
+            row_txt = " ".join(str(c) for c in _raw_list(cells) if c is not None)
             if isinstance(row, dict) and row.get("desc"):
                 row_txt += " " + str(row["desc"])
             if row_txt.strip():
@@ -1008,8 +1045,8 @@ def compute_freshness_and_conflicts(
     for bel in beliefs:
         bel_id = str(bel.get("id") or "")
         bst = str(bel.get("status") or "hypothesis")
-        sup = [str(x) for x in (bel.get("supporting_nodes") or [])]
-        con = [str(x) for x in (bel.get("contradicting_nodes") or [])]
+        sup = _str_list(bel.get("supporting_nodes"))
+        con = _str_list(bel.get("contradicting_nodes"))
         bad_sup = [nid for nid in sup if nid in node_by_id and is_excluded_node(node_by_id[nid])]
         if bad_sup and bst not in ("refuted", "superseded"):
             _add_conflict(
@@ -1044,11 +1081,11 @@ def compute_freshness_and_conflicts(
     for br in branches:
         bid = str(br.get("id") or "")
         done_ns = [
-            node_by_id[str(nid)]
-            for nid in (br.get("node_ids") or [])
-            if str(nid) in node_by_id
-            and not is_excluded_node(node_by_id[str(nid)])
-            and str(node_by_id[str(nid)].get("status") or "").lower() in ("completed", "done")
+            node_by_id[nid]
+            for nid in _str_list(br.get("node_ids"))
+            if nid in node_by_id
+            and not is_excluded_node(node_by_id[nid])
+            and str(node_by_id[nid].get("status") or "").lower() in ("completed", "done")
         ]
         if len(done_ns) < 2:
             continue
@@ -1210,9 +1247,9 @@ def compute_freshness_and_conflicts(
             br = branch_by_id[tid]
             bst = str(br.get("status") or "planned").strip().lower()
             own_runs = [
-                node_by_id[str(nid)]
-                for nid in (br.get("node_ids") or [])
-                if str(nid) in node_by_id and not node_by_id[str(nid)].get("is_baseline")
+                node_by_id[nid]
+                for nid in _str_list(br.get("node_ids"))
+                if nid in node_by_id and not node_by_id[nid].get("is_baseline")
             ]
             ev_list = []
             for nd in own_runs:
@@ -1334,11 +1371,17 @@ def compute_handoff_package(
     metric_spec: dict[str, Any],
 ) -> dict[str, Any]:
     """Assemble zero-fabrication newcomer handoff summary, next actions, and recorder gap feedback."""
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    meta = _as_dict(meta)
+    comp_map = _as_dict(comp_map)
+    freshness = _as_dict(freshness)
+    metric_spec = _as_dict(metric_spec)
     ov = state.get("overview") if isinstance(state.get("overview"), dict) else {}
     charter = ov.get("charter") if isinstance(ov.get("charter"), dict) else {}
     ns = state.get("north_star") if isinstance(state.get("north_star"), dict) else {}
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    branches = _dict_list(state.get("branches"))
+    beliefs = _dict_list(state.get("beliefs"))
     branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
     node_by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id")}
 
@@ -1420,13 +1463,14 @@ def compute_handoff_package(
         if bid:
             seen_action_branches.add(bid)
         br = branch_by_id.get(bid) if bid else None
-        mats = [str(x).strip() for x in (raw_act.get("required_materials") or (br.get("required_materials") if br else []) or []) if isinstance(x, str) and x.strip()]
+        raw_mats = raw_act.get("required_materials") if isinstance(raw_act.get("required_materials"), list) else (br.get("required_materials") if isinstance(br, dict) and isinstance(br.get("required_materials"), list) else [])
+        mats = [str(x).strip() for x in raw_mats if isinstance(x, str) and x.strip()]
         repro_list: list[str] = []
         for rv in (raw_act.get("repro_entrypoint"), br.get("repro_entrypoint") if br else None):
             if isinstance(rv, str) and rv.strip() and rv.strip() not in repro_list:
                 repro_list.append(rv.strip())
         if br:
-            br_nodes = [node_by_id[str(nid)] for nid in (br.get("node_ids") or []) if str(nid) in node_by_id]
+            br_nodes = [node_by_id[nid] for nid in _str_list(br.get("node_ids")) if nid in node_by_id]
             ctrl_ids = {str(nd.get("control_id")).strip() for nd in br_nodes if nd.get("control_id")}
             own_nodes = [nd for nd in br_nodes if not nd.get("is_baseline") and str(nd.get("id")) not in ctrl_ids]
             cmd_nodes = own_nodes if own_nodes else ([] if repro_list else br_nodes)
@@ -1436,7 +1480,7 @@ def compute_handoff_package(
         cont = str(raw_act.get("continue_criteria") or (br.get("continue_criteria") if br else "") or (br.get("decision_gate") if br else "") or "").strip()
         stop = str(raw_act.get("stop_criteria") or (br.get("stop_criteria") if br else "") or ((br.get("step_plan") or {}).get("stop_loss_gate") if isinstance(br, dict) and isinstance(br.get("step_plan"), dict) else "") or "").strip()
         rat = str(raw_act.get("rationale") or (br.get("purpose") or br.get("rationale") if br else "") or "").strip()
-        ev_refs = [str(x).strip() for x in (raw_act.get("evidence_nodes") or []) if isinstance(x, str) and x.strip()]
+        ev_refs = [str(x).strip() for x in _raw_list(raw_act.get("evidence_nodes")) if isinstance(x, str) and x.strip()]
         miss = []
         if not rat:
             miss.append("rationale")
@@ -1479,19 +1523,19 @@ def compute_handoff_package(
         bid = str(br.get("id") or "")
         sp = br.get("step_plan") if isinstance(br.get("step_plan"), dict) else {}
         rat = str(br.get("purpose") or br.get("hypothesis") or br.get("rationale") or "").strip()
-        mats = [str(x).strip() for x in (br.get("required_materials") or []) if isinstance(x, str) and x.strip()]
+        mats = [str(x).strip() for x in _raw_list(br.get("required_materials")) if isinstance(x, str) and x.strip()]
         repro_list = []
         if isinstance(br.get("repro_entrypoint"), str) and br["repro_entrypoint"].strip():
             repro_list.append(br["repro_entrypoint"].strip())
         ev_refs: list[str] = []
         if br.get("parent_id"):
             ev_refs.append(f"branch:{br['parent_id']}")
-        br_nodes = [node_by_id[str(nid)] for nid in (br.get("node_ids") or []) if str(nid) in node_by_id]
+        br_nodes = [node_by_id[nid] for nid in _str_list(br.get("node_ids")) if nid in node_by_id]
         ctrl_ids = {str(nd.get("control_id")).strip() for nd in br_nodes if nd.get("control_id")}
         own_node_ids = {str(nd.get("id")) for nd in br_nodes if not nd.get("is_baseline") and str(nd.get("id")) not in ctrl_ids}
         allow_ctrl_cmd = not own_node_ids and not repro_list
-        for nid in br.get("node_ids") or []:
-            nd = node_by_id.get(str(nid))
+        for nid in _str_list(br.get("node_ids")):
+            nd = node_by_id.get(nid)
             if not nd:
                 continue
             ev_refs.append(str(nid))
@@ -1759,6 +1803,9 @@ def compute_handoff_audit(
     meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compute complete canonical freshness, comparability, and handoff bundle."""
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    meta = _as_dict(meta)
     metric_spec = compute_metric_spec(meta, state)
     comp_map = compute_node_comparability_map(state, nodes, meta)
     freshness = compute_freshness_and_conflicts(state, nodes, meta, comp_map)

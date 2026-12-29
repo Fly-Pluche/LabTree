@@ -22,6 +22,20 @@ _GENERIC_STOPWORDS = frozenset({
 })
 
 
+def _as_dict(val: Any) -> dict[str, Any]:
+    return val if isinstance(val, dict) else {}
+
+
+def _dict_list(val: Any) -> list[dict[str, Any]]:
+    return [x for x in val if isinstance(x, dict)] if isinstance(val, list) else []
+
+
+def _str_list(val: Any) -> list[str]:
+    if not isinstance(val, list):
+        return []
+    return [str(x) for x in val if x is not None and not isinstance(x, (dict, list))]
+
+
 def tokenize(text: str) -> list[str]:
     """Tokenize mixed English/code identifiers and CJK text with zero external dependencies."""
     if not isinstance(text, str) or not text:
@@ -84,6 +98,7 @@ def _domain_tokens(text: str) -> set[str]:
 
 def resolve_exploration_axes(state: dict[str, Any]) -> list[dict[str, str]]:
     """Resolve exploration axes definitions for a project (explicit -> legacy-aware -> universal)."""
+    state = _as_dict(state)
     raw_axes = state.get("exploration_axes")
     if isinstance(raw_axes, list) and raw_axes:
         cleaned = [
@@ -99,11 +114,11 @@ def resolve_exploration_axes(state: dict[str, Any]) -> list[dict[str, str]]:
         if cleaned:
             return cleaned
 
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    branches = _dict_list(state.get("branches"))
     used_axes = {
         str(a).strip().lower()
         for b in branches
-        for a in (b.get("axes") or [])
+        for a in (b.get("axes") if isinstance(b.get("axes"), list) else ())
         if isinstance(a, str) and str(a).strip()
     }
     legacy_only_ids = {"base_model", "algorithm", "protocol", "policy"}
@@ -124,8 +139,9 @@ def resolve_exploration_axes(state: dict[str, Any]) -> list[dict[str, str]]:
 
 def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
     """Axis coverage & over-concentration detector (zero fabrication)."""
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    state = _as_dict(state)
+    branches = _dict_list(state.get("branches"))
+    beliefs = _dict_list(state.get("beliefs"))
     axes_defs = resolve_exploration_axes(state)
 
     axis_map: dict[str, dict[str, Any]] = {}
@@ -153,8 +169,8 @@ def compute_orthogonal_coverage(state: dict[str, Any]) -> dict[str, Any]:
     neg_belief_branches: set[str] = set()
     for bel in beliefs:
         if bel.get("status") in ("refuted", "weakened"):
-            for bid in bel.get("branch_ids") or []:
-                neg_belief_branches.add(str(bid))
+            for bid in _str_list(bel.get("branch_ids")):
+                neg_belief_branches.add(bid)
 
     tagged_branches = 0
     for br in branches:
@@ -252,8 +268,10 @@ def compute_preflight_warnings(
     nodes: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Nesterov lookahead pre-flight trap matching (Explicit -> Lineage -> Guarded lexical fallback)."""
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    branches = _dict_list(state.get("branches"))
+    beliefs = _dict_list(state.get("beliefs"))
     branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
     node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
 
@@ -267,8 +285,8 @@ def compute_preflight_warnings(
         if st not in ("running", "planned", "paused"):
             continue
         pf = br.get("preflight") if isinstance(br.get("preflight"), dict) else {}
-        checked = {str(x) for x in (pf.get("checked_traps") or []) if isinstance(x, str)}
-        explicit_warns = [w for w in (pf.get("warnings") or []) if isinstance(w, dict)]
+        checked = {x for x in _str_list(pf.get("checked_traps"))}
+        explicit_warns = _dict_list(pf.get("warnings"))
 
         items: list[dict[str, Any]] = []
         seen_refs: set[str] = set()
@@ -295,7 +313,7 @@ def compute_preflight_warnings(
             bel_id = str(bel.get("id") or "")
             if not bel_id or bel_id in seen_refs or bel_id in checked:
                 continue
-            bel_branches = {str(x) for x in (bel.get("branch_ids") or [])}
+            bel_branches = set(_str_list(bel.get("branch_ids")))
             if bel_branches & anc_set:
                 seen_refs.add(bel_id)
                 items.append({
@@ -312,16 +330,16 @@ def compute_preflight_warnings(
             ab = branch_by_id.get(abid)
             if not ab:
                 continue
-            for nid in ab.get("node_ids") or []:
-                nd = node_by_id.get(str(nid))
+            for nid in _str_list(ab.get("node_ids")):
+                nd = node_by_id.get(nid)
                 if nd and (nd.get("is_graveyard") or nd.get("status") == "invalidated"):
-                    if str(nid) in seen_refs or str(nid) in checked:
+                    if nid in seen_refs or nid in checked:
                         continue
-                    seen_refs.add(str(nid))
+                    seen_refs.add(nid)
                     items.append({
                         "branch_id": bid,
                         "branch_title": br.get("title") or bid,
-                        "ref_id": str(nid),
+                        "ref_id": nid,
                         "ref_kind": "graveyard",
                         "severity": "warn",
                         "source": "lineage",
@@ -370,7 +388,7 @@ def compute_preflight_warnings(
                         bel_id = str(bel.get("id") or "")
                         if not bel_id or bel_id in seen_refs or bel_id in checked:
                             continue
-                        b_toks = _domain_tokens(str(bel.get("claim") or "") + " " + " ".join(bel.get("tags") or []))
+                        b_toks = _domain_tokens(str(bel.get("claim") or "") + " " + " ".join(_str_list(bel.get("tags"))))
                         shared = br_toks & b_toks
                         if len(shared) >= 2:
                             seen_refs.add(bel_id)
@@ -394,7 +412,7 @@ def compute_preflight_warnings(
 
 
 def is_session_stale(session: dict[str, Any], now_ts: float) -> bool:
-    if session.get("status") != "active":
+    if not isinstance(session, dict) or session.get("status") != "active":
         return False
     heartbeat = parse_iso_ts(session.get("last_heartbeat_at"))
     if heartbeat is None:
@@ -414,8 +432,11 @@ def compute_weight_decay_items(
 ) -> list[dict[str, Any]]:
     """Report hygiene issues using the same instant as the session view."""
     snapshot_time = time.time() if now_ts is None else now_ts
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    sessions = _dict_list(sessions)
+    branches = _dict_list(state.get("branches"))
+    beliefs = _dict_list(state.get("beliefs"))
     branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
     node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
     session_by_id = {str(s.get("session_id")): s for s in sessions if s.get("session_id")}
@@ -427,14 +448,15 @@ def compute_weight_decay_items(
     for bel in beliefs:
         bid = str(bel.get("id") or "")
         st = str(bel.get("status") or "hypothesis")
-        bad_sup = [str(nid) for nid in (bel.get("supporting_nodes") or []) if str(nid) in graveyard_ids]
+        bel_branches = _str_list(bel.get("branch_ids"))
+        bad_sup = [nid for nid in _str_list(bel.get("supporting_nodes")) if nid in graveyard_ids]
         if bad_sup and st not in ("refuted", "superseded"):
             items.append({
                 "kind": "graveyard_leak",
                 "severity": "blocker",
                 "target_kind": "belief",
                 "target_id": bid,
-                "branch_id": (bel.get("branch_ids") or [None])[0],
+                "branch_id": bel_branches[0] if bel_branches else None,
                 "title": f"Belief {bid} cites invalidated graveyard node(s): {', '.join(bad_sup)}",
                 "action": "Downgrade to weakened/refuted or remove invalid supporting node(s)",
                 "zh_title": f"信念 {bid} 引用了墓地节点 {', '.join(bad_sup)}",
@@ -443,7 +465,7 @@ def compute_weight_decay_items(
     for br in branches:
         if br.get("status") not in ("running", "planned", "paused"):
             continue
-        bad = [str(nid) for nid in (br.get("node_ids") or []) if str(nid) in graveyard_ids]
+        bad = [nid for nid in _str_list(br.get("node_ids")) if nid in graveyard_ids]
         if bad:
             items.append({
                 "kind": "graveyard_leak",
@@ -461,15 +483,16 @@ def compute_weight_decay_items(
     for bel in beliefs:
         bid = str(bel.get("id") or "")
         st = str(bel.get("status") or "hypothesis")
-        sup = [str(x) for x in (bel.get("supporting_nodes") or [])]
-        con = [str(x) for x in (bel.get("contradicting_nodes") or [])]
+        bel_branches = _str_list(bel.get("branch_ids"))
+        sup = _str_list(bel.get("supporting_nodes"))
+        con = _str_list(bel.get("contradicting_nodes"))
         if con and not sup and st in ("supported", "hypothesis", "weakened"):
             items.append({
                 "kind": "belief_drift",
                 "severity": "warn",
                 "target_kind": "belief",
                 "target_id": bid,
-                "branch_id": (bel.get("branch_ids") or [None])[0],
+                "branch_id": bel_branches[0] if bel_branches else None,
                 "title": f"Belief {bid} has only contradicting evidence ({', '.join(con)}) while still marked '{st}'",
                 "action": "Decay status to refuted or attach supporting evidence",
                 "zh_title": f"信念 {bid} 仅存反证 ({', '.join(con)}) 却仍停在 {st}",
@@ -482,7 +505,7 @@ def compute_weight_decay_items(
                 continue
             m = nd.get("metrics") if isinstance(nd.get("metrics"), dict) else {}
             comp = m.get("completed")
-            if nd.get("status") == "planned" or (nd.get("status") in ("paused", "queued") and (not isinstance(comp, (int, float)) or comp <= 0)):
+            if nd.get("status") == "planned" or (nd.get("status") in ("paused", "queued") and (not isinstance(comp, (int, float)) or isinstance(comp, bool) or comp <= 0)):
                 unrun_sup.append(nid)
         if unrun_sup:
             items.append({
@@ -490,7 +513,7 @@ def compute_weight_decay_items(
                 "severity": "warn",
                 "target_kind": "belief",
                 "target_id": bid,
-                "branch_id": (bel.get("branch_ids") or [None])[0],
+                "branch_id": bel_branches[0] if bel_branches else None,
                 "title": f"Belief {bid} cites unexecuted node(s) {', '.join(unrun_sup)} as empirical support",
                 "action": "Remove from supporting_nodes and record as static prior/rationale instead",
                 "zh_title": f"信念 {bid} 将未运行节点 {', '.join(unrun_sup)} 作为实证支持",
@@ -509,7 +532,7 @@ def compute_weight_decay_items(
         parent = branch_by_id.get(str(pid)) if pid else None
         if not parent or parent.get("status") != "completed":
             continue
-        nids = [str(x) for x in (br.get("node_ids") or [])]
+        nids = _str_list(br.get("node_ids"))
         any_progress = False
         for nid in nids:
             nd = node_by_id.get(nid)
@@ -606,8 +629,12 @@ def compute_diagnostics(
     now_ts: float | None = None,
 ) -> dict[str, Any]:
     """Single canonical backend diagnostics bundle consumed by Web UI, CLI, MCP & static export."""
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    beliefs = [b for b in (state.get("beliefs") or []) if isinstance(b, dict)]
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    sessions = _dict_list(sessions)
+    meta = meta if isinstance(meta, dict) else None
+    branches = _dict_list(state.get("branches"))
+    beliefs = _dict_list(state.get("beliefs"))
     branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
     axes_defs = resolve_exploration_axes(state)
     coverage = compute_orthogonal_coverage(state)
@@ -617,10 +644,10 @@ def compute_diagnostics(
     # Precompute momentum chains for every branch
     parents_map = {bid: branch_parents(b) for bid, b in branch_by_id.items()}
     refuted_branches = {
-        str(x)
+        x
         for bel in beliefs
         if bel.get("status") == "refuted"
-        for x in (bel.get("branch_ids") or [])
+        for x in _str_list(bel.get("branch_ids"))
     }
     momentum: dict[str, dict[str, Any]] = {}
     for br in branches:
@@ -729,9 +756,11 @@ def compute_branch_completeness(
 ) -> list[dict[str, Any]]:
     """Check P0 run links and, in full mode, comparison tables and milestone takeaways."""
     mode = "lite" if str(detail_level or "full").strip().lower() == "lite" else "full"
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
+    branches = _dict_list(state.get("branches"))
     branch_by_id = {str(b.get("id")): b for b in branches if b.get("id")}
-    node_by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id")}
+    node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
 
     issues: list[dict[str, Any]] = []
     for br in branches:
@@ -750,15 +779,15 @@ def compute_branch_completeness(
         ancestor_node_ids: set[str] = set()
         for aid in anc_ids:
             ab = branch_by_id.get(aid) or {}
-            for nid in (ab.get("node_ids") or []):
-                ancestor_node_ids.add(str(nid))
+            for nid in _str_list(ab.get("node_ids")):
+                ancestor_node_ids.add(nid)
 
         own_nodes = [
-            str(nid)
-            for nid in (br.get("node_ids") or [])
-            if str(nid) in node_by_id
-            and not node_by_id[str(nid)].get("is_baseline")
-            and str(nid) not in ancestor_node_ids
+            nid
+            for nid in _str_list(br.get("node_ids"))
+            if nid in node_by_id
+            and not node_by_id[nid].get("is_baseline")
+            and nid not in ancestor_node_ids
         ]
 
         ct = br.get("comparison_table")
@@ -812,12 +841,14 @@ def compute_north_star_drift(
     nodes: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Detect stale or dangling north_star pointers (active_node_id / milestone tag mismatch)."""
+    state = _as_dict(state)
+    nodes = _dict_list(nodes)
     ns = state.get("north_star") if isinstance(state.get("north_star"), dict) else {}
-    branches = [b for b in (state.get("branches") or []) if isinstance(b, dict)]
-    node_by_id = {str(n.get("id")): n for n in nodes if isinstance(n, dict) and n.get("id")}
+    branches = _dict_list(state.get("branches"))
+    node_by_id = {str(n.get("id")): n for n in nodes if n.get("id")}
     running_nodes = [
         n for n in nodes
-        if isinstance(n, dict) and n.get("id") and n.get("status") == "running" and not n.get("is_graveyard")
+        if n.get("id") and n.get("status") == "running" and not n.get("is_graveyard")
     ]
     running_p0 = [b for b in branches if b.get("status") == "running" and b.get("priority") == "P0"]
 
