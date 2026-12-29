@@ -47,7 +47,12 @@ def tokenize(text: str) -> list[str]:
     return tokens
 
 
-def _branch_ancestors(by_id: dict[str, dict[str, Any]], branch_id: str) -> list[str]:
+def _branch_ancestors(
+    by_id: dict[str, dict[str, Any]],
+    branch_id: str,
+    *,
+    parents_map: dict[str, list[str]] | None = None,
+) -> list[str]:
     # Traverse breadth-first, then emit root-most layers first as in legacy recall.
     seen = {branch_id}
     levels = []
@@ -55,7 +60,8 @@ def _branch_ancestors(by_id: dict[str, dict[str, Any]], branch_id: str) -> list[
     while layer:
         parents = []
         for bid in layer:
-            for pid in branch_parents(by_id.get(bid, {})):
+            p_list = parents_map.get(bid, ()) if parents_map is not None else branch_parents(by_id.get(bid, {}))
+            for pid in p_list:
                 if pid not in seen and pid in by_id:
                     seen.add(pid)
                     parents.append(pid)
@@ -609,12 +615,19 @@ def compute_diagnostics(
     hygiene = compute_weight_decay_items(state, nodes, sessions, now_ts=now_ts)
 
     # Precompute momentum chains for every branch
+    parents_map = {bid: branch_parents(b) for bid, b in branch_by_id.items()}
+    refuted_branches = {
+        str(x)
+        for bel in beliefs
+        if bel.get("status") == "refuted"
+        for x in (bel.get("branch_ids") or [])
+    }
     momentum: dict[str, dict[str, Any]] = {}
     for br in branches:
         bid = str(br.get("id") or "")
         if not bid:
             continue
-        anc_ids = _branch_ancestors(branch_by_id, bid) + [bid]
+        anc_ids = _branch_ancestors(branch_by_id, bid, parents_map=parents_map) + [bid]
         hops = [
             {"id": aid, "title": str((branch_by_id.get(aid) or {}).get("title") or aid)}
             for aid in anc_ids
@@ -626,8 +639,7 @@ def compute_diagnostics(
         for aid in anc_ids:
             ab = branch_by_id.get(aid) or {}
             ast = str(ab.get("status") or "planned")
-            ab_bels = [bel for bel in beliefs if aid in (bel.get("branch_ids") or [])]
-            has_ref = any(bel.get("status") == "refuted" for bel in ab_bels)
+            has_ref = aid in refuted_branches
             if ast in ("failed", "abandoned") or has_ref:
                 neg_cnt += 1
             elif ast == "completed":

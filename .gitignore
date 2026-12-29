@@ -14,4 +14,5 @@ build/
 .refresh.lock
 live_cache.json
 session_events.jsonl
+.agent-state/
 *.tmp
